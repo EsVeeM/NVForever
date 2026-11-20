@@ -403,7 +403,9 @@ fn end_now(world: &mut World) {
     if matches!(world.resource::<Handoff>().0, Leaving::HandedOver) {
         crate::frame_telemetry::finish_for_exit(world);
         crate::dlss::end_now(world, "the run hands over to a new one");
-        std::process::exit(0);
+        // Not `std::process::exit`: that runs the driver's teardown, which faults on NVIDIA
+        // and leaves this run's window up with its audio stream (#3065, #1825).
+        crate::crash::exit_now(AppExit::Success);
     }
 }
 

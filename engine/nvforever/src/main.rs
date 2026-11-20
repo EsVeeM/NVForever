@@ -1051,7 +1051,12 @@ fn parse_smoothing(value: &str) -> Result<nvf_play::smooth_terrain::Smoothing, S
 #[global_allocator]
 static ALLOCATOR: crash::SaysWhenEmpty = crash::SaysWhenEmpty;
 
-fn main() -> AppExit {
+fn main() {
+    crate::crash::exit_now(run())
+}
+
+/// The game itself, ending in its [`AppExit`]; [`main`] ends the process from it.
+fn run() -> AppExit {
     // Started as this run's exit watcher (exit_watch.rs): wait for the game's process, no game.
     if exit_watch::run_if_watcher() {
         return AppExit::Success;
