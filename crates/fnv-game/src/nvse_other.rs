@@ -78,11 +78,19 @@ pub struct OtherState {
     pub echo: bool,
     /// SetPlayerCurrentAmmoRounds, for the engine's combat to take.
     pub set_magazine: Option<u32>,
+    /// One-shot `EndVATScam` exit request for the engine (`Game::take_end_vats_cam_request`).
+    pub end_vats_cam_requested: bool,
     /// AddPackageAt's, RemovePackageAt's and RemoveAllPackages' package lists, by actor
     /// base form (`Game::package_list`).
     pub package_lists: HashMap<FormId, Vec<FormId>>,
     /// SetFlagsLow/High's record flags.
     pub flags: HashMap<FormId, u32>,
+    /// Explicit `SetPersistent` session overrides (separate from `flags` so unrelated
+    /// `SetReferenceFlag` / `SetFlagsLow` writes do not clear persistent-group refs whose
+    /// static record lacks bit `0x400`) [design].
+    pub persistent_overrides: HashMap<FormId, bool>,
+    /// SetActorBaseFlagsLow/High's 32-bit ACBS flags, by actor base form.
+    pub acbs_flags: HashMap<FormId, u32>,
     /// Con_SCOF's file name (nothing is written).
     pub scof: Option<String>,
     /// AddAnimation's and DelAnimation's lists, by actor base.
@@ -93,16 +101,15 @@ pub struct OtherState {
     pub lev_actors: HashMap<FormId, crate::nvse_leveled::LevList>,
     /// Generic*Form's changed lists, by (list code, form) (`Game::generic_list`).
     pub generic: HashMap<(i64, FormId), Vec<FormId>>,
-    /// SetOwningFactionRequiredRank's ranks, by reference (over the record's XRNK).
+    /// SetOwningFactionRequiredRank's ranks, by reference (over the record's XRNK), read
+    /// through `Game::owner_rank` / `Game::ownership_in` and carried across same-run loads
+    /// in `Game::Session`.
     pub owner_ranks: HashMap<FormId, i32>,
-    /// SetZoneMinLevel's and SetZoneOwner's changes, by encounter zone (`nvse_anh`).
+    /// SetZoneOwner's and session SetZoneFlag bit-1 changes, by encounter zone (`nvse_anh`).
+    /// Carried across same-run loads in `Game::Session`.
     pub zone_changes: HashMap<FormId, crate::nvse_anh::ZoneChange>,
     /// SetShowOffDebugMode's switch (nothing more is printed).
     pub showoff_debug: bool,
-    /// SetRefEncounterZone's and SetCellEncounterZone's zones (None: removed), by
-    /// reference and by cell (`nvse_jg2`).
-    pub ref_zones: HashMap<FormId, Option<FormId>>,
-    pub cell_zones: HashMap<FormId, Option<FormId>>,
     /// LandTextureAddGrass's and LandTextureRemoveGrass's grass lists (`nvse_jip5`).
     pub ltex_grasses: HashMap<FormId, Vec<FormId>>,
     /// Lutana batch 1's record changes (`nvse_lutana`).
@@ -211,11 +218,16 @@ fn alt_groups(ex: bool, args: &[XVal], dflt: [bool; 7], short: [bool; 7]) -> [bo
 
 impl<'a> Game<'a> {
     /// Change a package for the session: a copy of its definition, changed, takes its
-    /// place for every reader (`Game::package_def`).
+    /// place for every reader (`Game::package_def`). A change that leaves the definition
+    /// as it is makes no copy: the copies live for the session (readers hold `&'a`), and a
+    /// mod's main-loop script may call a setter with the same values every frame (#3150).
     pub(crate) fn change_package(&mut self, p: FormId, change: impl FnOnce(&mut crate::package::PackageDef)) {
         let Some(def) = self.package_def(&p) else { return };
         let mut new = def.clone();
         change(&mut new);
+        if new == *def {
+            return;
+        }
         let leaked: &'a crate::package::PackageDef = Box::leak(Box::new(new));
         self.package_overrides.insert(p, leaked);
     }
@@ -257,11 +269,74 @@ impl<'a> Game<'a> {
     }
 }
 
+/// The start of the Alt lock keys NVForever's own mini-games in the world hold the
+/// player's controls under (the drinking contest's `nvforever:drink_contest`): no
+/// plugin's name starts so [design]. Such a lock is not a story scene
+/// ([`Game::story_locks`]); it holds the corner and quest notices while it lasts (nvf-play
+/// `corner_messages::in_world_game`).
+pub const ENGINE_GAME_LOCK_PREFIX: &str = "nvforever:";
+
 impl Game<'_> {
-    /// The control groups locked now: DisablePlayerControls' and every plugin's
-    /// DisablePlayerControlsAlt's (the engine reads this).
+    /// The groups held by a story script's DisablePlayerControls ([`Game::story_locked`])
+    /// and any plugin's Alt lock: what a co-op host's scene holds its guests with [design:
+    /// only story scenes]. A lock from the script of something the host
+    /// uses (a companion's repair message boxes, an activator, a terminal) is the host's
+    /// alone.
+    /// NVForever's own in-world mini-games' locks ([`ENGINE_GAME_LOCK_PREFIX`], the
+    /// drinking contest's) are each game's own, not a scene: every player at the table
+    /// holds its own controls, so a guest is not put on the host's spot.
+    pub fn story_locks(&self) -> [bool; 7] {
+        let mut out = [false; 7];
+        for ((o, d), s) in out.iter_mut().zip(self.player.controls_disabled).zip(self.story_locked) {
+            *o = d && s;
+        }
+        for (_, locks) in self.other.alt_locks.iter().filter(|(k, _)| !k.starts_with(ENGINE_GAME_LOCK_PREFIX)) {
+            for (o, l) in out.iter_mut().zip(locks) {
+                *o |= l;
+            }
+        }
+        out
+    }
+
+    /// Whether the script calling with `ctx` tells a story: a quest's script or stage
+    /// result, a dialogue result (each runs for a quest), or the script of a trigger
+    /// volume (a placed reference whose script has a trigger block: the level designers'
+    /// story triggers). An object script on anything else (an activator, a companion, a
+    /// terminal) is the player's own business there.
+    pub fn is_story_caller(&self, ctx: &crate::functions::Ctx) -> bool {
+        if ctx.quest.is_some() {
+            return true;
+        }
+        let Some(r) = ctx.self_ref else { return false };
+        let Some(base) = self.world.placed.get(r).map(|p| p.base) else { return false };
+        let Some(unit) = self.data.script_of_base(base).and_then(|s| self.data.script(s)) else { return false };
+        [crate::game::event::ON_TRIGGER_ENTER, crate::game::event::ON_TRIGGER, crate::game::event::ON_TRIGGER_LEAVE].iter().any(|&b| unit.has_block(b))
+    }
+
+    /// [`Game::controls_locked`] without NVForever's own in-world mini-games' locks
+    /// ([`ENGINE_GAME_LOCK_PREFIX`]): what a co-op scene holds this player with. At a
+    /// drinking contest's table the other drinkers' bodies stay drawn.
+    pub fn scene_locks(&self) -> [bool; 7] {
+        let mut out = self.player.controls_disabled;
+        for (o, l) in out.iter_mut().zip(self.coop_host_locks) {
+            *o |= l;
+        }
+        for (_, locks) in self.other.alt_locks.iter().filter(|(k, _)| !k.starts_with(ENGINE_GAME_LOCK_PREFIX)) {
+            for (o, l) in out.iter_mut().zip(locks) {
+                *o |= l;
+            }
+        }
+        out
+    }
+
+    /// The control groups locked now: DisablePlayerControls', every plugin's
+    /// DisablePlayerControlsAlt's and, on a co-op guest, the host's scene's
+    /// ([`Game::coop_host_locks`]) (the engine reads this).
     pub fn controls_locked(&self) -> [bool; 7] {
         let mut out = self.player.controls_disabled;
+        for (o, l) in out.iter_mut().zip(self.coop_host_locks) {
+            *o |= l;
+        }
         for locks in self.other.alt_locks.values() {
             for (o, l) in out.iter_mut().zip(locks) {
                 *o |= l;
@@ -325,11 +400,16 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                         && d.band == crate::detection::Band::Detected)))
         }
         // Four-character record signature, separate from GetObjectType's numeric
-        // result (docs/spec-notes/form-type-source-call.md).
+        // result (docs/spec-notes/form-type-source-call.md). Strictly ASCII
+        // case-sensitive and requires an actual reference (placed, spawned, player,
+        // or temporary inventory ref), rejecting direct base forms with 0 [observed:
+        // w4g_01_getisformtype_case].
         "getisformtype" => {
             let wanted = match args.first() { Some(XVal::Str(s)) => s.as_bytes(), _ => &[] };
-            let actual = subject.and_then(|reference| g.data.sig(base(g, reference)));
-            yes(wanted.len() == 4 && actual.is_some_and(|signature| signature.eq_ignore_ascii_case(wanted)))
+            let actual = subject
+                .and_then(|reference| crate::functions::base_of(g, reference).filter(|&b| b != reference))
+                .and_then(|base_form| g.data.sig(base_form));
+            yes(wanted.len() == 4 && actual.is_some_and(|signature| signature.as_slice() == wanted))
         }
         // [documented: AddItemOwnership; AddItemHealthPercentOwner] `item count [health
         // 0–1] owner rank`: the items come owned (the rank is not kept [hypothesis]), at
@@ -357,9 +437,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: EndVATScam] leaves VATS [hypothesis: NVForever has no VATS camera
-        // yet; nothing to end].
-        "endvatscam" => zero,
+        // [documented: EndVATScam] exits VATS mode and queues a one-shot camera/mode exit
+        // request for the engine (`Game::end_vats_cam`, `Game::take_end_vats_cam_request`).
+        "endvatscam" => {
+            g.end_vats_cam();
+            zero
+        }
         // [documented: ForEachInList] the UDF runs once per form of the list, in order.
         "foreachinlist" => {
             let (Some(l), Some(f)) = (form(args, 0), args.get(1).cloned()) else { return Some(Ok(zero)) };
@@ -539,7 +622,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // equipping does not].
         "setispowerarmor" => {
             let f = form(args, 1).or(subject).map(|f| base(g, f)).unwrap_or(FormId(0));
-            g.other.power_armor.insert(f, num(args, 0, 0.0) != 0.0);
+            g.set_armo_power_armor(f, num(args, 0, 0.0) != 0.0);
             zero
         }
         // Formatted by the VM (`Vm::host_function`), then here.
@@ -753,8 +836,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // SetModelPath(Ex), SetIconPath(Ex), SetTexturePath,
         // SetBipedModelPath(Ex), SetBipedIconPath(Ex)]: the scope model is MOD3 [observed:
         // the sniper rifle's MOD3 is interface\HUD\mildotscope.NIF]. The getters see the
-        // change; the drawn models do not [hypothesis: "If the replaced model is already
-        // loaded, then it will need to be reloaded"; NVForever reads the record's].
+        // change; the drawn models do not, but for a weapon's (weapon-mods.md §8)
+        // [hypothesis: "If the replaced model is already loaded, then it will need to be
+        // reloaded"; NVForever reads the record's].
         "getscopemodelpath" | "getbipediconpath" => {
             let (sub, at) = if name == "getscopemodelpath" {
                 ("MOD3", 0)

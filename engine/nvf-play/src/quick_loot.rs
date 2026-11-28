@@ -201,7 +201,7 @@ pub struct Spec {
     pub more_up: bool,
     pub more_down: bool,
     pub columns: Columns,
-    /// The keys' lines ("E) Take").
+    /// The keys' lines ("[E] Take").
     pub prompts: Vec<String>,
     pub crime: bool,
 }
@@ -239,8 +239,11 @@ fn search_word() -> &'static str {
 }
 /// The names' head, on the columns' heads' line [design, #2933: sixth look].
 const ITEM: &str = "ITEM";
-const WG: &str = "WG";
-const VAL: &str = "VAL";
+/// The weight and value columns' heads: NVForever's own words (WT, an English abbreviation the
+/// original does not show, to keep the box inside the HUD with every column) [design, #4495:
+/// in place of the abbreviations read from the original's screen].
+const WG: &str = "WT";
+const VAL: &str = "VALUE";
 const PER_WG: &str = "V/W";
 const CHANCE: &str = "CHANCE";
 
@@ -351,7 +354,7 @@ pub enum Which {
 pub enum Ink {
     /// The HUD colour, full.
     Hud,
-    /// The columns' heads (ITEM, WG …): the HUD colour at 50% [design, #2933: sixth
+    /// The columns' heads (ITEM, WT …): the HUD colour at 50% [design, #2933: sixth
     /// look, "not that visible"].
     Head,
     /// The HUD colour, dim.
@@ -919,7 +922,7 @@ struct Kit {
 /// What the drawing shows: the words, whether in the sharp font, the room to the HUD's right
 /// edge (whole units), the scale and the backing's darkness (percent), the view's height
 /// (physical pixels) and the words' language (`fnv_util::words::generation`).
-type Drawn = Option<(Spec, bool, i32, i32, i32, u32, u32)>;
+type Drawn = Option<(Spec, bool, i32, i32, i32, u32, u32, u32)>;
 
 fn colour(ink: Ink, crime: bool) -> Color {
     let row = |full: bool| {
@@ -1007,11 +1010,11 @@ fn draw(
     // height at the list's scale).
     let tall = window.single().map_or(0, |w| w.physical_height());
     let px_at = |size: f32| if tall > 0 { 960.0 / (tall as f32 * size.max(0.1)) } else { 0.0 };
-    let now = Some((spec, sharp, max_w.round() as i32, (size * 100.0).round() as i32, (backing() * 100.0).round() as i32, tall, fnv_util::words::generation()));
+    let now = Some((spec, sharp, max_w.round() as i32, (size * 100.0).round() as i32, (backing() * 100.0).round() as i32, tall, fnv_util::words::generation(), crate::cjk_font::revision()));
     if *drawn == now {
         return;
     }
-    let (spec, _, _, _, _, _, _) = now.clone().expect("set above");
+    let (spec, ..) = now.clone().expect("set above");
     let raster = kit.raster.as_ref().expect("loaded above");
     let faces = match (sharp, crate::vector_font::metrics(), menu_font.as_deref_mut(), fonts.as_deref_mut()) {
         (true, Some(m), Some(menu), Some(fonts)) => Fonts::sharp(raster, m, menu.handle(fonts)),
@@ -1033,7 +1036,7 @@ fn draw(
     drop(units);
     let _units = crate::interface::units_at(size);
     // Logged when the words or the font change, not as the selection moves.
-    let new_words = drawn.as_ref().is_none_or(|(d, f, _, z, _, _, _)| d.title != spec.title || d.columns != spec.columns || *f != sharp || d.rows.len() != spec.rows.len() || *z != (size * 100.0).round() as i32);
+    let new_words = drawn.as_ref().is_none_or(|(d, f, _, z, ..)| d.title != spec.title || d.columns != spec.columns || *f != sharp || d.rows.len() != spec.rows.len() || *z != (size * 100.0).round() as i32);
     if new_words {
         let bad = overlaps(&laid, &faces);
         let font = if sharp { "Sharp" } else { "Original" };
@@ -1159,11 +1162,11 @@ mod tests {
     }
 
     fn spec(columns: Columns, rows: Vec<RowSpec>) -> Spec {
-        let mut prompts = vec!["E) Take".to_string()];
+        let mut prompts = vec!["[E] Take".to_string()];
         if !columns.chance {
-            prompts.push("R) Take All".into());
+            prompts.push("[R] Take All".into());
         }
-        prompts.push("T) Search".into());
+        prompts.push("[T] Search".into());
         Spec { title: "Footlocker".into(), position: "3/8".into(), more_up: true, more_down: true, rows, columns, prompts, crime: false }
     }
 
@@ -1228,7 +1231,7 @@ mod tests {
         let mut scripts = ScriptState::over_plugins(play.lo.plugins);
         let mut sim = SimState::new(play.lo, play.schema, play.index);
         let rt = scripts.rt.as_mut().unwrap();
-        let target = |form_id: u32| crate::activate::Targeted { form_id, name: "Guard".into(), action: Action::Steal, distance: 50.0, source: crate::activate::pick::Source::Collision, crime: true, empty: false };
+        let target = |form_id: u32| crate::activate::Targeted { form_id, name: "Guard".into(), action: Action::Steal, distance: 50.0, source: crate::activate::pick::Source::Collision, crime: true, empty: false, through: None };
         // Placed and judged with the world attached, as the frame does (`script::with_world`).
         let (guard, plain) = crate::script::with_world(rt, &mut sim, |rt| {
             let mut placed = |base: &str| {
@@ -1269,12 +1272,12 @@ mod tests {
         for (font, fonts) in both_fonts() {
             let short = Spec { title: "Box".into(), rows: vec![row("Gum", 1, true)], ..spec(Columns::default(), Vec::new()) };
             for (what, l) in [("short", layout(&short, &fonts, room())), ("wide", layout(&spec(ALL, rows()), &fonts, room()))] {
-                let (first, last) = (find(&l, "E) Take"), find(&l, "T) Search"));
+                let (first, last) = (find(&l, "[E] Take"), find(&l, "[T] Search"));
                 let (before, after) = (first.x, l.size.x - (last.x + last.width));
                 assert!((before - after).abs() < 0.01, "{font}, {what}: {before} before the keys, {after} after");
             }
             let l = layout(&short, &fonts, room());
-            let (title, key) = (find(&l, "Box"), find(&l, "E) Take"));
+            let (title, key) = (find(&l, "Box"), find(&l, "[E] Take"));
             assert!((key.x - title.x).abs() < 0.01, "{font}: the narrowest box has the words' room before E: {} and {}", key.x, title.x);
         }
     }
@@ -1346,7 +1349,7 @@ mod tests {
         for (font, fonts) in both_fonts() {
             let room_at = |s: f32| widest(480.0 * 5.0 / 4.0 / s, crate::hud::RIGHT_EDGE_IN / s);
             let mut wide = spec(ALL, rows());
-            wide.prompts = vec!["E) Tout prendre ici".into(), "R) Tout voler partout".into(), "T) Fouiller le conteneur".into()];
+            wide.prompts = vec!["[E] Tout prendre ici".into(), "[R] Tout voler partout".into(), "[T] Fouiller le conteneur".into()];
             let l = layout(&wide, &fonts, room_at(1.0));
             assert!(l.size.x > room_at(1.0) + 0.01, "{font}: the case is too wide at 100% ({} in {})", l.size.x, room_at(1.0));
             let s = fitted_scale(room_at(1.0), l.size.x, 1.0);

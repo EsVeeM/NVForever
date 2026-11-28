@@ -50,7 +50,8 @@
 //! Log: `console: > <line>` and `console: <reply line>` for each line. Test aid
 //! `NVF_PLAY_TEST_CONSOLE=<seconds>:<line>[;<seconds>:<line>…]` opens the console and runs
 //! the line at that time (a `;` not followed by `<seconds>:` stays in the line, so a line
-//! can hold several statements) (on the world aids' clock, `crate::pause::WorldAidClock`: with
+//! can hold several statements; one line a frame, and none while the script frame has not
+//! yet answered the last, so a line never runs ahead of the one before it, #3274) (on the world aids' clock, `crate::pause::WorldAidClock`: with
 //! `NVF_PLAY_AIDS_FROM_SCRIPTS=1` the lines wait for the scripts to run); the line `click <x> <y>` clicks at that
 //! fraction of the window (0..1 from the top left), `wheel <steps>` turns the wheel (up
 //! positive), `close` closes the console.
@@ -59,8 +60,7 @@ use crate::activate::pick::{self, RayHit};
 use crate::phys::PhysState;
 use crate::script::{Runtime, ScriptState};
 use crate::sim::SimState;
-use crate::{space, PlayData, PlaySet, PlayState, PlayWorld, PlayerCamera, RefVisual, Travel};
-use bevy::camera::primitives::Aabb;
+use crate::{space, PlayData, PlaySet, PlayState, PlayWorld, PlayerCamera, Travel};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
@@ -565,10 +565,19 @@ fn typing(
     let mut wheel_steps = 0i32;
     // A world aid (`crate::pause::WorldAidClock`): with NVF_PLAY_AIDS_FROM_SCRIPTS it
     // waits for the scripts, which most lines need.
+    // One line a frame, and only once the script frame has answered the last one sent
+    // (#3274: `prid` then `damageobject` 0.2 s later ran the second before the first had
+    // selected its reference when that frame was slow).
     let now = time.world_secs();
-    while aid.0.first().is_some_and(|(t, _)| now.is_some_and(|now| *t <= now)) {
-        let (_, line) = aid.0.remove(0);
-        info!("test aid NVF_PLAY_TEST_CONSOLE: {line}");
+    let answering = script.as_deref().is_some_and(|st| !st.console.is_empty() || !st.console_out.is_empty());
+    if !answering && aid.0.first().is_some_and(|(t, _)| now.is_some_and(|now| *t <= now)) {
+        let (t, line) = aid.0.remove(0);
+        let late = now.map_or(0.0, |now| now - t);
+        if late > 0.1 {
+            info!("test aid NVF_PLAY_TEST_CONSOLE: {line} ({late:.2} s late: the last line was still being answered)");
+        } else {
+            info!("test aid NVF_PLAY_TEST_CONSOLE: {line}");
+        }
         submit.push(line);
     }
     for k in typed.iter().filter(|k| k.state.is_pressed()) {
@@ -643,6 +652,15 @@ fn typing(
         let name = if rest.is_empty() { "home".to_string() } else { rest.to_ascii_lowercase() };
         match lower.as_str() {
             "cls" | "clear" | "clr" => c.lines.clear(),
+            // Joint progression's debug words (`fnv_game::coop_joint`, coop-shared-progress.md §3.2).
+            "coop.presence" | "coop.ledger" => match script.as_deref().and_then(|s| s.rt.as_ref()) {
+                None => c.print(format!("{head}: scripts are not running")),
+                Some(rt) if lower == "coop.ledger" => rt.game.coop_ledger_lines().into_iter().for_each(|l| c.print(l)),
+                Some(rt) => match fnv_game::functions::console::form(&rt.game, rest) {
+                    Ok(q) => rt.game.coop_presence_lines(q).into_iter().for_each(|l| c.print(l)),
+                    Err(e) => c.print(format!("coop.presence <quest>: {e}")),
+                },
+            },
             "sethome" if c.homes_on => match here {
                 Some(t) => {
                     c.print(format!("Home \"{name}\" set here"));
@@ -717,7 +735,8 @@ fn typing(
             "help" => {
                 let terms = query_terms(rest);
                 if terms.is_empty() {
-                    c.print("A line is a script function: [reference.]Function argument ...  e.g. player.additem 0000000F 100");
+                    c.print("A line is a script function, declaration, or expression: [reference.]Function argument ..., int x = 5, player.GetAV Health + 10");
+                    c.print("eval <script expression>: print a number, form, quoted string, or array preview (bare expressions print results directly too)");
                     c.print("help <text>: records and functions whose name or Editor ID contains it (not case sensitive); \"two words\" for a phrase, several words must all match");
                     c.print("prid <ref>, coc <cell>, cow <world> <x> <y>, coe <x> <y>, tgm, cls, save <name>, load [name], saves, set <var> to <value>, editor (editor mode on/off), editor select|move|turn|place|delete|undo, editor save <Name.esp>, editor why [topic] (why the selected actor says what it says). Click something to select it; calls without a reference run on it.");
                     c.print("Quests and info: sq, sqt, movetoqt [n], sqs <quest>, sqv <quest>, sv, caqs, inv, getavinfo <av>, setgs <setting> <value>, cam, qqq, advlevel (level up), poker [casino] (a poker table)");
@@ -852,7 +871,7 @@ fn typing(
             "poker" => match crate::poker::Casino::from_letter(rest) {
                 Some(casino) => {
                     c.print(format!("Opening the poker table at {}", casino.title()));
-                    poker.write(crate::poker::OpenPoker { casino });
+                    poker.write(crate::poker::OpenPoker { casino, table: None });
                     close(&mut c, &mut next, &mut commands, &roots);
                     return;
                 }
@@ -1217,7 +1236,7 @@ fn click(
     windows: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<PlayerCamera>>,
     phys: Option<ResMut<PhysState>>,
-    visuals: Query<(&RefVisual, &Aabb, &GlobalTransform, &InheritedVisibility)>,
+    visuals: crate::PickVisuals,
     sim: Res<SimState>,
     play: Res<PlayWorld>,
     mut script: Option<ResMut<ScriptState>>,
@@ -1322,7 +1341,7 @@ pub struct Under {
 /// The reference a ray from `o` along `d` (Bevy space) picks within `reach` game units:
 /// the first collision hit, else the render bounds it enters, as the console's click and
 /// the crosshair pick.
-pub fn pick_under(o: Vec3, d: Vec3, reach: f32, phys: Option<&mut PhysState>, visuals: &Query<(&RefVisual, &Aabb, &GlobalTransform, &InheritedVisibility)>, pickable: impl Fn(u32) -> bool + Copy) -> Under {
+pub fn pick_under(o: Vec3, d: Vec3, reach: f32, phys: Option<&mut PhysState>, visuals: &crate::PickVisuals, pickable: impl Fn(u32) -> bool + Copy) -> Under {
     let (eye, dir) = (space::to_game(o), {
         let p = space::to_game(o + d);
         let e = space::to_game(o);
@@ -1395,6 +1414,27 @@ fn step_along(along: &[u32], current: u32, by: i32) -> Option<u32> {
     Some(along[(i as i64 + by as i64).rem_euclid(n) as usize])
 }
 
+fn console_root_node(soft_keyboard: bool) -> Node {
+    let mut node = Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        width: Val::Percent(100.0),
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::all(Val::Px(8.0)),
+        row_gap: Val::Px(4.0),
+        ..default()
+    };
+    if soft_keyboard {
+        // Keep the console input clear of the bottom ~50% on-screen keyboard on Android.
+        node.top = Val::Percent(4.0);
+        node.max_height = Val::Percent(42.0);
+        node.overflow = Overflow::clip();
+    } else {
+        node.bottom = Val::Px(0.0);
+    }
+    node
+}
+
 fn spawn(commands: &mut Commands, shadow: bool) {
     let font = |size: f32| TextFont { font_size: FontSize::Px(size), ..default() };
     // The player's tweak: the scrollback a darker green over a faint shadow [design: docs/design/tweaks.md].
@@ -1403,16 +1443,7 @@ fn spawn(commands: &mut Commands, shadow: bool) {
     commands.spawn((
         ConsoleRoot,
         PointerState::None,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            bottom: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::all(Val::Px(8.0)),
-            row_gap: Val::Px(4.0),
-            ..default()
-        },
+        console_root_node(cfg!(target_os = "android")),
         BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.72)),
         GlobalZIndex(120),
         children![
@@ -1446,7 +1477,7 @@ fn draw(c: Res<Console>, mut texts: Query<(&Part, &mut Text)>, time: Res<Time<Re
 }
 
 /// A box around the selected reference's drawn parts while the console is open.
-fn outline(c: Res<Console>, visuals: Query<(&RefVisual, &Aabb, &GlobalTransform, &InheritedVisibility)>, mut gizmos: Gizmos) {
+fn outline(c: Res<Console>, visuals: crate::PickVisuals, mut gizmos: Gizmos) {
     let (true, Some(id)) = (c.open, c.selected) else { return };
     for (r, aabb, gt, v) in &visuals {
         if r.0 != id || !v.get() {
@@ -1593,11 +1624,24 @@ pub(crate) fn run_call(rt: &mut Runtime, call: &ConsoleCall) -> ConsoleReply {
 }
 
 fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String> {
-    let w = words(&call.line);
+    let line = call.line.trim();
+    let end = line.find(char::is_whitespace).unwrap_or(line.len());
+    let (word, expression) = line.split_at(end);
+    if word.eq_ignore_ascii_case("eval") {
+        let expression = expression.trim();
+        let ctx = fnv_game::game::RunCtx { self_ref: call.selected.map(FormId), ..Default::default() };
+        let value = rt.game.eval_console_expression(expression, ctx)?;
+        return Ok(ConsoleReply { lines: vec![format!("{expression} >> {value}")], ..Default::default() });
+    }
+    let w = words(line);
     let Some(first) = w.first() else { return Ok(ConsoleReply::default()) };
-    let (on_name, func) = match first.rsplit_once('.') {
-        Some((r, f)) if !r.is_empty() && !f.is_empty() => (Some(r.to_string()), f.to_string()),
-        _ => (None, first.clone()),
+    let (on_name, func) = if first.parse::<f64>().is_ok() {
+        (None, first.clone())
+    } else {
+        match first.rsplit_once('.') {
+            Some((r, f)) if !r.is_empty() && !f.is_empty() => (Some(r.to_string()), f.to_string()),
+            _ => (None, first.clone()),
+        }
     };
     let args = &w[1..];
     // Words of the console's own for functions the catalogue gives no alias
@@ -1606,9 +1650,37 @@ fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String
         "tai" => "ToggleActorsAI".to_string(),
         _ => func,
     };
+    let selected = call.selected.map(FormId);
+    // Persistent console declarations, `let` statements, and lines starting with a
+    // console local go directly to the script compiler so locals persist across lines
+    // and print their results transparently (docs/design/console.md).
+    if on_name.is_none()
+        && (fnv_script::compile::parse::DeclType::from_word(&func).is_some()
+            || func.eq_ignore_ascii_case("let")
+            || rt.game.has_console_local(&func))
+    {
+        return compiled(&mut rt.game, call, selected);
+    }
+    if let Some(n) = &on_name {
+        if rt.game.has_console_local(n) {
+            if let Some((name, run)) = fnv_game::functions::console::lookup_word(&rt.game.data.table, &func) {
+                let on = rt.game.console_local_ref(n).ok_or_else(|| format!("{name}: console local {n} holds no reference"))?;
+                let g = &mut rt.game;
+                let console_ctx = ConsoleCtx { on: Some(on), active_quest: call.active_quest.map(FormId) };
+                let r = run(g, &console_ctx, args);
+                let requests = std::mem::take(&mut g.console_requests);
+                let lines = r.map_err(|e| format!("{name}: {e}"))?;
+                return Ok(ConsoleReply { lines, requests, ..Default::default() });
+            }
+            return compiled(&mut rt.game, call, selected);
+        }
+    }
     let on = match &on_name {
-        Some(n) => Some(form(rt, n)?),
-        None => call.selected.map(FormId),
+        Some(n) => match form(rt, n) {
+            Ok(id) => Some(id),
+            Err(_) => return compiled(&mut rt.game, call, selected),
+        },
+        None => selected,
     };
     let g = &mut rt.game;
     let console_ctx = ConsoleCtx { on, active_quest: call.active_quest.map(FormId) };
@@ -1633,10 +1705,16 @@ fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String
     if on_name.is_none() && func.eq_ignore_ascii_case("GetGameDifficulty") {
         return Ok(ConsoleReply { lines: vec![format!("GetGameDifficulty >> {:.2}", g.difficulty.code() as f64)], ..Default::default() });
     }
-    // The `set <variable> to <value>` statement; with an expression for the value
-    // (`set x to GetAV Luck + 1`), the compiler's.
+    // The `set <variable> to <value>` statement: keep plain literal assignments to
+    // globals or selected-reference script variables on the direct path; route console
+    // locals and expressions through the compiler.
     if on_name.is_none() && func.eq_ignore_ascii_case("set") {
-        if args.len() > 3 {
+        let literal = args.len() == 3
+            && args[1].eq_ignore_ascii_case("to")
+            && !g.has_console_local(&args[0])
+            && !g.has_console_local(&args[2])
+            && (args[2].parse::<f64>().is_ok() || !fnv_game::functions::console::has_expression_operator(&args[2]));
+        if !literal {
             return compiled(g, call, on);
         }
         let lines = fnv_game::functions::console::set_statement(g, &console_ctx, args)?;
@@ -1652,14 +1730,16 @@ fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String
         let lines = r.map_err(|e| format!("{name}: {e}"))?;
         return Ok(ConsoleReply { lines, requests, ..Default::default() });
     }
+    // Decide before calling any host function so a runtime failure never retries a side effect.
+    let use_compiler = fnv_game::functions::console::call_has_expression(g, line, &func, args)
+        || args.iter().any(|a| g.has_console_local(a))
+        || g.data.table.unnumbered.contains_key(&func.to_ascii_lowercase())
+        || g.data.table.by_name(&func).is_none();
+    if use_compiler {
+        return compiled(g, call, on);
+    }
     let asked = g.toggles.asked.len();
-    let called = match fnv_game::functions::console::call_words(g, on, &func, args, "console") {
-        Ok(c) => c,
-        // An expression the console's reader does not take, or an extender function the
-        // table knows by name only (`MessageEx "…"`): the compiler's.
-        Err(_) if has_operator(&call.line) || g.data.table.unnumbered.contains_key(&func.to_ascii_lowercase()) => return compiled(g, call, on),
-        Err(e) => return Err(e),
-    };
+    let called = fnv_game::functions::console::call_words(g, on, &func, args, "console")?;
     let (fname, v) = (called.name, called.value);
     // A function of a system not built says so instead of its 0.
     if let Some(why) = called.stub {
@@ -1679,24 +1759,22 @@ fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String
     Ok(ConsoleReply { lines: vec![format!("{fname}{on_text} >> {shown}")], ..Default::default() })
 }
 
-/// Whether a statement holds an operator or a parenthesis outside quotes.
-fn has_operator(line: &str) -> bool {
-    let mut quoted = false;
-    line.chars().any(|c| {
-        if c == '"' {
-            quoted = !quoted;
-        }
-        !quoted && "+-*/%()<>=&|".contains(c)
-    })
-}
-
-/// Run a statement through the script compiler as a one-line result script, on the
-/// selected (or named) reference (`Game::run_source`, docs/design/console.md).
+/// Run a statement, declaration, or expression through the script compiler with
+/// persistent console locals and transparent result printing
+/// (`Game::run_console_line`, docs/design/console.md).
 fn compiled(g: &mut fnv_game::Game, call: &ConsoleCall, on: Option<FormId>) -> Result<ConsoleReply, String> {
+    let asked = g.toggles.asked.len();
     let ctx = fnv_game::game::RunCtx { self_ref: on, ..Default::default() };
-    let warnings = g.run_source(&call.line, ctx)?;
-    let mut lines = vec![format!("{} >> ran", call.line.trim())];
-    lines.extend(warnings);
+    let res = g.run_console_line(&call.line, ctx)?;
+    if g.toggles.asked.len() > asked {
+        return Ok(ConsoleReply::default());
+    }
+    let reply = match res.value {
+        Some(v) => format!("{} >> {v}", call.line.trim()),
+        None => format!("{} >> ran", call.line.trim()),
+    };
+    let mut lines = vec![reply];
+    lines.extend(res.warnings);
     Ok(ConsoleReply { lines, ..Default::default() })
 }
 
@@ -1780,10 +1858,11 @@ mod tests {
 
     #[test]
     fn operators_outside_quotes_send_a_line_to_the_compiler() {
-        assert!(has_operator("set x to GetAV Luck + 1"));
-        assert!(has_operator("player.SetAV Luck (5)"));
-        assert!(!has_operator("player.additem f 100"));
-        assert!(!has_operator("ShowMessage \"a-b\""));
+        use fnv_game::functions::console::has_expression_operator;
+        assert!(has_expression_operator("set x to GetAV Luck + 1"));
+        assert!(has_expression_operator("player.SetAV Luck (5)"));
+        assert!(!has_expression_operator("player.additem f 100"));
+        assert!(!has_expression_operator("ShowMessage \"a-b\""));
     }
 
     #[test]
@@ -1857,5 +1936,36 @@ mod tests {
         let a = parse_aid("12:player.additem f 5; 10:help stim").unwrap();
         assert_eq!(a, vec![(10.0, "help stim".to_string()), (12.0, "player.additem f 5".to_string())]);
         assert!(parse_aid("nonsense").is_err());
+    }
+
+    #[test]
+    fn improved_console_persists_locals_prints_results_and_keeps_vanilla_dispatch() {
+        let mut st = ScriptState::over_no_plugins();
+        let rt = st.rt.as_mut().unwrap();
+        let call = |rt: &mut Runtime, line: &str| {
+            run_call(rt, &ConsoleCall { line: line.into(), selected: None, active_quest: None }).lines
+        };
+
+        assert_eq!(call(rt, "int x"), ["int x >> ran"]);
+        assert_eq!(call(rt, "set x to 10"), ["set x to 10 >> 10"]);
+        assert_eq!(call(rt, "x + 2"), ["x + 2 >> 12"]);
+        assert_eq!(call(rt, "1.5 + 2.5"), ["1.5 + 2.5 >> 4"]);
+        assert_eq!(call(rt, "eval x * 2"), ["x * 2 >> 20"]);
+
+        assert_eq!(call(rt, "string_var s = \"hi\""), ["string_var s = \"hi\" >> \"hi\""]);
+        assert_eq!(call(rt, "let s += \"!\""), ["let s += \"!\" >> \"hi!\""]);
+        assert_eq!(call(rt, "s"), ["s >> \"hi!\""]);
+
+        assert_eq!(call(rt, "array_var a = ar_List 1, 9"), ["array_var a = ar_List 1, 9 >> [0: 1, 1: 9]"]);
+        assert_eq!(call(rt, "a[0]"), ["a[0] >> 1"]);
+
+        assert_eq!(call(rt, "IsPluginInstalled \"Improved Console\""), ["IsPluginInstalled \"Improved Console\" >> 1"]);
+        assert_eq!(call(rt, "GetPluginVersion \"Improved Console\""), ["GetPluginVersion \"Improved Console\" >> 3"]);
+
+        assert_eq!(call(rt, "ref r = player"), ["ref r = player >> 0x00000014 0x00000014"]);
+        assert_eq!(call(rt, "player.SetAV Health 70"), ["SetActorValue on player >> 0.00"]);
+        assert_eq!(call(rt, "player.GetAV Health"), ["GetActorValue on player >> 70.00"]);
+        assert_eq!(call(rt, "r.GetAV Health"), ["r.GetAV Health >> 70"]);
+        assert_eq!(call(rt, "player.GetAV Health + x"), ["player.GetAV Health + x >> 80"]);
     }
 }

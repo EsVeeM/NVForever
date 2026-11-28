@@ -11,10 +11,9 @@ use rand_core::RngCore;
 /// The help message shown the first time the menu opens (slots.md §5) [observed:
 /// FalloutNV.esm MESG `HelpSlots`, flags Message Box and Auto Display].
 pub const HELP_MESSAGE: FormId = FormId(0x0017_2096);
-/// The menu's code to scripts (slots.md §1) [hypothesis: NVForever's own; the menu file's
-/// `&SlotMachineMenu;` class number is not in the menu files and no shipped script asks
-/// for it; roulette's is 1101, blackjack's 1102].
-pub const MENU_CODE: u16 = 1103;
+/// The menu's code to scripts (slots.md §1) [documented: GECK wiki MenuMode /
+/// `fnv_ui::value::MENU_CLASSES`, `SlotMachineMenu = 1080`].
+pub const MENU_CODE: u16 = 1080;
 /// Symbols on a reel: 1 to 6 and W [documented: GECK wiki GetCasinoReelStops].
 pub const SYMBOLS: usize = 7;
 /// The winning symbol W, the seventh (index 6) [documented: same page].
@@ -87,14 +86,23 @@ pub fn multiple(line: [u8; REELS]) -> u32 {
 
 /// The line's win in words ("Three oranges", "One cherry"), none for a loss.
 pub fn win_name(line: [u8; REELS]) -> Option<String> {
+    win_words(line).map(str::to_string)
+}
+
+/// Three of a kind, each as one whole text, so a language file can have a line for it
+/// (#3146: a text put together from "Three" and a plural cannot be translated).
+const THREES: [&str; SYMBOLS] = ["Three bells", "Three BARs", "Three sevens", "Three lemons", "Three grapes", "Three oranges", "Three cherries"];
+
+/// [`win_name`] as one of a fixed set of texts, each a key of the language files.
+pub fn win_words(line: [u8; REELS]) -> Option<&'static str> {
     if multiple(line) == 0 {
         return None;
     }
     if line[0] == line[1] && line[1] == line[2] {
-        return Some(format!("Three {}", plural(line[0])));
+        return Some(THREES.get(line[0] as usize).copied().unwrap_or("?"));
     }
     let ws = line.iter().take_while(|&&s| s == W).count();
-    Some(if ws == 1 { "One cherry".to_string() } else { "Two cherries".to_string() })
+    Some(if ws == 1 { "One cherry" } else { "Two cherries" })
 }
 
 /// The payout list's rows: the symbols each row shows and its multiple (slots.md §3).
@@ -149,6 +157,16 @@ pub fn first_help(g: &mut Game) -> Option<(String, String)> {
     Some((m.title.clone().unwrap_or_default(), text))
 }
 
+/// A win's celebration in seconds for a line paying `multiple` times the bet: 0 on a
+/// loss, 0.8 s at 2 x growing with the prize to 3 s from about 90 x [design: length scales with the prize, up to 3 seconds, small wins get a short one;
+/// the curve].
+pub fn celebration(multiple: u32) -> f32 {
+    if multiple == 0 {
+        return 0.0;
+    }
+    (0.4 + 0.4 * (multiple as f32).log2()).clamp(0.8, 3.0)
+}
+
 /// A request from ShowSlotMachineMenuParams (slots.md §1); the engine opens the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotsRequest {
@@ -157,12 +175,28 @@ pub struct SlotsRequest {
     pub max_bet: u32,
     /// 0: the casino's own.
     pub max_winnings: u32,
+    /// The reference whose script asked (the slot machine activated), if any: the engine
+    /// seats the player at it.
+    pub machine: Option<FormId>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rand_core::SeedableRng;
+
+    #[test]
+    fn celebrations_grow_with_the_prize_to_three_seconds() {
+        assert_eq!(celebration(0), 0.0);
+        assert!((celebration(2) - 0.8).abs() < 1e-5);
+        assert_eq!(celebration(160), 3.0);
+        let mut last = 0.0;
+        for m in [2, 5, 10, 20, 40, 80] {
+            let s = celebration(m);
+            assert!(s > last && s <= 3.0, "{m}: {s}");
+            last = s;
+        }
+    }
 
     #[test]
     fn the_record_stops_make_the_reel() {
@@ -196,6 +230,10 @@ mod tests {
         assert_eq!(win_name([W, 2, 2]).as_deref(), Some("One cherry"));
         assert_eq!(win_name([W, W, W]).as_deref(), Some("Three cherries"));
         assert_eq!(win_name([1, 2, 3]), None);
+        // Each three of a kind is the plural's own text (#3146).
+        for s in 0..SYMBOLS as u8 {
+            assert_eq!(win_words([s; 3]).map(str::to_string), Some(format!("Three {}", plural(s))));
+        }
         assert_eq!(payout_rows().len(), 9);
     }
 

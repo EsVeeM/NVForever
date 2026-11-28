@@ -14,7 +14,12 @@ What exists already and is reused, not rewritten:
   check at start for an earlier run that ended with no clean exit and no crash report (a
   native crash, a kill), crash reports for panics (`crash-<time>-<pid>.txt`: thread,
   message, location, backtrace, command line, cell and position), and `redact`, which
-  writes the player's home folder as `%USERPROFILE%` (#1710).
+  writes the player's home folder as `%USERPROFILE%` (#1710). Off Windows it also
+  hides the removable-drive mounts under the player's name (`/run/media/<user>`,
+  `/media/<user>`); one list (`crash::name_folders`) feeds it, the reports and the Linux
+  signal handler. A report also writes the Data, game and NVForever folders and, on a
+  Mod Organizer 2 run, the instance and its mods and overwrite folders as names
+  (`<Data>`, `<MO2 mods>`, ...) (#3152).
 - [documented: `docs/design/frame-telemetry.md`] Bounded frame telemetry (JSONL schema 1),
   a developer aid behind `NVF_PLAY_TEST_FRAME_TELEMETRY`. Its schema is a model for the
   performance part below, but it stays a developer aid; nothing below turns it on.
@@ -73,7 +78,7 @@ menu, on a player's start only (not with `--data`, `NVFOREVER_DATA`, a test aid 
 > NVForever can send a report after each session: the build, your PC's hardware and
 > settings, your mod list, how it ran, the game's log and any problems it noticed.
 > No personal details, no saves.
-> You can change this at any time in Settings → Gameplay → Reports.
+> You can change this at any time in Settings → Gameplay → Bug Reports.
 >
 > [ Send reports ]  [ Not now ]   *What is sent?* (opens §3 in the browser)
 
@@ -96,7 +101,8 @@ Endpoint=           ; empty = the project's server; set for a self-hosted one
 
 - `InstallId` is random, made at opt-in, not derived from hardware or account. Turning
   reports off and on again makes a new one (the old one is unlinked).
-- Settings → Gameplay → Reports (`engine/nvf-play/src/settings_layout.rs`): a toggle
+- Settings → Gameplay → Bug Reports (`crates/nvf-settings-layout/src/lib.rs` `SECTIONS`;
+  the launcher shows the same rows): a toggle
   (Send reports) and "Delete my reports" (§6); "Open reports folder" and the last sent
   time are designed but not built. The hand report (§3.3) is opened from the
   pause menu's "Report a bug", not from Settings.
@@ -204,6 +210,22 @@ tells them apart is the process's exit code, which only another process can read
   outside, 101 a panic in the main thread. Windows only; `NVF_EXIT_WATCH=0` turns it off.
 - The line is part of the run log, so it is in the log sent with the crash, and the next
   start repeats it (`run log: the previous run's process ended with exit code …`).
+- Something outside that ends the game writes `run log: ended from outside: <key> (<words>)`
+  as it happens (`run_end.rs`; keys `console-closed`, `sign-out`, `shutdown`, `close-app`):
+  a console control handler, added after Bevy's own so that it is called first, and a hidden
+  window that Windows tells when it ends the session (`WM_ENDSESSION`). Ctrl+C and
+  Ctrl+Break are not noted: Bevy closes the game normally on them (exit code 130).
+  Checked in the game [observed, 2026-11-27]: the game's console window closed (WM_CLOSE
+  to it) writes `console-closed` and the process ends with `0xC000013A`, as in the
+  player's log; `WM_ENDSESSION` sent to the hidden window writes `shutdown`. `nvforever.exe` is a console program,
+  so a player started from Explorer or the launcher has a console window beside the game,
+  and closing it ends the game. Found from reports of 0.8.0-0.8.1 [observed, 2026-11-27]:
+  the RTX 4060 install of this issue stopped so six times on builds with the watcher; one
+  log ends with `0xC000013A` (console closed or Ctrl+C), the other five record no exit code
+  at all (the watcher ended too, or the code was 0 [hypothesis: Windows shutting down or
+  signing out, which ends both]), and each next start came 7 to 23 hours later. The next
+  start repeats the reason (`run log: the previous run was ended from outside: …`). The
+  run is still reported as not ended normally. `NVF_RUN_END=0` turns it off.
 - An allocation that fails writes `out of memory: an allocation of N bytes failed` into
   the run log before Rust aborts (the game's global allocator, crash.rs).
 - A lost graphics device (the driver stopped answering) ends the run as one (#2934): the
@@ -313,16 +335,18 @@ per unchanged lock. The detectors are registered only while reports are enabled.
 | Anomaly | When |
 |---|---|
 | fell out of world | the player or an actor is below the land height by > 500 units, or outside the cell grid |
+| object fell through | a dropped item or a corpse sank through the land and the engine put it back (#2753, #2758) |
+| GPU error | a GPU error stopped the game: out of GPU memory or a lost device (#2754, #2758) |
 | player stuck | movement input held for 5 s with < 16 units moved, not in a menu |
 | controls locked (`controls_locked`) | [design, #2403] unchanged dialogue, menu or scripted control groups for 60 real seconds, with at least 5 key/mouse/controller button press edges in the trailing 60 seconds |
 | path failure | pathfinding fails 3 times in a row for one actor |
 | script loop | one script runs > 5 ms in a frame, or the same script errors 100 times |
-| hitch | a frame > 250 ms outside a load |
+| hitch | a frame > 250 ms outside a load; frames with the game away (window unfocused, covered or minimised, app suspended, the second after each, or a frame of 30 s or more: the machine slept) count neither as hitches nor in the places' frame times [design, #3043] |
 | slow load | a load > 20 s; it says where the time went: each wait's end, the longest frame, the files read and the time in the reads (docs/design/loading-screen.md §1 step 7, #2407) |
-| memory | RAM or VRAM within 10 % of the budget |
-| missing asset | the first failure of each path |
+| memory | RAM or VRAM within 10 % of the budget, once a game is loaded (not at the start, when the RAM in use is other programs') |
+| missing asset | the first failure of each path. For a model or an actor file that a plugin's record names, the event says the `plugin` (the winning record's; a mod's over the game's own when both name it). A file the base game's or an add-on's own record names and no archive has is not reported: it is the data's own dangling name (`meshes\creatures\ghoul\mmm_ghoulvariant_v1.nif`, in FalloutNV.esm creatures' model lists, 11 of 49 installs of build 0.8.0) [observed, #3045; `reports/asset_sources.rs`]. A file of the game's that is there and does not read is still reported. Textures and particles have no record of their own and are reported as before |
 | save trouble | a save that fails to write, or a load that falls back (#1360) |
-| audio | the device lost or a voice file missing for a spoken line |
+| audio | the device lost or a voice file missing for a spoken line (a line with no words, such as `...`, has none by design) |
 | soft lock | the player is held and nothing moves on to let them go: scripts hold the movement controls (or the player is restrained) for 30 s with no story event; a conversation with no line and no choice for 5 s; one response said for 120 s; a menu set under a conversation that never opens (`fnv_game::softlock`, #2365) |
 
 [design, #2403 / file refs: `reports/controls.rs`, `reports/anomaly.rs`]
@@ -515,7 +539,13 @@ login, allow-list).
   `reports\pending\` (oldest first, at most 5 per start), moves sent ones to
   `reports\sent\` (last 20 kept for the player to see), drops files older than 14 days.
   HTTP with `ureq` or `reqwest` (blocking, rustls), 10 s timeout, no retries in the same
-  run. Offline is normal and silent.
+  run. Offline is normal and silent. **As built** [documented:
+  `engine/nvforever/src/reports/upload.rs`, dependencies.md]: `ureq` 3 over the system's
+  TLS and certificates, on Windows (SChannel) and on Linux (the system's OpenSSL, #3144).
+  Until #3144 the Linux build had no HTTP client: Report a bug, Send reports and Delete
+  my reports never got an answer there and said the network was at fault. On Linux the
+  first-launch popup is still not shown (§2.1), so reports start off and are switched on
+  in Settings; an earlier run still going is told from `/proc/<pid>/exe`.
 - All files go through `fnv_install::guard_write` under the home; nothing is written to
   the game folder or `Documents\My Games\FalloutNV`.
 - **Developers do not send reports** [owner 2026-11-11]: a development build, a

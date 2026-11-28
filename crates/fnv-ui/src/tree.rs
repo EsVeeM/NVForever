@@ -166,10 +166,71 @@ pub struct TileId {
 /// The number the next [`Ui::new`] takes, so each tree's ids are its own.
 static NEXT_TREE: AtomicU32 = AtomicU32::new(1);
 
-/// Updates in a row that each followed a change of the tree's shape (so worked every
-/// expression out) before [`Ui::take_reshape_warning`] answers [design: #1061, about two
-/// seconds of frames; loading a menu takes a few].
+/// Updates in a row that each followed a change of the tree's shape before
+/// [`Ui::take_reshape_warning`] answers [design: #1061, about two seconds of frames;
+/// loading a menu takes a few].
 const RESHAPED_RUN_WARNING: u32 = 120;
+
+/// Sentinel id for [`DEAD`] tiles in `const` contexts [design].
+const DEAD_ID: TileId = TileId { tree: 0, index: 0, gen: 0 };
+
+/// Deterministic case-insensitive 64-bit FNV-1a hash of a tile name for scoped
+/// structural invalidation [design]. A hash collision can only trigger an extra
+/// re-evaluation, never a missed invalidation.
+fn name_key(name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        h ^= u64::from(b.to_ascii_lowercase());
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn bump_name_version(versions: &mut HashMap<u64, u64>, key: u64) {
+    *versions.entry(key).or_insert(0) += 1;
+}
+
+/// Structural equality on XML node slices ignoring source line numbers; top-level
+/// whitespace-only text nodes in `<template>` bodies are ignored because [`Ui::fill`]
+/// skips non-element nodes [design].
+fn nodes_same(a: &[Node], b: &[Node], ignore_ws_text: bool) -> bool {
+    let keep = |n: &&Node| !(ignore_ws_text && matches!(n, Node::Text(t) if t.trim().is_empty()));
+    let mut ia = a.iter().filter(keep);
+    let mut ib = b.iter().filter(keep);
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return true,
+            (Some(Node::Text(tx)), Some(Node::Text(ty))) if tx == ty => {}
+            (Some(Node::Entity(ex)), Some(Node::Entity(ey))) if ex == ey => {}
+            (Some(Node::Element(ex)), Some(Node::Element(ey)))
+                if ex.name == ey.name && ex.attrs == ey.attrs && nodes_same(&ex.children, &ey.children, ignore_ws_text && is_tile(ex)) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// A structural resolution condition relied on when evaluating an expression [design].
+/// While every recorded condition and every recorded trait source still holds, re-running
+/// [`Ui::eval_reading`] resolves the same tiles and traits and produces the same value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StructDep {
+    /// `Src::Child(_)`, `Src::Sibling(_)` under a parent, or bare `child`/`sibling`
+    /// fallback: valid while `tile` is live and `tile.children_changed == seen`.
+    Children { tile: TileId, seen: u64 },
+    /// Structural `childcount` fallback on `tile` (no explicit `childcount` trait):
+    /// valid while `tile` is live, has no explicit `childcount` trait, and
+    /// `tile.children_changed <= tr.evaluated`.
+    ChildCount { tile: TileId },
+    /// Trait lookup on `tile` returned `None`: valid while `tile` is live and
+    /// `tile.traits_shape == seen_traits`.
+    MissingTrait { tile: TileId, seen_traits: u64 },
+    /// `Src::Sibling(Some(name))` on a menu root, or `Src::Named(name)` that reached
+    /// `root_named(name)`: valid while `root_name_version(key) == seen`.
+    RootName { key: u64, seen: u64 },
+    /// `Src::Named(name)` inside `root`: valid while `root` is live and
+    /// `descendant_name_version(root, key) == seen`.
+    DescendantName { root: TileId, key: u64, seen: u64 },
+}
 
 impl TileId {
     /// The tile's slot: the same for a later tile made there, so not an identity.
@@ -234,16 +295,33 @@ pub struct Trait {
     /// wrote it (`&-sName;` alone, no plugin defining the name); none once anything writes it.
     /// [`Ui::built_in_label`].
     pub built_in_label: Option<String>,
-    /// The traits (tile, index) the expression read when last worked out, valid while the
-    /// tree's shape is still `seen` (0: not known): with none of them changed since
-    /// `evaluated`, [`Ui::update`] skips it without working it out [design: #1039].
+    /// The traits (tile, index) the expression read when last worked out, together with
+    /// the structural conditions relied on: while all of them still hold and none of the
+    /// trait sources changed since `evaluated`, [`Ui::update`] skips it without working it
+    /// out [design: #1039].
     sources: Vec<(TileId, u32)>,
-    seen: u64,
+    struct_deps: Vec<StructDep>,
+    seen_valid: bool,
+    seen_root_shape: u64,
+    seen_roots_shape: u64,
 }
 
 impl Trait {
     fn new(name: String, value: Value, expr: Option<Vec<Op>>, changed: u64) -> Trait {
-        Trait { name, value, expr, changed, write_serial: None, evaluated: 0, built_in_label: None, sources: Vec::new(), seen: 0 }
+        Trait {
+            name,
+            value,
+            expr,
+            changed,
+            write_serial: None,
+            evaluated: 0,
+            built_in_label: None,
+            sources: Vec::new(),
+            struct_deps: Vec::new(),
+            seen_valid: false,
+            seen_root_shape: 0,
+            seen_roots_shape: 0,
+        }
     }
 }
 
@@ -263,10 +341,31 @@ pub struct Tile {
     pub kind: String,
     pub name: String,
     pub parent: Option<TileId>,
+    /// The root menu (or pseudo-tile) owning this tile, fixed at creation [design].
+    root: TileId,
     pub children: Vec<TileId>,
-    /// Value-generation dependency for an expression's structural childcount fallback.
+    /// Value-generation dependency for an expression's structural childcount fallback and
+    /// `child()`/`sibling()` resolution.
     children_changed: u64,
+    /// Bumped when a trait is added to or removed from this tile (not on in-place value
+    /// or expression updates) [design].
+    traits_shape: u64,
+    /// True when this tile carries an explicit `childcount` trait, superseding the
+    /// structural `children.len()` fallback [design].
+    explicit_childcount: bool,
+    /// On a root tile: bumped when any descendant tile is added or unloaded;
+    /// used as a fast-path guard before consulting per-name structural versions [design].
+    root_shape: u64,
+    /// On a root tile: true once at least one expression under this root has recorded
+    /// structural dependencies during [`Ui::update`] [design].
+    root_evaluated: bool,
     pub traits: Vec<Trait>,
+    /// Case-insensitive FNV-1a hashes parallel to `traits` so [`Tile::trait_index`]
+    /// scans packed `u64`s instead of chasing `Trait`/`String` pointers [design].
+    trait_hashes: Vec<u64>,
+    /// Indices into `traits` that carry an expression (`expr.is_some()`), kept sorted
+    /// ascending so [`Ui::update`] skips plain value traits [design].
+    expr_traits: Vec<u32>,
     pub templates: Vec<Template>,
     /// False once unloaded: [`Ui::tile`] answers such a tile for an id kept past its
     /// tile's unloading.
@@ -283,19 +382,46 @@ impl Tile {
             kind: String::new(),
             name: String::new(),
             parent: None,
+            root: DEAD_ID,
             children: Vec::new(),
             children_changed: 0,
+            traits_shape: 0,
+            explicit_childcount: false,
+            root_shape: 0,
+            root_evaluated: false,
             traits: Vec::new(),
+            trait_hashes: Vec::new(),
+            expr_traits: Vec::new(),
             templates: Vec::new(),
             live: false,
         }
     }
 
+    fn mark_expr_trait(&mut self, k: u32) {
+        if let Err(pos) = self.expr_traits.binary_search(&k) {
+            self.expr_traits.insert(pos, k);
+        }
+    }
+
+    fn unmark_expr_trait(&mut self, k: u32) {
+        if let Ok(pos) = self.expr_traits.binary_search(&k) {
+            self.expr_traits.remove(pos);
+        }
+    }
+
+    #[inline]
     pub fn trait_index(&self, name: &str) -> Option<usize> {
-        self.traits.iter().position(|t| t.name.eq_ignore_ascii_case(name))
+        let key = name_key(name);
+        for (i, &h) in self.trait_hashes.iter().enumerate() {
+            if h == key && self.traits[i].name.eq_ignore_ascii_case(name) {
+                return Some(i);
+            }
+        }
+        None
     }
 
     /// A trait's value by name (any case).
+    #[inline]
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.trait_index(name).map(|k| &self.traits[k].value)
     }
@@ -331,13 +457,21 @@ pub struct Ui {
     /// the order they are made, parents before children, as [`Ui::update`] walks the
     /// slots, so a reopened menu settles in as few passes as when first opened.
     free: BinaryHeap<Reverse<u32>>,
-    /// One up whenever tiles are made, unloaded or changed other than in a value (renamed,
-    /// given a trait or a template): what a source names may have changed, so the sources
-    /// a trait read last are no longer known.
+    /// One up whenever tiles are made, unloaded, renamed, or given/stripped of traits or
+    /// templates [design].
     shape: u64,
-    /// First descendant of each name in each root's file order. Shape changes
-    /// invalidate the index; trait value writes leave name resolution unchanged.
-    named_sources: OnceLock<HashMap<TileId, HashMap<String, TileId>>>,
+    /// Bumped whenever a root tile is added, unloaded, or renamed; fast-path guard for
+    /// cross-menu [`StructDep::RootName`] checks [design].
+    roots_shape: u64,
+    /// Per-root-name structural versions (keyed by [`name_key`]) for cross-menu lookups
+    /// (`sibling(Menu)` on a root, or `Named(Menu)` falling through to `root_named`) [design].
+    root_name_versions: HashMap<u64, u64>,
+    /// Per-root descendant-name structural versions (keyed by [`name_key`]), populated
+    /// only after a root has evaluated expressions and removed when the root unloads [design].
+    descendant_name_versions: HashMap<TileId, HashMap<u64, u64>>,
+    /// First descendant of each lower-case name per root in file order, invalidated only
+    /// for the root whose tiles changed [design].
+    root_names: HashMap<TileId, OnceLock<HashMap<String, TileId>>>,
     /// This tree's number, in every [`TileId`] it makes ([`Ui::new`]).
     tree: u32,
     /// The shape when [`Ui::update`] last ran, the updates in a row that found it changed,
@@ -471,16 +605,6 @@ impl Ui {
         self.shape
     }
 
-    /// A loaded tile to change (made, unloaded, renamed, its file traits or templates):
-    /// the tree is worked out again at the next [`Ui::update`], every expression in it
-    /// (the shape changed). Value writes go through `set_at`.
-    fn tile_mut(&mut self, id: TileId) -> &mut Tile {
-        self.dirty = true;
-        self.reshape();
-        let i = self.slot(id).expect("a loaded tile");
-        &mut self.tiles[i]
-    }
-
     /// A public call that may change the shape starts: what it is and where it was called
     /// from, kept for [`Ui::take_reshape_warning`].
     #[track_caller]
@@ -488,18 +612,41 @@ impl Ui {
         self.op = Some((what, Location::caller()));
     }
 
-    /// The shape changes: what a source names may have changed, so every expression is
-    /// worked out at the next update.
-    fn reshape(&mut self) {
+    /// Records a real structural shape change (tile/trait/template addition, removal, or
+    /// tile rename) without invalidating unrelated menus [design].
+    fn bump_shape(&mut self) {
         self.shape += 1;
-        self.named_sources.take();
         self.reshaped_by = self.op;
     }
 
+    fn root_name_version(&self, key: u64) -> u64 {
+        self.root_name_versions.get(&key).copied().unwrap_or(0)
+    }
+
+    fn descendant_name_version(&self, root: TileId, key: u64) -> u64 {
+        self.descendant_name_versions.get(&root).and_then(|m| m.get(&key)).copied().unwrap_or(0)
+    }
+
+    /// Invalidates `root`'s cached name map and bumps structural versions for the mutated
+    /// descendant name keys inside `root` [design].
+    fn invalidate_root_descendants(&mut self, root: TileId, name_keys: &[u64]) {
+        if let Some(cell) = self.root_names.get_mut(&root) {
+            cell.take();
+        }
+        if let Some(r_slot) = self.slot(root) {
+            self.tiles[r_slot].root_shape += 1;
+            if self.tiles[r_slot].root_evaluated && !name_keys.is_empty() {
+                let versions = self.descendant_name_versions.entry(root).or_default();
+                for &key in name_keys {
+                    bump_name_version(versions, key);
+                }
+            }
+        }
+    }
+
     /// [design: #1061] Once, when the shape changed before each of the last
-    /// [`RESHAPED_RUN_WARNING`] updates, so that every update worked every expression out
-    /// (the skip of #1039 lost): a line naming the last call that changed it and where
-    /// from. The engine asks after each update and logs it.
+    /// [`RESHAPED_RUN_WARNING`] updates: a line naming the last call that changed it and
+    /// where from. The engine asks after each update and logs it.
     pub fn take_reshape_warning(&mut self) -> Option<String> {
         if self.reshape_told || self.reshaped_run < RESHAPED_RUN_WARNING {
             return None;
@@ -509,7 +656,7 @@ impl Ui {
             Some((what, at)) => format!("{what} called at {}:{}", at.file(), at.line()),
             None => "unknown".into(),
         };
-        Some(format!("ui tree: its shape changed before each of {} updates in a row, so each worked every expression out; last change: {by}", self.reshaped_run))
+        Some(format!("ui tree: its shape changed before each of {} updates in a row; last change: {by}", self.reshaped_run))
     }
 
     pub fn screen(&self) -> TileId {
@@ -536,7 +683,7 @@ impl Ui {
 
     fn new_tile(&mut self, kind: &str, name: &str, parent: Option<TileId>, origin: Origin) -> TileId {
         self.dirty = true;
-        self.reshape();
+        self.bump_shape();
         let tile = Tile { origin, kind: kind.to_ascii_lowercase(), name: name.to_string(), parent, live: true, ..Tile::dead() };
         let id = match self.free.pop() {
             Some(Reverse(index)) => {
@@ -550,11 +697,20 @@ impl Ui {
             }
         };
         if let Some(p) = parent {
+            let p_slot = self.slot(p).expect("a loaded parent tile");
+            let root = self.tiles[p_slot].root;
+            self.tiles[id.index as usize].root = root;
             self.gen += 1;
             let changed = self.gen;
-            let parent = self.tile_mut(p);
-            parent.children.push(id);
-            parent.children_changed = changed;
+            self.tiles[p_slot].children.push(id);
+            self.tiles[p_slot].children_changed = changed;
+            self.invalidate_root_descendants(root, &[name_key(name)]);
+        } else {
+            self.tiles[id.index as usize].root = id;
+            self.tiles[id.index as usize].root_shape = 1;
+            self.root_names.insert(id, OnceLock::new());
+            self.roots_shape += 1;
+            bump_name_version(&mut self.root_name_versions, name_key(name));
         }
         if self.tile(id).origin.mod_added() {
             self.count_mod_tile(id, true);
@@ -613,7 +769,12 @@ impl Ui {
         let g = self.globals();
         let origin = Origin::file(src, "menus\\globals.xml");
         let counted = self.tile(g).live && self.is_mod_added(g);
-        self.tile_mut(g).origin = origin.clone();
+        if let Some(slot) = self.slot(g) {
+            if self.tiles[slot].origin != origin {
+                self.tiles[slot].origin = origin.clone();
+                self.bump_shape();
+            }
+        }
         if counted != (self.tile(g).live && self.is_mod_added(g)) {
             self.count_mod_tile(g, !counted);
         }
@@ -702,7 +863,7 @@ impl Ui {
             }
             let target = match &decision.entry.tile {
                 Some(name) => named_nodes(&mut doc.nodes, name),
-                None => Some(&mut doc.nodes),
+                None => untargeted_nodes(&mut doc.nodes),
             };
             if let Some(nodes) = target {
                 nodes.push(uio_include(&decision.entry.include));
@@ -724,7 +885,12 @@ impl Ui {
             } else if e.is("template") {
                 let name = e.attr("name").unwrap_or("").to_string();
                 let body = self.expand_includes(src, &e.children, depth);
-                self.tile_mut(tile).templates.push(Template { name, body });
+                let slot = self.slot(tile).expect("a loaded tile");
+                // Re-injecting an identical template is a no-op [design].
+                if !self.tiles[slot].templates.iter().any(|tp| tp.name.eq_ignore_ascii_case(&name) && nodes_same(&tp.body, &body, true)) {
+                    self.tiles[slot].templates.push(Template { name, body });
+                    self.bump_shape();
+                }
             } else if e.is("include") {
                 let file = e.attr("src").unwrap_or("");
                 if depth >= MAX_INCLUDE_DEPTH {
@@ -792,16 +958,18 @@ impl Ui {
     /// trait the including file set too depend on it].
     fn put_trait(&mut self, src: &dyn Source, tile: TileId, e: &Element) {
         let asked = RefCell::new(Vec::new());
-        let string = |n: &str| {
+        let string = |n: &str, explicit: bool| {
             let text = src.game_string(n);
-            asked.borrow_mut().push((n.to_ascii_lowercase(), text.is_some()));
+            if explicit || text.is_some() {
+                asked.borrow_mut().push((n.to_ascii_lowercase(), text.is_some()));
+            }
             text
         };
         let mut warns = Vec::new();
         let (value, expr) = if expr::has_ops(e) {
-            (Value::default(), Some(expr::ops_of(&e.children, &string, &mut |w| warns.push(w))))
+            (Value::default(), Some(expr::ops_of_with(&e.children, &string, &mut |w| warns.push(w))))
         } else {
-            (expr::literal(&e.children, &string), None)
+            (expr::literal_with(&e.children, &string), None)
         };
         let asked = asked.into_inner();
         let built_in_label = match asked.as_slice() {
@@ -814,16 +982,72 @@ impl Ui {
         for w in warns {
             self.warnings.push(format!("<{}>: {w}", e.name));
         }
-        self.gen += 1;
-        let gen = self.gen;
+        let existing = self.tile(tile).trait_index(&e.name);
         let write_serial = self.next_write_serial();
-        let t = self.tile_mut(tile);
-        let mut new = Trait::new(e.name.clone(), value, expr, gen);
-        new.write_serial = write_serial;
-        new.built_in_label = built_in_label;
-        match t.trait_index(&e.name) {
-            Some(k) => t.traits[k] = new,
-            None => t.traits.push(new),
+        let slot = self.slot(tile).expect("a loaded tile");
+        match existing {
+            // Updating an existing trait slot in-place does not change tile hierarchy,
+            // names, or trait existence/indices, so it avoids reshaping the tree [design].
+            Some(k) => match expr {
+                Some(ops) => {
+                    self.gen += 1;
+                    let gen = self.gen;
+                    let old = &mut self.tiles[slot].traits[k];
+                    old.name = e.name.clone();
+                    old.value = Value::default();
+                    old.expr = Some(ops);
+                    old.changed = gen;
+                    old.write_serial = write_serial;
+                    old.evaluated = 0;
+                    old.built_in_label = built_in_label;
+                    old.sources.clear();
+                    old.struct_deps.clear();
+                    old.seen_valid = false;
+                    self.tiles[slot].mark_expr_trait(k as u32);
+                    self.dirty = true;
+                }
+                None => {
+                    let differs = value.differs(&self.tiles[slot].traits[k].value);
+                    let old = &mut self.tiles[slot].traits[k];
+                    old.name = e.name.clone();
+                    old.value = value;
+                    old.expr = None;
+                    old.write_serial = write_serial;
+                    old.evaluated = 0;
+                    old.built_in_label = built_in_label;
+                    old.sources.clear();
+                    old.struct_deps.clear();
+                    old.seen_valid = false;
+                    self.tiles[slot].unmark_expr_trait(k as u32);
+                    if differs {
+                        self.gen += 1;
+                        let gen = self.gen;
+                        self.tiles[slot].traits[k].changed = gen;
+                        self.dirty = true;
+                    }
+                }
+            },
+            None => {
+                self.gen += 1;
+                let gen = self.gen;
+                let key = name_key(&e.name);
+                let has_expr = expr.is_some();
+                let mut new = Trait::new(e.name.clone(), value, expr, gen);
+                new.write_serial = write_serial;
+                new.built_in_label = built_in_label;
+                let idx = self.tiles[slot].traits.len() as u32;
+                self.tiles[slot].traits.push(new);
+                self.tiles[slot].trait_hashes.push(key);
+                if has_expr {
+                    self.tiles[slot].expr_traits.push(idx);
+                }
+                self.tiles[slot].traits_shape += 1;
+                if e.name.eq_ignore_ascii_case("childcount") {
+                    self.tiles[slot].explicit_childcount = true;
+                }
+                self.dirty = true;
+                self.bump_shape();
+            }
         }
     }
 
@@ -835,26 +1059,40 @@ impl Ui {
         if !self.is_live(id) {
             return;
         }
+        let root = self.root_of(id);
+        let parent = self.tile(id).parent;
+        let root_key = name_key(&self.tile(id).name);
         // Counted off while the tiles are all there: a tile's root is found through them.
         let mut stack = vec![id];
         let mut gone = Vec::new();
+        let mut gone_name_keys = Vec::new();
         while let Some(t) = stack.pop() {
             if self.is_mod_added(t) {
                 self.count_mod_tile(t, false);
             }
+            if parent.is_some() {
+                gone_name_keys.push(name_key(&self.tile(t).name));
+            }
             stack.extend(self.tile(t).children.iter().copied());
             gone.push(t);
         }
-        if let Some(p) = self.tile(id).parent {
+        if let Some(p) = parent {
             self.gen += 1;
             let changed = self.gen;
-            let parent = self.tile_mut(p);
-            parent.children.retain(|&c| c != id);
-            parent.children_changed = changed;
+            if let Some(p_slot) = self.slot(p) {
+                self.tiles[p_slot].children.retain(|&c| c != id);
+                self.tiles[p_slot].children_changed = changed;
+            }
+            self.invalidate_root_descendants(root, &gone_name_keys);
+        } else {
+            self.roots.retain(|&r| r != id);
+            self.root_names.remove(&id);
+            self.descendant_name_versions.remove(&id);
+            self.roots_shape += 1;
+            bump_name_version(&mut self.root_name_versions, root_key);
         }
-        self.roots.retain(|&r| r != id);
         self.dirty = true;
-        self.reshape();
+        self.bump_shape();
         for &t in &gone {
             let i = t.index as usize;
             self.tiles[i] = Tile::dead();
@@ -878,10 +1116,21 @@ impl Ui {
     /// hud_xp_limbs all, hud_prompt2 p0-p8; menu-xml.md §5]. Unindexed lookup keeps
     /// file order [hypothesis: menu-xml.md §5].
     pub fn find_tile(&self, path: &str) -> Option<TileId> {
-        let segs = split(path);
+        let mut stack = [""; 16];
+        let mut heap = Vec::new();
+        let segs = split_slice(path, &mut stack, &mut heap);
         let (first, rest) = segs.split_first()?;
         let root = self.root_named(first)?;
         self.walk(root, rest, Count::FromLast)
+    }
+
+    /// Resolve a relative child path under an already-known `parent` tile (zero allocation)
+    /// [design].
+    pub fn find_child_path(&self, parent: TileId, rel: &str) -> Option<TileId> {
+        let mut stack = [""; 16];
+        let mut heap = Vec::new();
+        let segs = split_slice(rel, &mut stack, &mut heap);
+        self.walk(parent, segs, Count::FromLast)
     }
 
     /// The tile and trait a path names: [`Ui::find_tile`] of all but the last segment,
@@ -893,7 +1142,9 @@ impl Ui {
     /// [`Ui::find_trait`] with `name:N` / `*:N` counted as `count` says (the extender's
     /// GetUIFloat and SetUIFloat count from the first child, [`Count::FromFirst`]).
     pub fn find_trait_counted(&self, path: &str, count: Count) -> Option<(TileId, usize)> {
-        let segs = split(path);
+        let mut stack = [""; 16];
+        let mut heap = Vec::new();
+        let segs = split_slice(path, &mut stack, &mut heap);
         let (name, tiles) = segs.split_last()?;
         let (first, rest) = tiles.split_first()?;
         let root = self.root_named(first)?;
@@ -917,7 +1168,9 @@ impl Ui {
     /// `at` itself when the path is one segment (SortUIListBox's keys, read on each item)
     /// [design].
     pub fn find_trait_in(&self, at: TileId, path: &str) -> Option<(TileId, usize)> {
-        let segs = split(path);
+        let mut stack = [""; 16];
+        let mut heap = Vec::new();
+        let segs = split_slice(path, &mut stack, &mut heap);
         let (name, tiles) = segs.split_last()?;
         self.walk_to_trait(at, tiles, name, Count::FromLast)
     }
@@ -926,33 +1179,51 @@ impl Ui {
         self.roots.iter().copied().find(|&r| self.tile(r).live && self.tile(r).name.eq_ignore_ascii_case(seg))
     }
 
-    /// The children of `at` a segment matches, in order.
-    fn matching(&self, at: TileId, seg: &str, count: Count) -> Vec<TileId> {
-        let (name, index) = match seg.rsplit_once(':') {
-            Some((n, k)) if k.trim().parse::<usize>().is_ok() => (n, k.trim().parse::<usize>().ok()),
-            _ => (seg, None),
-        };
-        let all = self.tile(at).children.iter().copied();
-        let named: Vec<TileId> = all.filter(|&c| name == "*" || self.tile(c).name.eq_ignore_ascii_case(name)).collect();
-        match (index, count) {
-            (Some(k), Count::FromLast) => named.iter().rev().nth(k).copied().into_iter().collect(),
+    /// The single child of `at` matching an indexed segment (`name:k` or `*:k`), without
+    /// allocating an intermediate `Vec`.
+    fn find_indexed_child(&self, at: TileId, name: &str, k: usize, count: Count) -> Option<TileId> {
+        let children = &self.tile(at).children;
+        let matches = |&c: &TileId| name == "*" || self.tile(c).name.eq_ignore_ascii_case(name);
+        match (k, count) {
+            (k, Count::FromLast) => children.iter().rev().copied().filter(matches).nth(k),
             // 0 the last, 1 the first, N the N-th, none past the one before the last.
-            (Some(0), Count::FromFirst) => named.last().copied().into_iter().collect(),
-            (Some(k), Count::FromFirst) => named.get(k - 1).filter(|_| k < named.len()).copied().into_iter().collect(),
-            (None, _) => named,
+            (0, Count::FromFirst) => children.iter().rev().copied().find(matches),
+            (k, Count::FromFirst) => {
+                let mut it = children.iter().copied().filter(matches);
+                let pick = it.nth(k - 1)?;
+                it.next().map(|_| pick)
+            }
         }
     }
 
     fn walk(&self, at: TileId, segs: &[&str], count: Count) -> Option<TileId> {
         let Some((seg, rest)) = segs.split_first() else { return Some(at) };
-        self.matching(at, seg, count).into_iter().find_map(|c| self.walk(c, rest, count))
+        let (name, index) = parse_seg(seg);
+        if let Some(k) = index {
+            return self.find_indexed_child(at, name, k, count).and_then(|c| self.walk(c, rest, count));
+        }
+        self.tile(at)
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| name == "*" || self.tile(c).name.eq_ignore_ascii_case(name))
+            .find_map(|c| self.walk(c, rest, count))
     }
 
-    fn walk_to_trait(&self, at: TileId, segs: &[&str], name: &str, count: Count) -> Option<(TileId, usize)> {
-        match segs.split_first() {
-            None => self.tile(at).trait_index(name).map(|k| (at, k)),
-            Some((seg, rest)) => self.matching(at, seg, count).into_iter().find_map(|c| self.walk_to_trait(c, rest, name, count)),
+    fn walk_to_trait(&self, at: TileId, segs: &[&str], trait_name: &str, count: Count) -> Option<(TileId, usize)> {
+        let Some((seg, rest)) = segs.split_first() else {
+            return self.tile(at).trait_index(trait_name).map(|k| (at, k));
+        };
+        let (name, index) = parse_seg(seg);
+        if let Some(k) = index {
+            return self.find_indexed_child(at, name, k, count).and_then(|c| self.walk_to_trait(c, rest, trait_name, count));
         }
+        self.tile(at)
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| name == "*" || self.tile(c).name.eq_ignore_ascii_case(name))
+            .find_map(|c| self.walk_to_trait(c, rest, trait_name, count))
     }
 
     /// The path of a tile, from its menu: `HUDMainMenu/HitPoints`.
@@ -967,12 +1238,49 @@ impl Ui {
         names.join("/")
     }
 
-    /// The menu (or pseudo-tile) a tile is in.
-    pub fn root_of(&self, mut id: TileId) -> TileId {
-        while let Some(p) = self.tile(id).parent {
-            id = p;
+    /// The tile's name, with `:<index>` (0-based among same-named siblings in child order)
+    /// when its parent holds more than one child of that name (case-insensitively)
+    /// [documented: SetOnMenuClickEventHandler, "list items get :<index>"; hypothesis:
+    /// 0-based among same-named siblings].
+    pub fn indexed_name_of(&self, id: TileId) -> String {
+        let name = &self.tile(id).name;
+        if let Some(parent) = self.tile(id).parent {
+            let mut count = 0usize;
+            let mut pos = 0usize;
+            for &child in &self.tile(parent).children {
+                if self.tile(child).name.eq_ignore_ascii_case(name) {
+                    if child == id {
+                        pos = count;
+                    }
+                    count += 1;
+                }
+            }
+            if count > 1 {
+                return format!("{name}:{pos}");
+            }
         }
-        id
+        name.clone()
+    }
+
+    /// The path of a tile with [`Ui::indexed_name_of`] on each segment:
+    /// `BarterMenu/BarterCategories/BC_Category:1`.
+    pub fn indexed_path_of(&self, id: TileId) -> String {
+        let mut names = vec![self.indexed_name_of(id)];
+        let mut at = self.tile(id).parent;
+        while let Some(p) = at {
+            names.push(self.indexed_name_of(p));
+            at = self.tile(p).parent;
+        }
+        names.reverse();
+        names.join("/")
+    }
+
+    /// The menu (or pseudo-tile) a tile is in.
+    pub fn root_of(&self, id: TileId) -> TileId {
+        match self.slot(id) {
+            Some(i) => self.tiles[i].root,
+            None => id,
+        }
     }
 
     // ---- reading and changing traits (the UI functions' ground) ---------------------
@@ -1036,15 +1344,81 @@ impl Ui {
         if !self.is_live(tile) {
             return;
         }
-        let k = match self.tile(tile).trait_index(name) {
+        let k = self.trait_or_new(tile, name);
+        self.set_at(tile, k, v);
+    }
+
+    /// Sets a tile's string trait without allocating a new `String` when the trait
+    /// already holds the exact same text [design].
+    #[track_caller]
+    pub fn set_trait_str(&mut self, tile: TileId, name: &str, value: &str) {
+        self.entered("set_trait");
+        if !self.is_live(tile) {
+            return;
+        }
+        let k = self.trait_or_new(tile, name);
+        let unchanged = matches!(&self.tiles[tile.index as usize].traits[k].value, Value::Str(s) if s == value);
+        if unchanged {
+            self.gen += 1;
+            self.trait_writes += 1;
+            let gen = self.gen;
+            let write_serial = self.next_write_serial();
+            let tr = &mut self.tiles[tile.index as usize].traits[k];
+            tr.write_serial = write_serial;
+            tr.built_in_label = None;
+            tr.evaluated = gen;
+            tr.seen_valid = false;
+        } else {
+            self.set_at(tile, k, Value::Str(value.to_string()));
+        }
+    }
+
+    /// The index of a live tile's trait by name, made (empty) when it is not there.
+    fn trait_or_new(&mut self, tile: TileId, name: &str) -> usize {
+        match self.tile(tile).trait_index(name) {
             Some(k) => k,
             None => {
-                let t = self.tile_mut(tile);
-                t.traits.push(Trait::new(name.to_string(), Value::default(), None, 0));
-                t.traits.len() - 1
+                let slot = self.slot(tile).expect("a loaded tile");
+                self.tiles[slot].traits.push(Trait::new(name.to_string(), Value::default(), None, 0));
+                self.tiles[slot].trait_hashes.push(name_key(name));
+                self.tiles[slot].traits_shape += 1;
+                if name.eq_ignore_ascii_case("childcount") {
+                    self.tiles[slot].explicit_childcount = true;
+                }
+                self.dirty = true;
+                self.bump_shape();
+                self.tiles[slot].traits.len() - 1
             }
-        };
-        self.set_at(tile, k, v);
+        }
+    }
+
+    /// Gives a tile's trait the operators `ops`, making the trait when it is not there (the
+    /// engine's own expression writes: an adapter that moves a mod's expression-driven place
+    /// keeps the file's operators working). The value is worked out afresh on the next
+    /// [`Ui::update`]; until then the trait keeps the value it had [design]. Nothing for an
+    /// id whose tile is unloaded.
+    #[track_caller]
+    pub fn set_trait_expr(&mut self, tile: TileId, name: &str, ops: Vec<crate::expr::Op>) {
+        self.entered("set_trait_expr");
+        if !self.is_live(tile) {
+            return;
+        }
+        let k = self.trait_or_new(tile, name);
+        self.gen += 1;
+        let gen = self.gen;
+        let write_serial = self.next_write_serial();
+        let slot = self.slot(tile).expect("a loaded tile");
+        let tr = &mut self.tiles[slot].traits[k];
+        tr.expr = Some(ops);
+        tr.changed = gen;
+        tr.write_serial = write_serial;
+        tr.evaluated = 0;
+        tr.built_in_label = None;
+        tr.sources.clear();
+        tr.struct_deps.clear();
+        tr.seen_valid = false;
+        self.tiles[slot].mark_expr_trait(k as u32);
+        self.dirty = true;
     }
 
     /// [design] The setting whose built-in label `name` of `tile` still holds as the file wrote
@@ -1130,7 +1504,7 @@ impl Ui {
         // read last may have changed before this write, so the next update works it out
         // to learn its sources again.
         tr.evaluated = gen;
-        tr.seen = 0;
+        tr.seen_valid = false;
     }
 
     /// Takes a trait off a tile, as if it had never had it (an engine's own write undone
@@ -1162,8 +1536,23 @@ impl Ui {
                 tr.sources.retain(|&(s, j)| !(read && s == tile && j == k32));
             }
         }
-        // `tile_mut` marks the tree's shape changed: the sources kept by index are read again.
-        self.tile_mut(tile).traits.remove(k);
+        let slot = self.slot(tile).expect("a loaded tile");
+        self.tiles[slot].traits.remove(k);
+        self.tiles[slot].trait_hashes.remove(k);
+        self.tiles[slot].expr_traits.retain_mut(|x| {
+            if *x == k32 {
+                return false;
+            }
+            if *x > k32 {
+                *x -= 1;
+            }
+            true
+        });
+        self.tiles[slot].traits_shape += 1;
+        if name.eq_ignore_ascii_case("childcount") {
+            self.tiles[slot].explicit_childcount = false;
+        }
+        self.bump_shape();
         self.gen += 1;
         self.dirty = true;
         true
@@ -1223,22 +1612,45 @@ impl Ui {
         self.add_template(src, at, template, name, Origin::Code)
     }
 
+    /// [design] Like [`Ui::add_code_tile_from_template`], attaching directly under `parent`
+    /// by [`TileId`] instead of resolving a string path. Avoids sibling collisions when
+    /// multiple list rows share the same display name or contain path delimiters (`/`, `\`,
+    /// `:`).
+    #[track_caller]
+    pub fn add_code_tile_from_template_under(&mut self, src: &dyn Source, parent: TileId, template: &str, name: Option<&str>) -> Option<TileId> {
+        self.entered("add_code_tile_from_template_under");
+        self.add_template_under(src, parent, template, name, Origin::Code)
+    }
+
     fn add_template(&mut self, src: &dyn Source, at: &str, template: &str, name: Option<&str>, origin: Origin) -> Option<TileId> {
         let parent = self.find_tile(at)?;
+        self.add_template_under(src, parent, template, name, origin)
+    }
+
+    fn add_template_under(&mut self, src: &dyn Source, parent: TileId, template: &str, name: Option<&str>, origin: Origin) -> Option<TileId> {
+        if !self.is_live(parent) {
+            return None;
+        }
         let mut look = Some(parent);
-        let body = loop {
+        let mut body = loop {
             let t = look?;
             if let Some(tp) = self.tile(t).templates.iter().find(|tp| tp.name.eq_ignore_ascii_case(template)) {
                 break tp.body.clone();
             }
             look = self.tile(t).parent;
         };
+        if let Some(n) = name {
+            if let Some(Node::Element(first)) = body.iter_mut().find(|node| matches!(node, Node::Element(e) if is_tile(e))) {
+                if let Some((_, val)) = first.attrs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("name")) {
+                    *val = n.to_string();
+                } else {
+                    first.attrs.push(("name".into(), n.to_string()));
+                }
+            }
+        }
         let before = self.tile(parent).children.len();
         self.fill(src, parent, &body, 0, &origin);
         let made = *self.tile(parent).children.get(before)?;
-        if let Some(n) = name {
-            self.tile_mut(made).name = n.to_string();
-        }
         Some(made)
     }
 
@@ -1341,6 +1753,7 @@ impl Ui {
         }
         let mut changed = 0;
         let mut sources = Vec::new();
+        let mut struct_deps = Vec::new();
         #[cfg(test)]
         {
             self.passes = 0;
@@ -1351,20 +1764,37 @@ impl Ui {
                 self.passes += 1;
             }
             let mut this_pass = 0;
+            let roots_shape = self.roots_shape;
             for id in 0..self.tiles.len() {
-                if !self.tiles[id].live {
+                if !self.tiles[id].live || self.tiles[id].expr_traits.is_empty() {
                     continue;
                 }
                 let tid = self.id_at(id);
-                for k in 0..self.tiles[id].traits.len() {
+                let root = self.tiles[id].root;
+                let root_slot = self.slot(root);
+                let root_shape = root_slot.map_or(0, |r| self.tiles[r].root_shape);
+                let expr_len = self.tiles[id].expr_traits.len();
+                for j in 0..expr_len {
+                    let k = self.tiles[id].expr_traits[j] as usize;
                     let tr = &self.tiles[id].traits[k];
-                    let Some(ops) = tr.expr.as_ref() else { continue };
-                    // What it read last, unchanged since and still what its sources name
-                    // (the same shape): working it out would find the same and skip it.
-                    let skip = tr.evaluated != 0 && tr.seen == self.shape && tr.sources.iter().all(|&(t, j)| self.tiles[t.index as usize].traits[j as usize].changed <= tr.evaluated);
+                    let root_unchanged = tr.seen_root_shape == root_shape;
+                    let roots_unchanged = tr.seen_roots_shape == roots_shape;
+                    // What it read last (trait sources and structural resolution deps),
+                    // unchanged since: working it out would find the same and skip it.
+                    let skip = tr.evaluated != 0
+                        && tr.seen_valid
+                        && tr.struct_deps.iter().all(|&dep| self.struct_dep_holds(dep, tr.evaluated, root_unchanged, roots_unchanged))
+                        && tr.sources.iter().all(|&(t, j)| {
+                            self.slot(t).is_some_and(|i| self.tiles[i].traits.get(j as usize).is_some_and(|st| st.changed <= tr.evaluated))
+                        });
                     #[cfg(test)]
                     let skip = skip && !self.never_skip;
                     if skip {
+                        if !root_unchanged || !roots_unchanged {
+                            let tr = &mut self.tiles[id].traits[k];
+                            tr.seen_root_shape = root_shape;
+                            tr.seen_roots_shape = roots_shape;
+                        }
                         continue;
                     }
                     #[cfg(test)]
@@ -1373,11 +1803,20 @@ impl Ui {
                     }
                     let mut deps = 0;
                     sources.clear();
-                    let v = self.eval_reading(tid, ops, &mut deps, &mut sources);
-                    let shape = self.shape;
+                    struct_deps.clear();
+                    let v = {
+                        let ops = self.tiles[id].traits[k].expr.as_deref().expect("checked expr.is_some()");
+                        self.eval_reading(tid, ops, &mut deps, &mut sources, Some(&mut struct_deps))
+                    };
+                    if let Some(r) = root_slot {
+                        self.tiles[r].root_evaluated = true;
+                    }
                     let tr = &mut self.tiles[id].traits[k];
                     tr.sources.clone_from(&sources);
-                    tr.seen = shape;
+                    tr.struct_deps.clone_from(&struct_deps);
+                    tr.seen_valid = true;
+                    tr.seen_root_shape = root_shape;
+                    tr.seen_roots_shape = roots_shape;
                     if tr.evaluated != 0 && deps <= tr.evaluated {
                         continue;
                     }
@@ -1403,6 +1842,26 @@ impl Ui {
         changed
     }
 
+    fn struct_dep_holds(&self, dep: StructDep, evaluated: u64, root_unchanged: bool, roots_unchanged: bool) -> bool {
+        match dep {
+            StructDep::Children { tile, seen } => self.slot(tile).is_some_and(|i| self.tiles[i].children_changed == seen),
+            StructDep::ChildCount { tile } => {
+                self.slot(tile).is_some_and(|i| !self.tiles[i].explicit_childcount && self.tiles[i].children_changed <= evaluated)
+            }
+            StructDep::MissingTrait { tile, seen_traits } => self.slot(tile).is_some_and(|i| self.tiles[i].traits_shape == seen_traits),
+            StructDep::RootName { key, seen } => roots_unchanged || self.root_name_version(key) == seen,
+            StructDep::DescendantName { root, key, seen } => root_unchanged || (self.is_live(root) && self.descendant_name_version(root, key) == seen),
+        }
+    }
+
+    fn record_dep(deps: &mut Option<&mut Vec<StructDep>>, dep: StructDep) {
+        if let Some(list) = deps.as_deref_mut() {
+            if !list.contains(&dep) {
+                list.push(dep);
+            }
+        }
+    }
+
     /// Whether [`Ui::update`] has something to work out.
     #[cfg(test)]
     pub(crate) fn dirty(&self) -> bool {
@@ -1411,6 +1870,10 @@ impl Ui {
 
     /// The tile a source names, seen from `me`.
     pub fn resolve(&self, me: TileId, src: &Src) -> Option<TileId> {
+        self.resolve_recording(me, src, None)
+    }
+
+    fn resolve_recording(&self, me: TileId, src: &Src, mut struct_deps: Option<&mut Vec<StructDep>>) -> Option<TileId> {
         let parent = |t: TileId| self.tile(t).parent;
         let child_named = |t: TileId, n: &str| self.tile(t).children.iter().copied().find(|&c| self.tile(c).name.eq_ignore_ascii_case(n));
         match src {
@@ -1418,6 +1881,8 @@ impl Ui {
             Src::Parent => parent(me),
             Src::Grandparent => parent(parent(me)?),
             Src::Ancestor(n) => {
+                // Tiles are never reparented or renamed after creation, so ancestor
+                // lookup for a live tile never changes [design].
                 let mut at = parent(me);
                 while let Some(t) = at {
                     if self.tile(t).name.eq_ignore_ascii_case(n) {
@@ -1427,14 +1892,25 @@ impl Ui {
                 }
                 None
             }
-            Src::Child(None) => self.tile(me).children.first().copied(),
-            Src::Child(Some(n)) => child_named(me, n),
+            Src::Child(None) => {
+                Self::record_dep(&mut struct_deps, StructDep::Children { tile: me, seen: self.tile(me).children_changed });
+                self.tile(me).children.first().copied()
+            }
+            Src::Child(Some(n)) => {
+                Self::record_dep(&mut struct_deps, StructDep::Children { tile: me, seen: self.tile(me).children_changed });
+                child_named(me, n)
+            }
             // A menu's siblings are the other menus [observed: Vanilla UI Plus's start menu
             // reads `<copy src="sibling(HUDMainMenu)" trait="_VUI+"/>` on its root, and its
             // own check shows an "installation error" unless that gives its 1, #2298].
-            Src::Sibling(Some(n)) if parent(me).is_none() => self.root_named(n).filter(|&r| r != me),
+            Src::Sibling(Some(n)) if parent(me).is_none() => {
+                let key = name_key(n);
+                Self::record_dep(&mut struct_deps, StructDep::RootName { key, seen: self.root_name_version(key) });
+                self.root_named(n).filter(|&r| r != me)
+            }
             Src::Sibling(n) => {
                 let p = parent(me)?;
+                Self::record_dep(&mut struct_deps, StructDep::Children { tile: p, seen: self.tile(p).children_changed });
                 let kids = &self.tile(p).children;
                 match n {
                     Some(n) => kids.iter().copied().find(|&c| c != me && self.tile(c).name.eq_ignore_ascii_case(n)),
@@ -1450,6 +1926,7 @@ impl Ui {
             Src::Io => Some(self.root_of(me)),
             Src::Named(n) => {
                 let root = self.root_of(me);
+                let key = name_key(n);
                 // `src="me"`, the brackets left off, is the tile itself when no tile bears
                 // the name [observed: MCM 1.5's Options.xml, `<_x1> <copy src="me"
                 // trait="x"/> <add> 20 </add> </_x1>` on MCM_Options, whose rows stand in
@@ -1462,41 +1939,65 @@ impl Ui {
                 // OptionRect.xml places each option's title by `<copy src="parent"
                 // trait="_y"/>`, and read as a name every title stood at y 0, one over the
                 // other at the top of the screen, the owner's run of 2026-11-13, #2298].
-                self.find_named(root, n).or_else(|| self.root_named(n)).or_else(|| {
-                    let bare = Src::parse(&format!("{n}()"));
-                    match bare {
-                        Src::Me | Src::Parent | Src::Grandparent | Src::Child(None) | Src::Sibling(None) | Src::Globals | Src::Screen | Src::Io | Src::Strings => self.resolve(me, &bare),
-                        _ => None,
+                Self::record_dep(&mut struct_deps, StructDep::DescendantName { root, key, seen: self.descendant_name_version(root, key) });
+                if let Some(found) = self.find_named(root, n) {
+                    return Some(found);
+                }
+                Self::record_dep(&mut struct_deps, StructDep::RootName { key, seen: self.root_name_version(key) });
+                if let Some(found) = self.root_named(n) {
+                    return Some(found);
+                }
+                let bare = Src::parse(&format!("{n}()"));
+                match bare {
+                    Src::Me | Src::Parent | Src::Grandparent | Src::Child(None) | Src::Sibling(None) | Src::Globals | Src::Screen | Src::Io | Src::Strings => {
+                        self.resolve_recording(me, &bare, struct_deps)
                     }
-                })
+                    _ => None,
+                }
             }
         }
     }
 
     /// The first tile of that name under `root`, in file order.
     fn find_named(&self, root: TileId, name: &str) -> Option<TileId> {
-        let roots = self.named_sources.get_or_init(|| {
-            let mut roots = HashMap::new();
-            for &root in &self.roots {
-                let mut names = HashMap::new();
-                let mut stack = vec![root];
-                while let Some(t) = stack.pop() {
-                    #[cfg(test)]
-                    self.named_source_visits.fetch_add(1, Ordering::Relaxed);
-                    if t != root {
-                        names.entry(self.tile(t).name.to_ascii_lowercase()).or_insert(t);
-                    }
-                    stack.extend(self.tile(t).children.iter().rev().copied());
+        let names = self.root_names.get(&root)?.get_or_init(|| {
+            let mut names = HashMap::new();
+            let mut stack = vec![root];
+            while let Some(t) = stack.pop() {
+                #[cfg(test)]
+                self.named_source_visits.fetch_add(1, Ordering::Relaxed);
+                if t != root {
+                    names.entry(self.tile(t).name.to_ascii_lowercase()).or_insert(t);
                 }
-                roots.insert(root, names);
+                stack.extend(self.tile(t).children.iter().rev().copied());
             }
-            roots
+            names
         });
-        roots.get(&root)?.get(&name.to_ascii_lowercase()).copied()
+        // Avoid heap-allocating a lowercased String on the hot path for ASCII names <= 128 bytes.
+        let bytes = name.as_bytes();
+        if bytes.len() <= 128 && bytes.is_ascii() {
+            let mut buf = [0u8; 128];
+            for (dst, &b) in buf.iter_mut().zip(bytes) {
+                *dst = b.to_ascii_lowercase();
+            }
+            // SAFETY: ASCII lowercase bytes are valid UTF-8.
+            let lower = unsafe { std::str::from_utf8_unchecked(&buf[..bytes.len()]) };
+            names.get(lower).copied()
+        } else {
+            names.get(&name.to_ascii_lowercase()).copied()
+        }
     }
 
-    fn read_trait(&self, me: TileId, src: &Src, name: &str, deps: &mut u64, sources: &mut Vec<(TileId, u32)>) -> Value {
-        let Some(t) = self.resolve(me, src) else { return Value::default() };
+    fn read_trait(
+        &self,
+        me: TileId,
+        src: &Src,
+        name: &str,
+        deps: &mut u64,
+        sources: &mut Vec<(TileId, u32)>,
+        mut struct_deps: Option<&mut Vec<StructDep>>,
+    ) -> Value {
+        let Some(t) = self.resolve_recording(me, src, struct_deps.as_deref_mut()) else { return Value::default() };
         match self.tile(t).trait_index(name) {
             Some(k) => {
                 let tr = &self.tile(t).traits[k];
@@ -1508,30 +2009,43 @@ impl Ui {
             // Do not insert a trait: absence also guards pause-column initialization.
             None if name.eq_ignore_ascii_case("childcount") => {
                 let tile = self.tile(t);
+                Self::record_dep(&mut struct_deps, StructDep::ChildCount { tile: t });
                 *deps = (*deps).max(tile.children_changed);
                 Value::Num(tile.children.len() as f64)
             }
             // A trait not there reads 0 [hypothesis].
-            None => Value::default(),
+            None => {
+                let tile = self.tile(t);
+                Self::record_dep(&mut struct_deps, StructDep::MissingTrait { tile: t, seen_traits: tile.traits_shape });
+                Value::default()
+            }
         }
     }
 
     /// Works out an operator list on tile `me`; `deps` takes the latest change count of
     /// anything read.
     pub fn eval(&self, me: TileId, ops: &[Op], deps: &mut u64) -> Value {
-        self.eval_reading(me, ops, deps, &mut Vec::new())
+        self.eval_reading(me, ops, deps, &mut Vec::new(), None)
     }
 
-    /// [`Ui::eval`], and the traits read (tile, index) put in `sources`. What it reads
-    /// depends only on the tree's shape and the values read (`_filename_<n>` on a value
-    /// worked out before), so while neither changed it reads the same.
-    fn eval_reading(&self, me: TileId, ops: &[Op], deps: &mut u64, sources: &mut Vec<(TileId, u32)>) -> Value {
+    /// [`Ui::eval`], and the traits read (tile, index) put in `sources` (plus structural
+    /// resolution conditions in `struct_deps`). What it reads depends only on those
+    /// conditions and the values read (`_filename_<n>` on a value worked out before), so
+    /// while none changed it reads the same.
+    fn eval_reading(
+        &self,
+        me: TileId,
+        ops: &[Op],
+        deps: &mut u64,
+        sources: &mut Vec<(TileId, u32)>,
+        mut struct_deps: Option<&mut Vec<StructDep>>,
+    ) -> Value {
         let mut acc = Value::default();
         for (k, op) in ops.iter().enumerate() {
             let arg = match &op.arg {
                 Arg::None => Value::default(),
                 Arg::Const(v) => v.clone(),
-                Arg::Seq(inner) => self.eval_reading(me, inner, deps, sources),
+                Arg::Seq(inner) => self.eval_reading(me, inner, deps, sources, struct_deps.as_deref_mut()),
                 Arg::Ref { src, name } => {
                     // `<copy … trait="_filename_"/>` after a number reads `_filename_<n>`
                     // [hypothesis: the meter and barter files pick a picture so]; after a
@@ -1540,12 +2054,15 @@ impl Ui {
                     // the meter prefab's `_SolidMeter` and vertical_fade_line.xml's
                     // `_bottom_to_top` are `&false;`/`&true;` before the copy, and their
                     // `_filename_0`/`_Filename_1` are the two pictures; T15a].
-                    let name = match (&acc, name.ends_with('_')) {
-                        (Value::Num(n), true) if op.kind == OpKind::Copy => format!("{name}{}", *n as i64),
-                        (Value::Sym(s), true) if op.kind == OpKind::Copy && crate::value::sym_number(s).is_some() => format!("{name}{}", acc.num() as i64),
-                        _ => name.clone(),
+                    let name: std::borrow::Cow<'_, str> = match (&acc, name.ends_with('_')) {
+                        (Value::Num(n), true) if op.kind == OpKind::Copy => std::borrow::Cow::Owned(format!("{name}{}", *n as i64)),
+                        (v, true) if op.kind == OpKind::Copy => match v.sym_name().as_deref().and_then(crate::value::sym_number) {
+                            Some(n) => std::borrow::Cow::Owned(format!("{name}{}", n as i64)),
+                            None => std::borrow::Cow::Borrowed(name.as_str()),
+                        },
+                        _ => std::borrow::Cow::Borrowed(name.as_str()),
                     };
-                    self.read_trait(me, src, &name, deps, sources)
+                    self.read_trait(me, src, &name, deps, sources, struct_deps.as_deref_mut())
                 }
             };
             acc = apply(op.kind, acc, arg, me, k);
@@ -1580,14 +2097,59 @@ fn named_nodes<'a>(nodes: &'a mut [Node], name: &str) -> Option<&'a mut Vec<Node
     None
 }
 
-/// An include's file: under `menus\prefabs\` [observed: every vanilla include names a
-/// file there; MCM's `MCM\MCM.xml` a file in a folder under it].
-fn prefab_path(file: &str) -> String {
-    format!("menus\\prefabs\\{}", file.trim().replace('/', "\\"))
+fn untargeted_nodes(nodes: &mut Vec<Node>) -> Option<&mut Vec<Node>> {
+    match nodes.iter().position(|n| matches!(n, Node::Element(e) if e.is("menu"))) {
+        Some(i) => match &mut nodes[i] {
+            Node::Element(e) => Some(&mut e.children),
+            _ => unreachable!(),
+        },
+        None => Some(nodes),
+    }
 }
 
-fn split(path: &str) -> Vec<&str> {
-    path.split(['/', '\\']).map(str::trim).filter(|s| !s.is_empty()).collect()
+/// An include's file: under `menus\prefabs\` [observed: every vanilla include names a
+/// file there; MCM's `MCM\MCM.xml` a file in a folder under it], collapsing `.` and
+/// `..` path segments so sibling paths under `menus\` (such as `..\sibling\file.xml`)
+/// match UIO's path resolution while preserving authored case [design].
+fn prefab_path(file: &str) -> String {
+    let raw = format!("menus\\prefabs\\{}", file.trim().replace('/', "\\"));
+    let mut parts = Vec::new();
+    for part in raw.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("\\")
+}
+
+fn parse_seg(seg: &str) -> (&str, Option<usize>) {
+    match seg.rsplit_once(':') {
+        Some((n, k)) => match k.trim().parse::<usize>() {
+            Ok(idx) => (n, Some(idx)),
+            Err(_) => (seg, None),
+        },
+        None => (seg, None),
+    }
+}
+
+fn split_slice<'a, 'b>(path: &'a str, stack: &'b mut [&'a str; 16], heap: &'b mut Vec<&'a str>) -> &'b [&'a str] {
+    let mut len = 0usize;
+    for s in path.split(['/', '\\']).map(str::trim).filter(|s| !s.is_empty()) {
+        if heap.is_empty() && len < stack.len() {
+            stack[len] = s;
+            len += 1;
+        } else {
+            if heap.is_empty() {
+                heap.extend_from_slice(&stack[..len]);
+            }
+            heap.push(s);
+        }
+    }
+    if heap.is_empty() { &stack[..len] } else { heap.as_slice() }
 }
 
 /// Invalid/overflowing extra-operator results do not enter renderer traits [hypothesis].
@@ -1595,23 +2157,43 @@ fn finite_extra(value: f64) -> Value {
     Value::Num(if value.is_finite() { value } else { 0.0 })
 }
 
-/// Exact nonnegative integer mapping (mcm-rgb-integer-consumers.md); native edge
-/// behaviour is not inferred.
-/// Unsupported inputs keep the accumulator, as ignored tags previously did.
+/// Signed 32-bit integer bitwise/shift operators (`mcm-rgb-integer-consumers.md`).
+/// [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + UI Organizer 230, 2026-11-24,
+/// `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room
+/// staging copy (synthetic prefab XML staged strictly inside the isolated copy and removed
+/// after exit; read-only `PrintToConsole` probe; zero writes to game install or Saves),
+/// `w4e_10_mcm_rgb_negative_frac_shift` (`tools/capture/nvse/catalogs/wave4e_mods.json`,
+/// PR #3803 / #3802):
+/// `PROBE|w4e_10_mcm_rgb_negative_frac_shift|rgb=255,128,64|land(neg=255,frac=4)|shl(neg=-20,frac=8,s32=0)|shr(neg=-4)`;
+/// zero DLL, PDB, or third-party source consulted]
+/// Finite operands are rounded to nearest `i32` (`.5` half-away-from-zero tie-breaking
+/// `[design]`). Non-numeric, nonfinite, out-of-`i32`-range operands and negative shift counts
+/// leave `acc` unchanged `[design]`. Shift counts `>= 32` yield `0` (`shl` `[observed]`;
+/// `shr` `[design]`).
 fn integer_extra(kind: OpKind, acc: Value, arg: Value) -> Value {
-    const EXACT_LIMIT: u64 = 1_u64 << 53;
-    let integer = |value: &Value| match value {
-        Value::Num(n) if n.is_finite() && (0.0..=EXACT_LIMIT as f64).contains(n) && n.fract() == 0.0 => Some(*n as u64),
+    let to_i32 = |value: &Value| match value {
+        Value::Num(n) if n.is_finite() => {
+            let rounded = n.round();
+            if (i32::MIN as f64..=i32::MAX as f64).contains(&rounded) {
+                Some(rounded as i32)
+            } else {
+                None
+            }
+        }
         _ => None,
     };
-    let (Some(x), Some(y)) = (integer(&acc), integer(&arg)) else { return acc };
+    let (Some(x), Some(y)) = (to_i32(&acc), to_i32(&arg)) else { return acc };
     let result = match kind {
         OpKind::BitAnd => Some(x & y),
-        OpKind::ShiftLeft if y <= 53 && x <= (EXACT_LIMIT >> y as u32) => Some(x << y as u32),
-        OpKind::ShiftRight if y <= 53 => Some(x >> y as u32),
+        OpKind::ShiftLeft if y < 0 => None,
+        OpKind::ShiftLeft if y >= 32 => Some(0),
+        OpKind::ShiftLeft => Some(x.wrapping_shl(y as u32)),
+        OpKind::ShiftRight if y < 0 => None,
+        OpKind::ShiftRight if y >= 32 => Some(0),
+        OpKind::ShiftRight => Some(x >> (y as u32)),
         _ => None,
     };
-    result.map(|value| Value::Num(value as f64)).unwrap_or(acc)
+    result.map(|value| Value::Num(f64::from(value))).unwrap_or(acc)
 }
 
 fn apply(kind: OpKind, acc: Value, a: Value, me: TileId, k: usize) -> Value {
@@ -1685,6 +2267,10 @@ fn apply(kind: OpKind, acc: Value, a: Value, me: TileId, k: usize) -> Value {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "trait_hash_and_expr_index_tests.rs"]
+mod trait_hash_and_expr_index_tests;
 
 #[cfg(test)]
 mod write_serial_tests {
@@ -1786,5 +2372,28 @@ mod write_serial_tests {
         ]).is_none());
         assert_eq!(ui.trait_write_counts(), before);
         assert_eq!(ui.tile(current).get("x"), Some(&Value::Num(1.)));
+    }
+
+    #[test]
+    fn indexed_name_and_path_number_repeated_siblings_only() {
+        let xml = r#"<menu name="BarterMenu">
+            <rect name="BarterCategories">
+                <rect name="Header"/>
+                <rect name="BC_Category"/>
+                <rect name="BC_Category"/>
+                <rect name="BC_Category"/>
+            </rect>
+        </menu>"#;
+        let src = MemSource::default().with("barter.xml", xml);
+        let mut ui = Ui::new();
+        let root = ui.load_menu(&src, "barter.xml").unwrap();
+        let group = ui.tile(root).children[0];
+        let children = ui.tile(group).children.clone();
+        assert_eq!(ui.indexed_name_of(children[0]), "Header");
+        assert_eq!(ui.indexed_path_of(children[0]), "BarterMenu/BarterCategories/Header");
+        assert_eq!(ui.indexed_name_of(children[1]), "BC_Category:0");
+        assert_eq!(ui.indexed_path_of(children[1]), "BarterMenu/BarterCategories/BC_Category:0");
+        assert_eq!(ui.indexed_name_of(children[2]), "BC_Category:1");
+        assert_eq!(ui.indexed_name_of(children[3]), "BC_Category:2");
     }
 }

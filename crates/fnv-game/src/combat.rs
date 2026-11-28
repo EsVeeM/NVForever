@@ -69,8 +69,9 @@ pub enum CombatRequest {
     /// (docs/spec-notes/dismemberment.md §5).
     Dismember { actor: FormId, location: i32, by: Option<FormId>, explode: Option<bool> },
     /// Set off an explosion placed by a script (PlaceAtMe of an EXPL) where it was placed,
-    /// nobody's.
-    Explode { explosion: FormId, at: [f32; 3] },
+    /// carrying the script caller as `source` for explosion-ref queries and
+    /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`.
+    Explode { explosion: FormId, at: [f32; 3], source: Option<FormId> },
 }
 
 /// What damage did to a destructible reference (step C7).
@@ -87,6 +88,29 @@ pub struct DestructionChange {
     pub damage_stage: Option<u8>,
     /// The debris (DEBR) of the stages reached and how many pieces of it.
     pub debris: Vec<(FormId, i32)>,
+}
+
+/// Whether a hit on an actor that is in a conversation with a player does no damage
+/// (co-op [design: players only, and a setting]): a hit that is not a
+/// player's never lands (another NPC's, a creature's, a trap's, an explosion nobody
+/// owns); a player's lands unless the host's setting says nobody may kill it meanwhile.
+pub fn talk_guard(by_player: bool, players_may_kill: bool) -> bool {
+    !(by_player && players_may_kill)
+}
+
+#[cfg(test)]
+mod talk_guard_tests {
+    use super::talk_guard;
+
+    #[test]
+    fn only_players_hurt_an_actor_in_a_conversation_and_only_when_the_setting_allows() {
+        // The setting on (the default): a player's hit lands, nobody else's.
+        assert!(!talk_guard(true, true));
+        assert!(talk_guard(false, true));
+        // The setting off: nobody's.
+        assert!(talk_guard(true, false));
+        assert!(talk_guard(false, false));
+    }
 }
 
 pub(crate) fn destruction_damage_threshold(health: f64, percent: u8) -> f64 {
@@ -146,11 +170,61 @@ pub struct LimbHit {
 pub struct HitInfo {
     pub attacker: Option<FormId>,
     pub weapon: Option<FormId>,
+    /// Live projectile or explosion reference responsible for the hit (`GetHitProjectile`).
+    pub projectile: Option<FormId>,
     /// GetHitLocation's index (−1 none, 0 torso, …).
     pub location: i32,
     pub critical: bool,
+    /// Target blocked the melee/unarmed blow (`GetHitExtendedFlag 0`).
+    pub blocking: bool,
+    /// Sneak attack (`GetHitExtendedFlag 7`).
+    pub sneak_attack: bool,
+    /// Explosion hit (`GetHitExtendedFlag 8`; `GetHit3DData` reports all zeros).
+    pub explosion: bool,
+    /// Weapon base damage after attacker skill and weapon condition, plus critical hit
+    /// damage on critical hits, or distance-attenuated `EXPL` damage (before difficulty
+    /// scaling) on explosion hits (`GetHitBaseWeaponDamage`, jip-hit-info.md §1, §6)
+    /// [observed: 2026-11-23 & 2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`) &
+    /// Goodsprings (`0x000DAEBB`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN
+    /// 57.30 (10 official base masters), #3678 / PR #3679 probes
+    /// `w1_3606_hit_3d_dir_and_base_damage` (10mm non-crit `22`, crit `44`,
+    /// `SetCritDam 200` crit `222`, `GrenadeFragExplosion` at d=0 `125`) and
+    /// `w4d_13_explosion_falloff_outdoor` (`tools/capture/nvse/catalogs/wave4d_extenders.json`,
+    /// #3679): `MineFragExplosion` base 100 at d=0 `bd=100.00, hd=150.00`, at d=160.7
+    /// `bd=82.03, hd=123.04`; no DLL or source consulted].
+    pub base_weapon_damage: f64,
+    /// Fatigue damage dealt by the hit (`GetHitFatigueDamage`, jip-hit-info.md §1).
+    pub fatigue_damage: f64,
+    /// World-space 3D impact point (`GetHit3DData 0` and elements 0..3 of `GetHit3DData 2`).
+    pub hit_pos: Option<[f32; 3]>,
+    /// Unit 3D incoming hit travel direction vector `[nx, ny, nz]` (`||v|| == 1.0`,
+    /// `GetHit3DData 1` and elements 3..6 of `GetHit3DData 2`) [observed: 2026-11-23,
+    /// GSDocMitchellHouse (0x00103DF9), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 +
+    /// JIP LN 57.30 (10 official base masters), #3678 / PR #3679 probe
+    /// `w1_3606_hit_3d_dir_and_base_damage`: South->North `+Y` and East->West `-X` 10mm shots].
+    pub hit_dir: Option<[f32; 3]>,
     /// The body part's limb damage, when the hit is on a part with a condition.
     pub limb: Option<LimbHit>,
+}
+
+fn finite_vec3(v: [f32; 3]) -> Option<[f32; 3]> {
+    v.iter().all(|c| c.is_finite()).then_some(v)
+}
+
+/// Normalize a game-space incoming hit travel direction (`+X` east, `+Y` north, `+Z` up)
+/// to a unit 3D vector `[nx, ny, nz]` (`||v|| == 1.0`) for `GetHit3DData 1` and elements
+/// `3..6` of `GetHit3DData 2` [observed: 2026-11-23, GSDocMitchellHouse (0x00103DF9),
+/// Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 (10 official base masters),
+/// #3678 / PR #3679 probe `w1_3606_hit_3d_dir_and_base_damage`: South->North `+Y` and
+/// East->West `-X` 10mm shots on restrained Doc Mitchell]. Returns `None` for non-finite
+/// or zero-length vectors.
+pub fn unit_hit_dir(dir: [f32; 3]) -> Option<[f32; 3]> {
+    let dir = finite_vec3(dir)?;
+    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    if !len.is_finite() || len <= 1e-6 {
+        return None;
+    }
+    finite_vec3([dir[0] / len, dir[1] / len, dir[2] / len])
 }
 
 /// The limb-condition actor value code of a BPTD part's actor value name.
@@ -254,9 +328,12 @@ pub fn worn_armor_class(world: &fnv_sim::World, id: FormId) -> fnv_sim::forms::A
         .equipment(id)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|i| world.forms.item(i))
-        .find(|it| it.kind == ItemKind::Armor && it.slots.is_some_and(|s| s & crate::detection::UPPER_BODY != 0))
-        .map_or(ArmorClass::Light, |it| it.armor_class)
+        .find(|&i| {
+            world.resolve_item(i).is_some_and(|it| it.kind == ItemKind::Armor)
+                && world.effective_slots(i).is_some_and(|s| s & crate::detection::UPPER_BODY != 0)
+        })
+        .and_then(|i| world.effective_armor_class(i))
+        .unwrap_or(ArmorClass::Light)
 }
 
 /// Settings with their documented defaults (GECK wiki Experience Settings).
@@ -278,8 +355,8 @@ impl Game<'_> {
         if let Some(l) = self.extra.get(&r).and_then(|e| e.level) {
             return l as f64;
         }
-        let Some(d) = self.stats_def(r) else { return 1.0 };
-        if d.pc_level_mult {
+        let Some((id, d)) = self.stats_source(r) else { return 1.0 };
+        if self.acbs_flag(id, d, crate::actor_values::acbs::PC_LEVEL_MULT, |d| d.pc_level_mult) {
             let l = (self.player_level() * d.level_raw as f64 / 1000.0).round().max(d.calc_min as f64);
             if d.calc_max > 0 {
                 l.min(d.calc_max as f64)
@@ -295,7 +372,7 @@ impl Game<'_> {
     /// Maximum health before any script changed it (see the module notes).
     pub fn max_health(&mut self, r: FormId) -> f64 {
         let level = self.actor_level(r);
-        let Some(d) = self.stats_def(r) else { return 100.0 };
+        let Some((id, d)) = self.stats_source(r) else { return 100.0 };
         // The permanent value, as before the other actor values were read
         // [hypothesis: whether damage to Endurance lowers the maximum].
         let end = actor::actor_value_base(self, r, crate::actor_values::ENDURANCE);
@@ -308,7 +385,8 @@ impl Game<'_> {
         if &d.sig == b"CREA" {
             return (d.base_health as f64).max(1.0);
         }
-        let by_level = if d.autocalc { (level - 1.0).max(0.0) * setting(self, "fAVDNPCHealthLevelMult", 5.0) } else { 0.0 };
+        let autocalc = self.acbs_flag(id, d, crate::actor_values::acbs::AUTOCALC, |d| d.autocalc);
+        let by_level = if autocalc { (level - 1.0).max(0.0) * setting(self, "fAVDNPCHealthLevelMult", 5.0) } else { 0.0 };
         (d.base_health as f64 + (end - 1.0).max(0.0) * setting(self, "fAVDNPCHealthEnduranceMult", 5.0) + by_level).max(1.0)
     }
 
@@ -330,7 +408,7 @@ impl Game<'_> {
     /// Whether `r`'s base has "No Low Level Processing": its AI is not updated outside
     /// the loaded area [documented: GECK wiki Category:NPC].
     pub fn no_low_level_processing(&self, r: FormId) -> bool {
-        self.base_data_def(r).is_some_and(|d| d.no_low_level)
+        self.base_data_source(r).is_some_and(|(id, d)| self.acbs_flag(id, d, crate::actor_values::acbs::NO_LOW_LEVEL, |d| d.no_low_level))
     }
 
     /// Lay out the corpses of a new game: every placed actor that starts dead
@@ -357,7 +435,9 @@ impl Game<'_> {
     /// ghosted player is still hurt: "Though NPCs and creatures can not be damaged in this
     /// state, the player can" [documented: GECK wiki SetGhost notes].
     pub fn is_immune(&self, r: FormId) -> bool {
-        let invulnerable = self.base_data_def(r).is_some_and(|d| d.invulnerable);
+        let invulnerable = self
+            .base_data_source(r)
+            .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
         let ghost = r != FormId::PLAYER_REF && self.is_ghost(r);
         invulnerable || ghost || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
     }
@@ -393,18 +473,46 @@ impl Game<'_> {
         if self.is_dead(r) {
             return false;
         }
-        // Karma and murder are judged while the victim still lives (`crate::crime`).
+        // A co-op guest's kill is the player's, as a companion's is: GetKiller, IsKiller
+        // player, OnDeath's killer, kill counts and karma all see the player, so the host's
+        // quests move on exactly as for its own kill [design].
+        let raw_killer = killer;
+        let killer = killer.map(|k| self.as_player(k));
+        // Karma and murder are judged while the victim still lives (`crate::crime`). A
+        // guest's karma, kill count and kill challenges are its own character's, queued
+        // for it rather than given to the host's player (`crate::coop_kills`; coop-shared-progress.md §4.2) [design].
         if killer == Some(FormId::PLAYER_REF) && r != FormId::PLAYER_REF {
-            self.player_kills(r);
-            self.count_kill(r);
-            self.challenge_kill(r);
+            match raw_killer.filter(|&k| self.is_coop_actor(k)) {
+                Some(guest) => {
+                    let from = self.crimes.notes.len();
+                    let karma = self.player_kills_karma(r, false);
+                    let infamy = self.crimes.notes[from.min(self.crimes.notes.len())..]
+                        .iter()
+                        .filter_map(|n| match n {
+                            crate::crime::Note::Infamy { reputation, before, after } if after != before => Some((*reputation, after - before)),
+                            _ => None,
+                        })
+                        .collect();
+                    self.coop_guest_killed(r, guest, karma, infamy);
+                }
+                None => {
+                    self.player_kills(r);
+                    self.count_kill(r);
+                    self.challenge_kill(r);
+                }
+            }
         }
         // A body already lying knocked out is a ragdoll already [hypothesis].
         let lying = self.knockout(r).is_some_and(|k| k.lying());
+        let day = self.game_days();
         let e = self.extra.entry(r).or_default();
         e.dead = true;
+        e.died_day = day;
         e.killer = killer;
         e.killing_hit = fatal;
+        // A dead actor immediately stops detecting on the same tick
+        // [observed: w4g_05_isactordetected_and_setclass_invalid].
+        self.detection.forget_detector(r);
         // JIP's ragdoll handlers: any actor ragdolled on death [documented:
         // SetOnRagdollEventHandler].
         if !lying {
@@ -424,8 +532,13 @@ impl Game<'_> {
         }
         // Its effects end, but those whose base effect has "No Death Dispel" (a flamer's
         // burning) and abilities (docs/spec-notes/hit-effects.md §4).
-        let data = self.data;
-        self.dispel(r, None, |e| !e.permanent && !data.magic_effects.get(&e.effect).is_some_and(|m| m.has(MagicEffectDef::NO_DEATH_DISPEL)));
+        let keep: Vec<u32> = self
+            .effects
+            .iter()
+            .filter(|e| e.target == r && (e.permanent || self.magic_effect_def(e.effect).is_some_and(|m| m.has(MagicEffectDef::NO_DEATH_DISPEL))))
+            .map(|e| e.id)
+            .collect();
+        self.dispel(r, None, |e| !keep.contains(&e.id));
         self.death_line(r, killer);
         true
     }
@@ -526,7 +639,10 @@ impl Game<'_> {
         let amount = amount * self.damage_mult(caster, target);
         let dealt = amount.max(0.0).min((before - floor).max(0.0));
         actor::add_damage(self, target, HEALTH, dealt);
-        let players_side = caster.is_some_and(|c| self.kill_earns_xp(c));
+        let players_side = caster.is_some_and(|c| self.kill_earns_xp(c) || self.is_coop_actor(c));
+        if let Some(c) = caster {
+            self.note_player_hit(target, c, dealt);
+        }
         {
             let e = self.extra.entry(target).or_default();
             if players_side {
@@ -537,9 +653,8 @@ impl Game<'_> {
         if before - dealt <= floor {
             if essential {
                 self.knock_out(target, crate::unconscious::Cause::Essential, caster);
-            } else if self.kill(target, caster) && caster.is_some_and(|c| self.kill_earns_xp(c)) {
-                let xp = self.kill_xp(target);
-                crate::experience::award(self, crate::experience::Source::Kill, xp);
+            } else if self.kill(target, caster) {
+                self.kill_credit(target, caster);
             }
         }
     }
@@ -577,6 +692,7 @@ impl Game<'_> {
         // The difficulty scales the player's hits and the hits on the player, limb damage
         // too (`crate::difficulty`, docs/spec-notes/difficulty.md §3).
         let mult = self.damage_mult(info.attacker, target);
+        let base = damage;
         let damage = damage * mult;
         if let Some(l) = info.limb.as_mut() {
             l.damage *= mult;
@@ -586,6 +702,27 @@ impl Game<'_> {
             let health = actor::actor_value(self, target, HEALTH).unwrap_or(0.0);
             let corpse = self.is_dead(target);
             return HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, ..HitResult::default() };
+        }
+        // In a conversation with a player (co-op): only the players' hits land, or
+        // nobody's when the host's setting is off ([`talk_guard`]). Empty outside a session.
+        if self.coop_talking.contains(&target) {
+            let by_player = info.attacker.is_some_and(|a| a == FormId::PLAYER_REF || self.is_coop_actor(a));
+            if talk_guard(by_player, self.coop_talk_kill) {
+                let health = actor::actor_value(self, target, HEALTH).unwrap_or(max_health);
+                tracing::info!(
+                    "co-op: {target} is in a conversation with a player: the hit by {} does no damage ({})",
+                    info.attacker.map_or_else(|| "nobody".to_string(), |a| a.to_string()),
+                    if by_player { "the host's setting: players cannot kill it meanwhile" } else { "not a player's" }
+                );
+                return HitResult { health, max_health, immune: true, ..HitResult::default() };
+            }
+        }
+        // Every hit the difficulty changes, so a run shows what each level does to real hits
+        // (weapons, blows, blasts, falls), not only to the test aid's. Debug, under its own
+        // target: a run asks for it with RUST_LOG=info,fnv_game::difficulty=debug.
+        if mult != 1.0 && base > 0.0 {
+            let by = info.attacker.map_or_else(|| "nobody".to_string(), |a| a.to_string());
+            tracing::debug!(target: "fnv_game::difficulty", "difficulty: a hit of {base:.1} on {target} by {by} is {damage:.1} (x{mult:.2})");
         }
         let before = actor::actor_value(self, target, HEALTH).unwrap_or(max_health);
         let essential = self.is_essential(target);
@@ -605,13 +742,39 @@ impl Game<'_> {
         // before the hit] (jip-hit-info.md).
         let fatal = before - dealt <= floor;
         self.hits_running.push(target);
-        let flags = (u16::from(info.critical) << 1) | (u16::from(fatal) << 2);
+        let flags = u16::from(info.blocking)
+            | (u16::from(info.critical) << 1)
+            | (u16::from(fatal) << 2)
+            | (u16::from(info.sneak_attack) << 7)
+            | (u16::from(info.explosion) << 8);
         let limb_damage = info.limb.map_or(0.0, |l| l.damage);
-        let rec = crate::jip_events::JipHit { attacker: info.attacker, weapon: info.weapon, health_damage: dealt, limb_damage, location: info.location, flags };
+        let fatigue_damage = if info.fatigue_damage.is_finite() { info.fatigue_damage.max(0.0) } else { 0.0 };
+        let base_weapon_damage = if info.base_weapon_damage.is_finite() { info.base_weapon_damage.max(0.0) } else { 0.0 };
+        let (hit_pos, hit_dir) = if info.explosion {
+            (Some([0.0; 3]), Some([0.0; 3]))
+        } else {
+            (info.hit_pos.and_then(finite_vec3), info.hit_dir.and_then(unit_hit_dir))
+        };
+        let rec = crate::jip_events::JipHit {
+            attacker: info.attacker,
+            weapon: info.weapon,
+            projectile: info.projectile,
+            health_damage: dealt,
+            limb_damage,
+            fatigue_damage,
+            base_weapon_damage,
+            location: info.location,
+            flags,
+            hit_pos,
+            hit_dir,
+        };
         self.jip.hits.insert(target, rec);
         self.jip_event("hit", Some(target), Vec::new());
         actor::add_damage(self, target, HEALTH, dealt);
-        let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a));
+        let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a) || self.is_coop_actor(a));
+        if let Some(a) = info.attacker {
+            self.note_player_hit(target, a, dealt);
+        }
         let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical };
         {
             let e = self.extra.entry(target).or_default();
@@ -623,6 +786,14 @@ impl Game<'_> {
         }
         if let Some(a) = info.attacker {
             self.extra.entry(a).or_default().last_target = Some(target);
+        }
+        if info.critical {
+            // [documented: SetOnCriticalHitEventHandler] this = struck actor;
+            // arguments: source, weapon. Fired after `last_hit` is recorded so
+            // `GetHitLocation` reads this hit as in the wiki example.
+            let source = fnv_script::vm::XVal::Ref(info.attacker.map_or(0, |a| a.0));
+            let weapon = fnv_script::vm::XVal::Ref(info.weapon.map_or(0, |w| w.0));
+            self.jip_event("criticalhit", Some(target), vec![source, weapon]);
         }
         if dealt > 0.0 {
             // [documented: SetOnHealthDamageEventHandler] the amount negative, the source.
@@ -650,6 +821,10 @@ impl Game<'_> {
         if info.attacker == Some(FormId::PLAYER_REF) {
             let part = crate::challenges::body_part(info.limb.map(|l| l.condition), info.location);
             self.challenge_hit(target, info.weapon, part, dealt, info.critical, out.crippled);
+        } else if let Some(guest) = info.attacker.filter(|&a| self.is_coop_actor(a)) {
+            // A guest's hit counts towards its own character's challenges (`crate::coop_kills`).
+            let part = crate::challenges::body_part(info.limb.map(|l| l.condition), info.location);
+            self.coop_kills.hits_out.push(crate::coop_kills::HitCredit { player: guest, target, weapon: info.weapon, part, dealt, critical: info.critical, crippled: out.crippled });
         }
         // Immortal mode 1 holds the player at 1 HP: no death, no knockout.
         if health <= floor && !self.is_dead(target) && immortal == 0 {
@@ -663,9 +838,8 @@ impl Game<'_> {
                 if out.died {
                     out.overkill = (damage - dealt).max(0.0);
                 }
-                if out.died && info.attacker.is_some_and(|a| self.kill_earns_xp(a)) {
-                    let xp = self.kill_xp(target);
-                    out.xp = crate::experience::award(self, crate::experience::Source::Kill, xp);
+                if out.died {
+                    out.xp = self.kill_credit(target, info.attacker);
                 }
                 // The player's tweak: a kill gives Action Points back [design: docs/design/tweaks.md].
                 if out.died && info.attacker == Some(FormId::PLAYER_REF) && self.tweaks.kill_reward_ap > 0.0 {
@@ -699,11 +873,23 @@ impl Game<'_> {
     /// parameter. Hypothesis: OnHit's subject is the attacking actor here too — that page
     /// gives a projectile reference for a ranged hit on a non-actor, and we have no
     /// projectile references.]
+    ///
+    /// A co-op guest's shot (its actor the attacker) is the player's, as a companion's
+    /// kill is: the blocks see the player as the attacker, and the player's weapon
+    /// questions answer for the guest's shot ([`Game::shot_for_player`]), so a placed
+    /// object a script counts the player's hits on counts a guest's too [design].
     pub fn hit_object(&mut self, target: FormId, info: HitInfo) -> bool {
-        let mut ran = self.ref_event(target, event::ON_HIT, info.attacker.map(|a| Value::Ref(a.0)), info.attacker);
-        if let Some(w) = info.weapon {
-            ran |= self.ref_event(target, event::ON_HIT_WITH, Some(Value::Ref(w.0)), info.attacker);
+        let guest = info.attacker.filter(|&a| self.is_coop_actor(a));
+        let attacker = info.attacker.map(|a| self.as_player(a));
+        let was = self.shot_for_player;
+        if guest.is_some() {
+            self.shot_for_player = info.weapon.or(Some(FormId(0)));
         }
+        let mut ran = self.ref_event(target, event::ON_HIT, attacker.map(|a| Value::Ref(a.0)), attacker);
+        if let Some(w) = info.weapon {
+            ran |= self.ref_event(target, event::ON_HIT_WITH, Some(Value::Ref(w.0)), attacker);
+        }
+        self.shot_for_player = was;
         ran
     }
 
@@ -730,11 +916,38 @@ impl Game<'_> {
 
     /// Tell the scripts whether an actor has its weapon out (IsWeaponOut). The animating
     /// side tells it every frame for the actors it draws; for the others the rule decides
-    /// ([`Game::wants_weapon_out`]).
+    /// ([`Game::wants_weapon_out`]). If transitioning from holstered (`false`) to drawn
+    /// (`true`) without an earlier draw-start dispatch (`showoff_begin_unholster`),
+    /// dispatches `ShowOff:OnWeaponUnholster` PRE-update so `IsWeaponOut` reads `0`
+    /// inside the callback [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 +
+    /// ShowOffNVSE Plugin 184, 2026-11-23, GSDocMitchellHouse (0x00103DF9), 10 official
+    /// base masters, probe `w1_3656_objectives_unholster_imod` (`Player.SetWeaponOut 0` /
+    /// `Player.SetWeaponOut 1` with `Weap10mmPistol` `0x0000434F` and unarmed) in #3679].
     pub fn set_weapon_out(&mut self, actor: FormId, out: bool) {
         self.senses.weapon_told.insert(actor, self.time);
-        if self.extra.get(&actor).is_some_and(|e| e.weapon_out) != out {
+        let was = self.extra.get(&actor).is_some_and(|e| e.weapon_out);
+        if was != out {
+            let already_fired = self.showoff.unholster_pending.remove(&actor).is_some();
+            if out && !already_fired {
+                self.showoff_on_weapon_unholster(actor);
+            }
             self.extra.entry(actor).or_default().weapon_out = out;
+        } else if !out {
+            // Do NOT clear active draw-start deduplication (`None`) while a draw is still
+            // in progress (`weapon_state` / `idles.rs` call `set_weapon_out(actor, false)`
+            // every frame until draw completes). Only clear a stale `Some(ended)` latch
+            // left by an `AnimAction::Equip` that ended on an earlier frame without
+            // completing and with no scripted draw pending.
+            let draw_due = self.hud.weapon_due.get(&actor).is_some_and(|(o, _, _)| *o);
+            if !draw_due
+                && self
+                    .showoff
+                    .unholster_pending
+                    .get(&actor)
+                    .is_some_and(|ended| ended.is_some_and(|f| f < self.frame))
+            {
+                self.showoff.unholster_pending.remove(&actor);
+            }
         }
     }
 
@@ -814,6 +1027,21 @@ impl Game<'_> {
                 (l.condition, after, crippled)
             })
             .collect()
+    }
+
+    /// Apply an explosion's live object effect (`EITM`, respecting `SetExplosionTraitForm`
+    /// trait 5 and `TempCloneForm` snapshots via [`Game::explosion_traits`]) to `target`
+    /// as a hit effect. Dead or immune targets and explosions without an enchantment
+    /// apply nothing. Returns the active-effect ids started on `target`.
+    pub fn apply_explosion_effect(&mut self, explosion: FormId, target: FormId, caster: Option<FormId>) -> Vec<u32> {
+        if self.is_dead(target) || self.is_immune(target) {
+            return Vec::new();
+        }
+        let Some(ench) = self.explosion_traits(explosion).and_then(|t| t.enchantment) else {
+            return Vec::new();
+        };
+        let mods = crate::aid::Mods { hit: true, ..crate::aid::Mods::default() };
+        self.apply_magic_item_with(target, ench, caster, false, &mods).into_iter().filter(|a| !a.extended).map(|a| a.id).collect()
     }
 
     /// Lower a limb's condition by a hit (see the module notes): its condition after, and
@@ -1039,7 +1267,15 @@ impl Game<'_> {
         if health > 0.0 && total >= health {
             self.extra.entry(r).or_default().burning = None;
         }
-        self.ref_event(r, event::ON_DESTRUCTION_STAGE_CHANGE, None, None);
+        // A block with a parameter (`Begin OnDestructionStageChange 3`, the Citadel's
+        // vertibird wrecks for Liberty Prime's march, SCPT 0x0A096CC8 in TTW, #3112)
+        // runs for the stage reached, counted from 1: the wreck's last of three stages
+        // (index 2) is its stage 3 [hypothesis: fit to the data, the only such block in a
+        // TTW load order; in both Fallout3.esm's four-stage and TTW's three-stage DEST of
+        // MQ11vertibirdPartyBus, 3 is index 2, whose DSTD damage stage is also 3]. One
+        // without a parameter runs for any stage. NVSE handlers keep their arguments.
+        self.ext_event(event::ON_DESTRUCTION_STAGE_CHANGE, r, None);
+        self.ref_blocks(r, event::ON_DESTRUCTION_STAGE_CHANGE, Some(Value::Num(f64::from(after + 1))), None);
         Some(out)
     }
 
@@ -1077,9 +1313,14 @@ impl Game<'_> {
 
     /// Run the OnFire blocks of the weapon `actor` fired (its object script)
     /// [documented: block name; observed: the detonator's script, `DetonatorOnFire`, is
-    /// an OnFire block].
+    /// an OnFire block], fire JIP's `SetOnFireWeaponEventHandler` event
+    /// [documented: SetOnFireWeaponEventHandler], and fire ShowOff's
+    /// `ShowOff:OnFireWeapon` event (`nvse_showoff.rs`). Returns whether an OnFire block ran.
     pub fn weapon_fired(&mut self, actor: FormId, weapon: FormId) -> bool {
-        self.item_event(actor, weapon, event::ON_FIRE, None)
+        let ran = self.item_event(actor, weapon, event::ON_FIRE, None);
+        self.fire_weapon_jip_event(actor, weapon, false);
+        self.showoff_on_fire_weapon(actor, weapon, false);
+        ran
     }
 
     /// The XP the player earns for killing `target` (see the module notes): none for the

@@ -30,10 +30,8 @@ privately). Nothing here comes from the executable. Blackjack: blackjack.md.
   requirement]. Otherwise a corner message says why [hypothesis: the words are
   NVForever's].
 - It is a menu: the world and the game clock stand still (`PlayState::Menu`), menu code
-  1101 to scripts [hypothesis: the menu's `&RouletteMenu;` class number is not in the
-  menu files; NVForever's own, unused by any script, above the codes the game is known to
-  use; it was 1036 until 2026-10-17, which is the race menu's (ShowRaceMenu,
-  layer5-captures.md §10.3), and the race menu could then not be closed].
+  1082 to scripts (`RouletteMenu` in `fnv_ui::value::MENU_CLASSES`) [documented: GECK wiki
+  MenuMode].
 - Placed tables: The Tops (0x0011ED93 in `TOPSCasino`), Gomorrah (3), the Ultra-Luxe (4),
   the Atomic Wrangler and Vikki & Vance [observed: `fnvtool world refs --interiors`].
 
@@ -100,9 +98,11 @@ As blackjack.md §2, and [observed: all five casinos]:
 ## 5. The menu (`menus\roulette_menu.xml`)
 
 - The information box: 400 × 150, 10 in from the main rectangle's left and bottom, the
-  bracket of lines, four rows in font 7 35 apart: "Current Bet:", "Total Bet:", "Chips:",
-  "<casino> Earnings:" [documented: `ROM_InfoRect`, its four displays; observed: the
-  titles on the screenshots, "The Tops Earnings:"].
+  bracket of lines, four rows in font 7 35 apart: the bet, the bets on the table, the
+  chips and the casino's winnings [documented: `ROM_InfoRect`, its four displays].
+  NVForever's titles are its own words, "Your bet:", "On the table:", "Your chips:" and
+  "Won at <casino>:" [design, #4495: in place of the titles read from the original's
+  screen].
 - Six buttons right-aligned 50 in from the right: Place Bet (W), Remove Bet (F), Finish
   Bet (S), Decrease Bet (Q), Increase Bet (E), Exit (R) [documented: the order and
   `_PCButton_*`; observed: the words]. The file puts them 144 above the box; the

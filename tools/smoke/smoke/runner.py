@@ -522,6 +522,26 @@ class Env:
     masters: list[str] = field(default_factory=list)
 
 
+LOCKED_NOTE = ("the Windows session was locked (LogonUI.exe running): frames wait 300-500 ms to be shown "
+               "then, so frame times and timed expectations do not measure the engine (#3277)")
+
+
+def session_locked() -> bool | None:
+    """Whether the Windows session is locked: LogonUI.exe, the lock screen, is running
+    [observed #3277: frames wait 300 to 500 ms in `window::prepare_windows` while it runs,
+    also with display-sync off]. `None`: not Windows, or the process list could not be read."""
+    if os.name != "nt":
+        return None
+    try:
+        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq LogonUI.exe", "/FO", "CSV", "/NH"],
+                           capture_output=True, text=True, timeout=10, errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return "logonui.exe" in r.stdout.lower()
+
+
 def aid_free_environ(extra: dict[str, str]) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(AID_PREFIXES)}
     env.update(extra)
@@ -634,7 +654,9 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
                 return None, f"{key}: needs {value}", 0.0
             aids[key] = expanded.replace("{repo}", str(env.repo))
         with serving(launch_serve(launch)) as served:
-            cmd = [str(env.exe), "--data", str(env.data), *launch.args, "--run-seconds", fmt(launch.run_seconds)]
+            # `{repo}` in an argument: the repository (a fixture's path).
+            args = [a.replace("{repo}", str(env.repo)) for a in launch.args]
+            cmd = [str(env.exe), "--data", str(env.data), *args, "--run-seconds", fmt(launch.run_seconds)]
             # Environment values stay scalar: filenames, XML and script source are not
             # tool arguments, so they must not be split or globbed by expand().
             if served:
@@ -645,6 +667,7 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             (env.out / f"{launch.name}.front.txt").unlink(missing_ok=True)
             held = locks.acquire() if locks else None  # a smoke slot, or None for the old locks
             started = time.monotonic()  # the launch's own time, without waiting for the locks
+            locked = session_locked()
             try:
                 with open(log, "w", encoding="utf-8", errors="replace") as f:
                     p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=env.out,
@@ -675,6 +698,9 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             finally:
                 if locks:
                     locks.release(held)
+            locked = bool(locked) or bool(session_locked())
+            if locked:
+                env.say(f"warning: {launch.name}: {LOCKED_NOTE}")
     else:
         s = launch.scenarios[0]
         ctx = {"data": str(env.data), "repo": str(env.repo)}
@@ -697,17 +723,40 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
                 except subprocess.TimeoutExpired:
                     code, err = None, "timed out"
                     break
+                except OSError as e:
+                    # No fnvtool built (or not runnable): this launch fails with the reason, and
+                    # the run goes on to the rest and its summary (#4740).
+                    code, err = None, f"cannot start fnvtool at {env.fnvtool}: {e}"
+                    break
                 if r.returncode != 0:
                     code = r.returncode
                     break
         (env.out / f"{launch.name}.cmd.txt").write_text("\n".join(cmds) + "\n")
     secs = time.monotonic() - started
-    (env.out / f"{launch.name}.exit").write_text(json.dumps({"exit": code, "error": err, "seconds": round(secs, 1)}))
+    meta = {"exit": code, "error": err, "seconds": round(secs, 1)}
+    if launch.kind == GAME and locked:
+        meta["session_locked"] = True
+    (env.out / f"{launch.name}.exit").write_text(json.dumps(meta))
     return code, err, secs
 
 
 def missing_requirements(s: Scenario) -> list[str]:
-    return [r for r in s.requires if not os.environ.get(r)]
+    """The `requires` entries not met: a variable that is unset or empty, or a `!variable`
+    that is set."""
+    return [r for r in s.requires if bool(os.environ.get(r.removeprefix("!"))) == r.startswith("!")]
+
+
+def missing_data_files(s: Scenario, data: str | Path | None) -> list[str]:
+    """The `data_files` the Data folder does not hold: a mod's plugin the scenario loads
+    that the repository cannot ship. Names are compared without case, as Windows finds
+    them. With no Data folder given none are missing (nothing is launched then)."""
+    if not s.data_files or not data:
+        return []
+    try:
+        here = {n.lower() for n in os.listdir(data)}
+    except OSError:
+        here = set()
+    return [f for f in s.data_files if f.lower() not in here]
 
 
 def platform_name() -> str:

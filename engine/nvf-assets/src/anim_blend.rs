@@ -48,6 +48,16 @@ pub enum Mode {
     Synced,
 }
 
+/// Additive pose configuration for a layer (`SetAnimAdditive`, docs/design/knvse-anim.md):
+/// delta transforms relative to `reference` sampled at `ref_time` (or each bone's rest/bind
+/// pose when `reference` is `None`) are added on top of the blended base pose
+/// [documented: GECK wiki SetAnimAdditive; design].
+#[derive(Debug, Clone)]
+pub struct AdditivePose {
+    pub reference: Option<Arc<Clip>>,
+    pub ref_time: f32,
+}
+
 /// One clip playing on the skeleton.
 #[derive(Debug, Clone)]
 pub struct Layer {
@@ -57,6 +67,12 @@ pub struct Layer {
     pub sequence_priority: i32,
     /// Explicit deactivation easing; ordinary body clips keep DEFAULT_FADE.
     pub fade_out: f32,
+    /// When true (script-requested kNVSE sequences), `weight` also scales how much of a
+    /// bone this priority group claims over lower tiers so `SetAnimWeight` blends a solo
+    /// sequence against underlying clips (0.0 yields 100% to lower layers) [design].
+    pub weight_as_blend: bool,
+    /// Optional additive pose applied on top of the non-additive blend (`SetAnimAdditive`).
+    pub additive: Option<AdditivePose>,
     /// The caller's name for the role the clip plays (two roles may play one clip).
     pub tag: u32,
     pub mode: Mode,
@@ -318,22 +334,26 @@ fn decay(v: Vec3, r: Vec3, omega: f32, dt: f32) -> (Vec3, Vec3) {
     ((v + b * dt) * k, (b - omega * (v + b * dt)) * k)
 }
 
-/// An offset's rate at a jump, kept only as far as it takes the offset `x` back towards
-/// zero and never past it (a critically damped spring at `omega` crosses zero when the
-/// rate towards it is over `omega` × the offset): what moves it away, or across, is
-/// dropped. Without this a clip that starts with a sharp move (a lever-action rifle's
-/// shot, `2hrattack5is.kf`) handed its whole speed to an offset of almost nothing, and the
-/// spring flung the arm out and back: the left hand left the Trail Carbine for a quarter
-/// of a second at each shot (the trace `movement-inertia-trace-lever-sights`, 9.5 units
-/// against the clip's own 4.6) [design: inertialization's overshoot clamp, David Bollo,
-/// GDC 2018 "Inertialization: High-Performance Animation Transitions in Gears of War"].
-fn toward_rest(x: Vec3, rate: Vec3, omega: f32) -> Vec3 {
-    let len = x.length();
-    if len < 1e-6 {
-        return Vec3::ZERO;
-    }
-    let d = x / len;
-    d * rate.dot(d).clamp(-omega * len, 0.0)
+/// How much of each node's offset is left `t` seconds after a jump: one curve for every
+/// node, a critically damped spring at `omega` let go from rest, `(1 + ωt)·e^(−ωt)`.
+///
+/// At a jump ([`Animator::smooth_jump`]) the offsets take no rate: the pose eases from where
+/// it was onto the new clip as one blend of the two, every node by the same share, as a
+/// cross-fade does. Nodes that hang from each other then keep their places on each other:
+/// the hands stay on the gun. Each offset keeping a part of its own rate (until
+/// 2026-11-19: only as far as it took the offset back towards zero) gave each node its own
+/// curve, and the arms and the `Weapon` node eased apart: down the sights, a lever or bolt
+/// worked between quick shots took the right hand 16.7 units off the Cowboy Repeater's
+/// grip against the clip's own 10.5, and the left hand 4.7 units off the fore-end against
+/// 0.6 (the smoke trace `sights-fire-hands-rapid`, its `rgrip`/`lgrip` columns, against
+/// `sights-fire-hands-rapid-original`) [observed: the owner's video, 2026-11-19, "Right
+/// hand flies off the handle while firing"]. Keeping the whole rate was worse still: a
+/// clip that starts with a sharp move (`2hrattack5is.kf`) handed its speed to an offset
+/// of almost nothing and the spring flung the arm out and back (the left hand left the
+/// Trail Carbine at each shot, the trace `movement-inertia-trace-lever-sights`).
+#[cfg(test)]
+fn jump_share(t: f32, omega: f32) -> f32 {
+    (1.0 + omega * t) * (-omega * t).exp()
 }
 
 /// The rotation taking `b` to `a`, as a scaled axis (the shorter way).
@@ -380,10 +400,10 @@ impl Seams {
                     self.off_t[i].1 = self.vel_t[i] - rt;
                     self.off_r[i].1 = self.vel_r[i] - rr;
                     // A jump (a clip started again): the clip's own motion from its start
-                    // shows whole; the offset only dies away (`toward_rest`).
+                    // shows whole; every offset dies away on the one curve (`jump_share`).
                     if self.jump {
-                        self.off_t[i].1 = toward_rest(self.off_t[i].0, self.off_t[i].1, self.omega);
-                        self.off_r[i].1 = toward_rest(self.off_r[i].0, self.off_r[i].1, self.omega);
+                        self.off_t[i].1 = Vec3::ZERO;
+                        self.off_r[i].1 = Vec3::ZERO;
                     }
                 }
                 self.off_t[i] = decay(self.off_t[i].0, self.off_t[i].1, self.omega, dt);
@@ -592,6 +612,17 @@ impl Animator {
         self.push(clip, tag, weight, mode, fade_in)
     }
 
+    /// Raise the priority of layer `i`'s tracks by `by`: a clip played over another whose
+    /// tracks share its priority (an emote over the standing idle) takes the bones it drives
+    /// instead of sharing them.
+    pub fn lift(&mut self, i: usize, by: i32) {
+        if let Some(l) = self.layers.get_mut(i) {
+            for b in &mut l.bound {
+                b.2 += by;
+            }
+        }
+    }
+
     /// Drop every layer of role `tag` at once (no fade).
     pub fn cut(&mut self, tag: u32) {
         self.layers.retain(|l| l.tag != tag);
@@ -608,6 +639,8 @@ impl Animator {
             clip: clip.clone(),
             sequence_priority: 0,
             fade_out: DEFAULT_FADE,
+            weight_as_blend: false,
+            additive: None,
             tag,
             mode,
             bound,
@@ -736,8 +769,38 @@ impl Animator {
         self.layers.retain(|layer| layer.ease > 0.0 || !layer.leaving);
     }
 
+    /// Advance only the final pose's seam-smoothing clock by `dt` seconds, without
+    /// ticking clip time, layer fades or the locomotion phase. Used when a device
+    /// animation (such as the Pip-Boy raise/lower clip on menu real time) drives its
+    /// layer directly while the virtual world clock is held [design: pipboy.md §2].
+    pub fn advance_seam_clock(&mut self, dt: f32) {
+        if dt.is_finite() && dt > 0.0 {
+            self.last_dt += dt;
+        }
+    }
+
     /// Blend the layers into [`Self::locals`].
     pub fn pose(&mut self) {
+        self.blend_layers();
+        self.seamed = self.wrapped && self.seams.is_some();
+        if let Some(s) = self.seams.as_mut() {
+            s.smooth(&mut self.locals, self.wrapped, self.jump_seam, self.last_dt);
+            // A pose asked for again without time passing is not a second seam.
+            (self.wrapped, self.jump_seam) = (false, false);
+        }
+    }
+
+    /// Blend the layers into [`Self::locals`] without running seam smoothing or
+    /// updating rotation-alignment history. Used for temporary hidden poses (such as
+    /// Pip-Boy warm-up) so they neither freeze on `last_dt == 0` nor disturb the
+    /// live animator's smoothing history [design: pipboy.md §2].
+    pub fn pose_unsmoothed(&mut self) {
+        let saved_rotations = self.last_rotations.clone();
+        self.blend_layers();
+        self.last_rotations = saved_rotations;
+    }
+
+    fn blend_layers(&mut self) {
         let skel = &self.skel;
         self.scratch.clear();
         for (li, l) in self.layers.iter_mut().enumerate() {
@@ -755,8 +818,15 @@ impl Animator {
             if ease <= 0.0 || ease.is_nan() {
                 continue;
             }
+            if l.additive.is_some() {
+                continue;
+            }
+            let take_ease = if l.weight_as_blend { ease * l.weight.clamp(0.0, 1.0) } else { ease };
+            if take_ease <= 0.0 || !take_ease.is_finite() {
+                continue;
+            }
             for (slot, &(bone, track, priority)) in l.bound.iter().enumerate() {
-                self.scratch.push(Contribution { bone, priority: (l.sequence_priority, priority), weight: l.weight * ease, ease, layer: li as u16, track, slot: slot as u16 });
+                self.scratch.push(Contribution { bone, priority: (l.sequence_priority, priority), weight: l.weight * ease, ease: take_ease, layer: li as u16, track, slot: slot as u16 });
             }
         }
         self.scratch.sort_unstable_by_key(|c| (c.bone, Reverse(c.priority)));
@@ -839,11 +909,69 @@ impl Animator {
                 self.locals[bone] = posed;
             }
         }
-        self.seamed = self.wrapped && self.seams.is_some();
-        if let Some(s) = self.seams.as_mut() {
-            s.smooth(&mut self.locals, self.wrapped, self.jump_seam, self.last_dt);
-            // A pose asked for again without time passing is not a second seam.
-            (self.wrapped, self.jump_seam) = (false, false);
+        // Apply additive layers (`SetAnimAdditive`) on top of the non-additive blend
+        // [documented: GECK wiki SetAnimAdditive; design].
+        let n_skel = self.skel.locals.len();
+        for l in &self.layers {
+            let Some(add) = &l.additive else { continue };
+            if l.ease <= 0.0 {
+                continue;
+            }
+            let eff = (l.weight * l.shown_ease()).clamp(0.0, 1.0);
+            if eff <= 0.0 || !eff.is_finite() {
+                continue;
+            }
+            let time = l.sample_time(phase);
+            let cycles = l.cycles();
+            let ref_time = add.reference.as_ref().map(|rc| cycle_time(add.ref_time, rc.start, rc.stop, rc.cycle_type));
+            for &(bone, track_idx, _) in &l.bound {
+                let bone = bone as usize;
+                let bind = self
+                    .rest
+                    .iter()
+                    .find(|(n, _)| *n == bone)
+                    .map(|(_, p)| *p)
+                    .unwrap_or_else(|| {
+                        if self.held.contains(&bone) {
+                            Transform::IDENTITY
+                        } else if bone < n_skel {
+                            self.skel.locals[bone]
+                        } else {
+                            self.extra.get(bone - n_skel).map_or(Transform::IDENTITY, |x| x.bind)
+                        }
+                    });
+                let (track_name, track) = &l.clip.tracks[track_idx as usize];
+                let (ref_t, ref_r, ref_s) = match (&add.reference, ref_time) {
+                    (Some(rc), Some(rt)) => match rc.tracks.iter().find(|(n, _)| n == track_name) {
+                        Some((_, rtrack)) => (
+                            rtrack.translation.sample(rt).map_or(bind.translation, Vec3::from_array),
+                            rtrack.rotation_at(rt).map_or(bind.rotation, |[w, x, y, z]| Quat::from_xyzw(x, y, z, w).normalize()),
+                            rtrack.scale.sample(rt).map_or(bind.scale.x, |[x]| x),
+                        ),
+                        None => (bind.translation, bind.rotation, bind.scale.x),
+                    },
+                    _ => (bind.translation, bind.rotation, bind.scale.x),
+                };
+                let sample_t = track.translation.sample(time).map_or(ref_t, Vec3::from_array);
+                let sample_r = track.rotation_after(time, cycles).map_or(ref_r, |[w, x, y, z]| Quat::from_xyzw(x, y, z, w).normalize());
+                let sample_s = track.scale.sample(time).map_or(ref_s, |[x]| x);
+                let dt = sample_t - ref_t;
+                let mut dr = sample_r * ref_r.inverse();
+                if dr.w < 0.0 {
+                    dr = -dr;
+                }
+                let dr = dr.normalize();
+                let ds = if ref_s.abs() > 1e-6 { sample_s / ref_s } else { 1.0 };
+                let cur = self.locals[bone];
+                let posed = Transform {
+                    translation: cur.translation + dt * eff,
+                    rotation: (Quat::IDENTITY.slerp(dr, eff) * cur.rotation).normalize(),
+                    scale: cur.scale * Vec3::splat(1.0 + (ds - 1.0) * eff),
+                };
+                if posed.translation.is_finite() && posed.rotation.is_finite() && posed.scale.is_finite() {
+                    self.locals[bone] = posed;
+                }
+            }
         }
     }
 
@@ -1188,6 +1316,39 @@ mod tests {
             lowest = lowest.min(a.locals[2].translation.x);
         }
         assert!(lowest > -0.02, "flung below the held pose to {lowest}");
+    }
+
+    #[test]
+    fn a_jump_eases_every_node_by_the_same_share() {
+        // Two nodes moving their own ways when the clips' pose jumps: A coming back towards
+        // the new pose, B going away from it. Eased across the jump, both must be the same
+        // share of the way onto the clips' pose at every frame, so nodes that hang from each
+        // other (the arms and the gun in the hand) keep their places on each other.
+        let omega = 10.0;
+        let dt = 1.0 / 60.0;
+        let at = |a: f32, b: f32| [Transform::from_xyz(a, 0.0, 0.0), Transform::from_xyz(b, 0.0, 0.0)];
+        let mut s = Seams { omega, ..Seams::default() };
+        let (mut a, mut b) = (1.3, -0.7);
+        for _ in 0..10 {
+            (a, b) = (a - 2.0 * dt, b - 1.0 * dt);
+            s.smooth(&mut at(a, b), false, false, dt);
+        }
+        // The jump: the clips' pose goes to 0, then A moves on at +0.5/s and B stands still.
+        let mut raw = at(0.0, 0.0);
+        s.smooth(&mut raw, true, true, dt);
+        let (a0, b0) = (raw[0].translation.x, raw[1].translation.x);
+        assert!(a0 > 0.5 && b0 < -0.5, "offsets at the jump: {a0}, {b0}");
+        for frame in 1..40 {
+            let t = frame as f32 * dt;
+            let clip_a = 0.5 * t;
+            let mut raw = at(clip_a, 0.0);
+            s.smooth(&mut raw, false, false, dt);
+            let (share_a, share_b) = ((raw[0].translation.x - clip_a) / a0, raw[1].translation.x / b0);
+            assert!((share_a - share_b).abs() < 1e-4, "frame {frame}: A {share_a} of its offset left, B {share_b}");
+            // The shared curve of a spring let go from rest.
+            let expected = jump_share(t, omega);
+            assert!((share_a - expected).abs() < 1e-3, "frame {frame}: {share_a} against {expected}");
+        }
     }
 
     #[test]
@@ -1613,5 +1774,127 @@ mod tests {
         // Bip01 held at the identity: B is at A (1, 0, 0) + (0, 2, 0).
         let m = a.model_space(3);
         assert!((m.translation - Vec3A::new(1.0, 2.0, 0.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn advance_seam_clock_moves_smoothed_pipboy_pose_without_ticking_ordinary_layers() {
+        let mut a = animator();
+        a.smooth_seams(Some(0.3));
+        let idle = clip(&[("A", [1.0, 0.0, 0.0], 10)], 2.0);
+        let pipboy = clip(&[("A", [9.0, 0.0, 0.0], 98)], 1.0);
+        a.begin();
+        a.want(&idle, 0, 1.0, Mode::Loop, 0.0);
+        a.end();
+        a.advance(0.1, 1.0);
+        a.pose();
+        assert!((a.locals[2].translation.x - 1.0).abs() < 1e-5);
+
+        // World clock held (dt = 0): without seam clock, smoothing freezes at shown (1.0).
+        a.begin();
+        a.want(&idle, 0, 1.0, Mode::Loop, 0.0);
+        let p = a.want(&pipboy, 90, 1.0, Mode::Once, 0.0);
+        a.layers[p].rate = 0.0;
+        a.layers[p].ease = 1.0;
+        a.end();
+        a.advance(0.0, 1.0);
+        a.pose();
+        assert!((a.locals[2].translation.x - 1.0).abs() < 1e-5, "zero dt holds shown pose");
+
+        // Advancing only the seam clock admits the raised pose without ticking idle time.
+        a.advance(0.0, 1.0);
+        a.advance_seam_clock(0.016);
+        a.pose();
+        assert!((a.locals[2].translation.x - 9.0).abs() < 1e-5, "smoothed pose reaches raised layer");
+        assert!((a.layers[0].time - 0.1).abs() < 1e-6, "ordinary idle clip stays held");
+    }
+
+    #[test]
+    fn pose_unsmoothed_ignores_zero_dt_and_preserves_seam_history() {
+        let mut a = animator();
+        a.smooth_seams(Some(0.3));
+        let idle = clip(&[("A", [1.0, 0.0, 0.0], 10)], 2.0);
+        let warm = clip(&[("A", [9.0, 0.0, 0.0], 98)], 1.0);
+        a.begin();
+        a.want(&idle, 0, 1.0, Mode::Loop, 0.0);
+        a.end();
+        a.advance(0.1, 1.0);
+        a.pose();
+        assert!((a.locals[2].translation.x - 1.0).abs() < 1e-5);
+
+        // Borrowed warm pose with last_dt == 0.0 must still evaluate the warm clip
+        // and leave seam history intact for the real frame.
+        a.advance(0.0, 1.0);
+        let saved_layers = a.layers.clone();
+        let saved_locals = a.locals.clone();
+        a.begin();
+        let p = a.want(&warm, 90, 1.0, Mode::Once, 0.0);
+        a.layers[p].ease = 1.0;
+        a.end();
+        a.pose_unsmoothed();
+        assert!((a.locals[2].translation.x - 9.0).abs() < 1e-5, "warm pose evaluates raw clip despite zero dt");
+        a.layers = saved_layers;
+        a.locals = saved_locals;
+
+        // Real frame on zero dt still shows the untouched pre-warm pose (1.0).
+        a.pose();
+        assert!((a.locals[2].translation.x - 1.0).abs() < 1e-5, "seam history was not overwritten by warm pose");
+    }
+
+    #[test]
+    fn script_weight_as_blend_and_additive_pose_compose_over_base_layers() {
+        let mut a = animator();
+        let base = clip(&[("A", [10.0, 0.0, 0.0], 50)], 1.0);
+        let overlay = clip(&[("A", [30.0, 0.0, 0.0], 1)], 1.0);
+        a.begin();
+        a.want(&base, 0, 1.0, Mode::Loop, 0.0);
+        let slot = a.want(&overlay, 0x4000_0001, 0.25, Mode::Once, 0.0);
+        a.layers[slot].sequence_priority = 2;
+        a.layers[slot].weight_as_blend = true;
+        a.end();
+        a.pose();
+        assert!((a.locals[2].translation.x - 15.0).abs() < 1e-5, "25% blend over base: {:?}", a.locals[2].translation);
+
+        // Weight 0.0 yields 100% to the base clip.
+        a.layers[slot].weight = 0.0;
+        a.pose();
+        assert!((a.locals[2].translation.x - 10.0).abs() < 1e-5, "0% blend restores base: {:?}", a.locals[2].translation);
+
+        // Vanilla layer (weight_as_blend = false) still owns its priority tier even at small weight.
+        a.layers[slot].weight_as_blend = false;
+        a.layers[slot].weight = 0.25;
+        a.pose();
+        assert!((a.locals[2].translation.x - 30.0).abs() < 1e-5, "vanilla layer keeps full priority share");
+
+        // Additive with bind-pose reference (A bind is x=1.0; add clip at x=5.0 -> delta +4.0).
+        a.cut(0x4000_0001);
+        let add_clip = clip(&[("A", [5.0, 0.0, 0.0], 1)], 1.0);
+        a.begin();
+        a.want(&base, 0, 1.0, Mode::Loop, 0.0);
+        let add_slot = a.want(&add_clip, 0x4000_0002, 0.5, Mode::Once, 0.0);
+        a.layers[add_slot].additive = Some(AdditivePose { reference: None, ref_time: 0.0 });
+        a.end();
+        a.pose();
+        assert!((a.locals[2].translation.x - 12.0).abs() < 1e-5, "bind-delta +4 * 0.5 over 10 = 12, got {:?}", a.locals[2].translation);
+
+        // Additive with explicit reference clip (ref at x=3.0; add clip at x=5.0 -> delta +2.0 * 1.0 over 10 = 12).
+        let ref_clip = clip(&[("A", [3.0, 0.0, 0.0], 1)], 1.0);
+        a.layers[add_slot].weight = 1.0;
+        a.layers[add_slot].additive = Some(AdditivePose { reference: Some(ref_clip), ref_time: 0.0 });
+        a.pose();
+        assert!((a.locals[2].translation.x - 12.0).abs() < 1e-5, "ref-delta +2 * 1.0 over 10 = 12, got {:?}", a.locals[2].translation);
+
+        // Additive rotation delta over a turned base clip.
+        let base_rot = turning("A", 30.0f32.to_radians(), 50);
+        let add_rot = turning("A", 40.0f32.to_radians(), 1);
+        let ref_rot = turning("A", 10.0f32.to_radians(), 1);
+        a.layers.clear();
+        a.begin();
+        a.want(&base_rot, 0, 1.0, Mode::Loop, 0.0);
+        let rslot = a.want(&add_rot, 0x4000_0003, 0.5, Mode::Once, 0.0);
+        a.layers[rslot].additive = Some(AdditivePose { reference: Some(ref_rot), ref_time: 0.0 });
+        a.end();
+        a.pose();
+        let expected = Quat::from_rotation_z(45.0f32.to_radians());
+        assert!(a.locals[2].rotation.angle_between(expected).to_degrees() < 0.1, "expected 45 deg, diff {} deg", a.locals[2].rotation.angle_between(expected).to_degrees());
     }
 }

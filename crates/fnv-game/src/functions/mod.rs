@@ -39,7 +39,7 @@ pub mod senses;
 pub mod stubs;
 pub mod ui;
 
-pub use reputation::{crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
+pub use reputation::{change as reputation_change, crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
 pub use actor::{actor_value, actor_value_capped, actor_value_parts, temporary as actor_value_temporary, add_damage as add_actor_value_damage, restore as restore_actor_value_damage, av_by_name, av_code, set_current as set_actor_value_current, weapon_anim_code, AV_NAMES};
 pub use actor::{faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
 pub use misc::clock_now;
@@ -361,6 +361,15 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1089, "SetFactionRank", Impl(actor::add_to_faction)),
             (0x11AB, "GetIsVoiceType", Impl(actor::get_is_voice_type)),
             (0x1046, "GetIsSex", Impl(actor::get_is_sex)),
+            (0x102C, "SameSex", Impl(actor::same_sex)),
+            (0x1087, "SameSexAsPC", Impl(actor::same_sex_as_pc)),
+            (0x102A, "SameFaction", Impl(actor::same_faction)),
+            (0x1193, "HasFriendDisposition", Impl(actor::has_friend_disposition)),
+            (0x1080, "GetFatiguePercentage", Impl(actor::get_fatigue_percentage)),
+            (0x1169, "GetTimeDead", Impl(actor::get_time_dead)),
+            (0x11FE, "GetLastHitCritical", Impl(actor::get_last_hit_critical)),
+            (0x11B1, "GetIsObjectType", Impl(actor::get_is_object_type)),
+            (0x1028, "GetVampire", NoOp("a leftover from Oblivion that never returns anything but 0 [documented: GECK wiki GetVampire]")),
             (0x1083, "GetPCIsSex", Impl(actor::get_pc_is_sex)),
             (0x11E7, "SexChange", Impl(actor::sex_change)),
             (0x1045, "GetIsRace", Impl(actor::get_is_race)),
@@ -400,6 +409,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1024, "MenuMode", Impl(misc::menu_mode)),
             (0x10DD, "SetOpenState", Impl(refs::set_open_state)),
             (0x109D, "GetOpenState", Impl(refs::get_open_state)),
+            (0x10D7, "GetDefaultOpen", Impl(refs::get_default_open)),
             (0x11BA, "EnterTrigger", Impl(refs::enter_trigger)),
             (0x11C5, "SetPlayerTeammate", Impl(actor::set_player_teammate)),
             (0x11C6, "GetPlayerTeammate", Impl(actor::get_player_teammate)),
@@ -492,6 +502,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x103C, "GetFactionRankDifference", Impl(actor::get_faction_rank_difference)),
             (0x10C6, "SetPCEnemyOfFaction", Impl(actor::set_pc_enemy_of_faction)),
             (0x10C5, "GetPCEnemyOfFaction", Impl(actor::get_pc_enemy_of_faction)),
+            (0x10C1, "GetPCExpelled", Impl(actor::get_pc_expelled)),
             (0x11C9, "ClearFactionPlayerEnemyFlag", Impl(actor::clear_faction_player_enemy_flag)),
             (0x11CC, "GetActorFactionPlayerEnemy", Impl(actor::get_actor_faction_player_enemy)),
             (0x10AB, "IgnoreCrime", Impl(actor::ignore_crime)),

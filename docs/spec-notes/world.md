@@ -71,9 +71,15 @@ Issue #2345. Code: `fnv_world::WorldIndex::take_parent_data`, `WorldIndex::lod_w
   parent's (GNRroofWorld's are flat at about 12,280, over ground at about 10,700).
 - **As built** [hypothesis on the observations above]:
   - Use Land Data: the default land and water heights (`DNAM` holds both) are the
-    parent's when the child has none; a cell without LAND takes the LAND of the parent's
-    cell on the same grid square; a cell with its own LAND keeps it. Which the original
-    uses where both exist and differ is not known (observer check 225).
+    parent's when the child has none; every cell takes the LAND of the parent's cell on
+    the same grid square, its own LAND too, and keeps its own only where the parent has
+    none (#3755). Drawn, ParadiseFalls's own LAND on (-9, 16) (11,704 to 13,536 against
+    the parent's 11,504 to 11,984) hung a strip of ground in the sky behind the
+    entrance, with steep stretched faces down to the parent's cells, which players of
+    the original TTW do not report [observed: NVForever, TTW data, 2026-11-25]; and
+    GNRroofWorld's own LAND, flat at about 12,280 over ground at about 10,700, would be
+    a floor at roof height over the plaza. So the parent's wins [hypothesis; observer
+    check 225 asks the original].
   - Use Water Data: the water type (`NAM2`) and the default heights are the parent's
     when the child has none. Per-cell water (`XCLW`, `XCWT`) is not taken from the
     parent's cells [not known].
@@ -166,6 +172,28 @@ apart and the last row/column coincides with the neighbour's first.
   [engine rule, `nvf_assets::nif_material::sort_first`]: a blended mesh has no depth,
   so a layer drawn after one would paint the ground behind it over it (seen on the
   Goodsprings corn rows, docs/spec-notes/nif.md §6 "Alpha").
+- **Landscape layers: the diffuse's alpha** (#3789). A layer covers by its painted opacity
+  alone; its diffuse texture's alpha has no part in it. [observed: FalloutNV.exe 1.4.0.525,
+  native 1920 x 1080 pictures of its window, Goodsprings (-71552, 2892) heading 0 at noon,
+  pitch 25 and 50 down, the lower half, mean absolute difference of 255] The 61 DXT1 files of
+  `textures\landscape` in `Fallout - Textures.bsa` and `Fallout - Textures2.bsa` that are no
+  normal map or LOD, as DXT5 with the same colour blocks and a 40/255 checkerboard of
+  16 texels in the alpha draw as without it: 0.002 and 0.013, where two runs with the game's
+  own differ by 0.002 and 0.002; solid magenta in their place (the control) differs by 66.6
+  and 91.1. The test was jojokengly's first [observed: jojokengly, #3486,
+  FalloutNV.exe 1.4.0.525, unmodified shader packages, Goodsprings (-71552, 2892) at noon, the
+  game's 512 x 288 save-header picture, mean absolute difference of the ground half] The
+  game's own ground textures with a 40/255 checkerboard put in their alpha draw as without it
+  (0.11 of 255, plants moving), and Sandstone Desert 3.00 as shipped (DXT5, alpha about 0.41)
+  as the same colours in opaque DXT1 (0.05); Sandstone Desert against the game's own is 14.4.
+  All 69 landscape diffuses the base game ships that FalloutNV.esm's LTEX records name are
+  opaque DXT1 [observed: jojokengly, the same comment], so only texture packs show the
+  difference: several keep a height map in that alpha. Until #3789 `nvforever` multiplied the
+  opacity by it. Now none of its landscape draws read it: the folded layers with or without
+  height blending, anti-tiling and parallax, the layers drawn on their own, the mesh terrain
+  blend's copies of both, and the generated LOD (which never did). Road strips and other NIF
+  shapes keep their alpha. Smoke: `terrain-layer-alpha`, `terrain-layer-alpha-parallax` and
+  `terrain-layer-alpha-separate`.
 - **Alpha grid orientation** [observed]: VTXT position = row × 17 + column, rows south →
   north, columns west → east. Neighbouring quadrants share an edge of the grid; for a
   texture layered on both sides, the edge opacities agree (within 1/255) for 38,039 of
@@ -1344,7 +1372,8 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     fades from sunset to night roughly linearly in display values from about 19:05 to
     20:35 [observed], later than the renderer's night key at sunset end (20:00). Not
     changed: moving the night key or blending in display values changes every weather
-    colour and needs its own check.
+    colour and needs its own check. (Moved on 2026-11-27, to 40 minutes after sunset end:
+    "Night key beyond sunrise and sunset".)
   - *Light on surfaces* [observed, offline fit: game frames with the grade undone (the
     renderer's grade at that hour) against ambient-only and sun-only renders without
     tonemapper, grade or shadows, 160 × 90, 28 frames 07:36-20:06]: a lighting sum in
@@ -1432,6 +1461,29 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
   shows only within Snell's window (refractive index 1.33) and the surface reflects the
   water body outside it. The under fog "amount" is unused. Unknown: the roles of ANAM
   opacity, sun power and the four unnamed leading DNAM floats.
+- **Planar-reflection camera visibility** [design]: for nearby water at the selected
+  plane in the main camera's view, count fragments that pass the opaque-depth check.
+  The one-in-16 sample grid rotates through all 16 offsets so it does not always miss
+  the same narrow strip. Reset the shared counter before drawing and read it back after
+  the draw with the probe generation, source frame and time. A change in world, plane
+  height or CPU view eligibility retires the previous probe. Late or out-of-order
+  results cannot qualify a new plane or make missing frames count as empty.
+  A recent positive sample starts the mirror; after two seconds with no result for the
+  probe the CPU view test can start it alone. While active, the mirror survives short
+  gaps in coverage. It shuts down after at least four seconds of consecutive zero
+  results spanning a full sample cycle, or one second out of the CPU view. No eligible
+  plane, hidden water, or a disabled mirror shuts it down immediately. The camera and
+  material switch in the same frame, and the mirror draws before the main view.
+  In the 2026-11-18 NVForever playtest near SewerMainlineExit and the Potomac, 15 camera
+  shutdowns were attributed to the sampled-pixel gate, and two to no nearby water.
+  That switches the selected plane between mirror and sky/screen-space reflections;
+  it does not establish the cause of individual-object flicker or coplanar artifacts.
+  SSR was enabled; the DLSS Quality request fell back to Off (missing runtime files).
+  CPU tests deliver authored completion packets to the scheduled observer, with the
+  actual water-plane/material producer and camera consumer. They do not execute the
+  shader, GPU copy or asynchronous map. Visual confirmation still requires the river
+  turnout replay with mirror on/off and SSR held fixed, separate object captures, and
+  controls for offscreen/occluded water and active DLSS.
 - **Depth falloff** (2026-10-24, ESM audit gap 27): DNAM "Depth Falloff Start" and
   "End", "where the alpha fadeoff begins (used for edges of the water, to blend it
   smoothly with the land)" and "where the alpha fadeoff ends" [documented: GECK wiki
@@ -1543,6 +1595,17 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
   in 55 it is nearer than the fog's end (WinsResidence 1,800 against 3,300). As built:
   indoors the camera's far plane is the clip distance, 0 for none [hypothesis: 0 is no
   clip]; outdoors 400,000 units as before.
+- **Interior unset fog ranges** [observed, Fallout3.esm and FalloutNV.esm; #3038]: some
+  interiors store a fog range whose far is not beyond its clamped near
+  (`fog_far <= fog_near.max(0.0)`, most commonly `0..0` with black fog colour): 57 of 420
+  interiors in `Fallout3.esm` (48 without a lighting template, including `zGrandmaSparkle`,
+  and 9 whose `LTMP` also stores an unset range) and 9 of 388 in `FalloutNV.esm` (7 without
+  a template, 2 via `LTMP`). Cells such as `GermPoliceHQ01` store `0..0` in raw `XCLL` but
+  inherit a non-zero fog range (`64..6500`) from their `LTMP` (`NeoclassicalDefaultTemplateDC`).
+  Taken literally through `fog::falloff`'s `far.max(near + 1.0)` clamp, an opaque `0..0`
+  black fog would draw the room solid black past 1 game unit; matching exterior weathers
+  (*Unset fog ranges* above), `nvforever/src/sky.rs::apply_cell_fog` treats
+  `fog_far <= fog_near.max(0.0)` as no fog (`alpha = 0`, `NO_FOG_FAR`) [hypothesis].
 - **Fog power** (XCLL, LGTM, WTHR) varies (1.0 in 189 interiors, 0.5–2.0 in the rest;
   0.2–1.0 in the masters' 98 weathers, the Mojave's 0.6 by day and 0.5 by night, Dead
   Money's 0.21–0.5 [observed, `weather_dump.rs --fog`]). What curve it sets is not
@@ -1614,9 +1677,46 @@ Code: `engine/nvforever/src/underwater.rs` (`fog_bytes`, `DEEP_AT`).
 - **Left**: (a) looking up from just below the surface the original shows the sky and
   clouds faintly, near the water's colour ((67, 70, 47) at the top of the Pitt frame);
   ours shows the sky brightly ((128, 133, 116)): the sky is not fogged by the camera's
-  fog. (b) At 06:00 and 20:00 ours is still on the night's grade ((34, 44, 40)) where
-  the original is part of the way to the day's. (c) Whether 1,000 is the water's under
-  fog near or a constant: both waters measured store −1,000.
+  fog. (b) Settled below ("Night key beyond sunrise and sunset"). (c) Whether 1,000 is
+  the water's under fog near or a constant: both waters measured store −1,000.
+
+### Night key beyond sunrise and sunset (#2916, 2026-11-27)
+
+Code: `crates/fnv-world/src/sky.rs` `time_keys`, `NIGHT_KEY_BEYOND`.
+
+- **The original** [observed: observer job o35_uw_dawn, the Lake Mead spot above (cell
+  (28, 16), feet 300 below the 2,600 surface), NVWastelandClear forced, mean display colour
+  of the whole 1280×720 frame, the clock 0.04 h past each hour; NVDefaultClimate's TNAM:
+  sunrise 6:00-8:00, sunset 18:00-20:00 (36, 48, 108, 120 in tens of minutes)]:
+
+  | Hour | 04:30-05:00 | 05:30 | 06:00 | 06:30 | 07:00 | 07:30 | 08:00 |
+  |---|---|---|---|---|---|---|---|
+  | Under water | 32, 42, 37 | 32, 42, 36 | 41, 48, 34 | 48, 52, 33 | 54, 59, 34 | 60, 66, 35 | 67, 76, 34 |
+  | Sky, 45° up above the surface | 5, 6, 11 | 9, 10, 17 | 66, 60, 77 | 101, 86, 110 | 117, 103, 123 | 121, 112, 119 | 128, 124, 122 |
+
+  | Hour | 18:00 | 18:30 | 19:00 | 19:30 | 20:00 | 20:30 | 21:00 |
+  |---|---|---|---|---|---|---|---|
+  | Under water | 66, 75, 34 | 58, 62, 28 | 48, 48, 24 | 43, 44, 22 | 39, 43, 28 | 32, 42, 37 | 32, 42, 37 |
+  | Sky | 128, 124, 121 | 128, 113, 112 | 123, 100, 101 | 108, 85, 88 | 59, 51, 59 | 7, 8, 14 | 6, 7, 13 |
+
+  The under-water red rises evenly from about 5:20 to 8:00 and falls back to night by
+  20:30. The dusk sky series further up ("West sky at dusk") ends near 20:35 too.
+- **As built** [hypothesis, fitted]: the night key lies a third of the transition's length
+  outside it, 40 minutes for the Mojave's two hours: night until 5:20, the sunrise
+  colours at 7:00, day from 8:00; day until 18:00, the sunset colours at 19:00, night from
+  20:40. It moves every keyed colour and adapter (weather colours, the grade, the sun
+  dimmer's blend), not only the water's. Before, night held until 6:00 and came back at
+  20:00.
+- **Ours, the same spot** (explorer camera 180 units down, where the original's eye was;
+  ours reads about +5 per channel at night and at noon alike, from the camera depth):
+  05:00 (37, 47, 42), 05:30 (39, 48, 41), 06:00 (46, 53, 39), 06:30 (51, 56, 38),
+  07:00 (56, 60, 39), 07:30 (64, 69, 39), 08:00 (72, 81, 38); 18:00 (71, 79, 38),
+  18:30 (61, 65, 32), 19:00 (50, 49, 25), 19:30 (48, 49, 28), 20:00 (44, 48, 33),
+  20:30 (39, 47, 39), 21:00 (37, 47, 42). With the 5 taken off, every hour is within 4 of
+  the original. Before the change 06:00 and 20:00 were both full night.
+- Not checked: other climates' transitions (the third is fitted to 2-hour ones only), the
+  sky colours by the hour against the table above, and the parity lab's
+  `L3.frame.goodsprings_dusk` frame (19:06).
 
 ### Sunlight Dimmer (Old World Blues comparison F1, 2026-10-23)
 
@@ -1670,6 +1770,70 @@ Code: `engine/nvforever/src/underwater.rs` (`fog_bytes`, `DEEP_AT`).
   (the reference would then be the day value 1.21 alone: sunrise × 1.36, night × 0.91).
   The Mojave fit's per-hour sun factors (0.9-1.2 at 07:36 against 0.5 at 09:06) lean that
   way but are noisy; not changed without a check against Mojave sunrise frames.
+
+### Live session `IMGS` traits, `SetCellImageSpace`, exterior `WTHR` fog, and GMSTs
+
+- **Image spaces (`SetImageSpaceTrait`, `SetCellImageSpace`)** [documented: GECK wiki
+  `GetImageSpaceTrait` / `SetImageSpaceTrait` traits `0..=32`, `SetCellImageSpace` notes;
+  hypothesis: live in-place refresh for `SetImageSpaceTrait`]:
+  - `fnv_world::imagespace::apply_image_space_traits` overlays session `SetImageSpaceTrait`
+    values onto an `IMGS` record's `Cinematic` grade: HDR (`0..=14`), Bloom (`15..=17`),
+    and Cinematic (`25..=32`, converting tint RGB traits `29..=31` from 0–255 to 0–1).
+    Traits `18..=24` (`GetHit` / `NightEye`) remain stored in `Game::traits` for script
+    readback (`GetImageSpaceTrait`) and have no rendered `Cinematic` field.
+  - `SetCellImageSpace` preserves the original game's documented next-load behaviour
+    [documented: GECK wiki `SetCellImageSpace`, notes]: `nvforever::world::cell_image_space`
+    binds an interior cell's active `IMGS` FormID (`SetCellImageSpace` override, else
+    authored `CELL XCIM`) only when the cell loads (on travel, cell entry, or when the
+    script runtime with a loaded save's changes becomes ready). Calling
+    `SetCellImageSpace` on the cell the player is already in does not switch the active
+    grade until the cell next loads.
+  - Live `SetImageSpaceTrait` refresh on the already-loaded active `IMGS` (interior bound
+    `IMGS` or exterior `WRLD INAM`) and live `SetWorldspaceImagespace` (`WRLD INAM/`,
+    following `WNAM` + `PNAM` Use Image Space Data inheritance) are keyed on
+    `(game_instance_id, image_space_revision)` from `Game::image_space_sync_token()` —
+    doing zero work on unchanged frames while refreshing `SkyState::interior_grade` and
+    `SkyState::image_space` in place without re-reading pending `SetCellImageSpace`
+    assignments [hypothesis: not yet independently verified by an original-game capture].
+    Outdoors, explicit `SetCellImageSpace` assignments on the current exterior cell bind
+    on cell load ahead of `SetWorldspaceImagespace` / `WRLD INAM` while leaving unmodded
+    exterior cells unchanged, and `worldspace::script_sky` preserves active worldspace /
+    exterior image-space overrides across same-worldspace climate rebuilds [design].
+- **Exterior weather fog (`SetWeatherTraitNumeric` traits `15..=20`)** [documented: GECK
+  wiki `GetWeatherTraitNumeric` / `SetWeatherTraitNumeric` traits `15..=20` (day/night
+  near, far, power); hypothesis: live in-place refresh on active weather]:
+  - `nvforever::sky::sync_weather_fog` syncs session fog overrides from `Game::traits`
+    into `SkyState::weather_fog_overrides` keyed on `(game_instance_id,
+    weather_fog_revision)` (zero work on unchanged frames) and calls `SkyState::refresh()`.
+  - `SkyState::fog()` and `SkyState::fog_power()` evaluate `Weather::fog_at_with` and
+    `Weather::fog_power_at_with` in place (zero per-frame allocations) across both the
+    current and fading-out weather. Explicit console/CLI `SkyState::fog_override` retains
+    precedence.
+- **Exterior weather colours, image-space adapters, and transition time
+  (`SetWeatherRGBColor`, `SetWeatherImageSpaceMod`, `SetWeatherTransitionTimeOverride`)**
+  [documented: GECK wiki `GetWeatherRGBColor` / `SetWeatherRGBColor` (`NAM0` colour types
+  `0..=9` and `PNAM` cloud layers `0..=3` across times `0..=5`), `GetWeatherImageSpaceMod`
+  / `SetWeatherImageSpaceMod` (`0IAD..5IAD`), and `SetWeatherTransitionTimeOverride`;
+  hypothesis: live in-place refresh on active weather]:
+  - `nvforever::sky::sync_weather_visuals` syncs session colour, cloud-colour, weather
+    `IMAD` adapter, and transition-time overrides from `Game` into
+    `SkyState::weather_visual_overrides` keyed on `(game_instance_id,
+    weather_visual_revision)` (`Game::weather_visual_sync_token()`), doing zero work on
+    unchanged frames and clearing cleanly on `Game` restore or runtime drop [design].
+  - `SkyState::color`, `SkyState::color_bytes`, `SkyState::cloud_color_for`,
+    `SkyState::cinematic`, `SkyState::sun_scale`, and `SkyState::advance_fade` apply
+    these overrides in place (zero per-frame allocations) across both current and
+    fading-out weathers, reaching `DistanceFog`, `GlobalAmbientLight`, `DirectionalLight`,
+    `ClearColor`, `SkyDome`, `CloudLayer`, `GetCurrentSkyColor`, and `ImageSpaceGrade`.
+    An explicit `SetWeatherImageSpaceMod weather time 0` clears that time slot's adapter
+    rather than falling back to the authored ESM record [design].
+- **Game settings (`SetNumericGameSetting`, `SetStringSetting`)**:
+  - Vanilla numeric (`f*`, `i*`) and string (`s*`) GMST edits write directly to
+    `fnv_sim::World::setting_changes` and are visible live to `World::setting_f32`,
+    `World::setting_value`, and script getters. Non-vanilla shader/injector settings
+    authored for third-party D3D9 hooks (such as New Vegas Reloaded) are not ESM `GMST`
+    records and remain outside NVForever's clean-room charter; `SetNumericGameSetting`
+    returns `0` cleanly for unknown names.
 
 ## 7. Distant LOD
 
@@ -1753,6 +1917,26 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   the tower's legs as a lattice and trees on the hill, where drawing the block opaque gave
   a solid tower base and black boxes]; its cutoff is not known, the renderers use alpha
   above 128 (`engine/nvf-assets/src/nif_spawn.rs`, `shape_alpha_mode`).
+- **What goes into the object blocks** (#3014): the editor's Generate Objects makes LOD
+  "for all refs in the world that are marked visible when distant", from LOD meshes that
+  sit in the full mesh's folder and end in `_lod.nif`; a base's "Visible When Distant"
+  flag adds its references "if a corresponding LOD model exists" [documented: GECK wiki
+  "World LOD", LOD Object Generation; "Static", Flags]. The flag is header bit 15 (32768)
+  on the base record and on the reference (§2) [documented: GECK wiki "SetFlagsLow",
+  "GetReferenceFlag"]. Measured from the data in a read-only study, 2026-11-18, to be
+  measured again [observed]: all 692 base-game `*_lod.nif` sit beside their full models,
+  with low-resolution textures of their own, a median 219 triangles against 4,968 for the
+  full model; community LOD packs add about 650 more in the same naming, and one pack
+  names them `_lod_0.nif` / `_lod_1.nif` with no `_lod` sibling. In WastelandNV 15,333
+  references carry the reference flag, every one with a `_lod` model for its base; 1,716
+  more have a flagged base without the reference flag. A widely used LOD plugin flags 835
+  more base records, which puts about 74,600 unflagged references under a flagged base,
+  and the blocks it regenerates hold them. So whether a block may hold a reference
+  depends on the reference's flag and its base's, in any plugin's version of either, and
+  on the load order the blocks were made for. Unflagged STAT, SCOL and MSTT references
+  whose bound radius is at least 0.01 of their distance: about 1,200-2,000 (130-260
+  distinct models) in the cells 3 to 8 steps around Goodsprings, Primm and Novac,
+  1,900-2,700 out to 12 steps; at 0.004 about 2.5 to 3 times as many.
 - **Settings**: `lodsettings\<world>.dlodsettings`, 24 bytes. For WastelandNV:
   u32 4, u32 32, u32 128, i16 −64, i16 −64, i16 63, i16 63, u32 4 [observed], read as
   smallest and largest level, grid size in cells, south-west and north-east cells, and
@@ -1797,8 +1981,9 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   | `[LOD] fLODMultObjects`, `fLODMultTrees`, `fLODFadeOutPercent` | 5, 0.5, 0.6 | — |
   | `[Grass] fGrassStartFadeDistance` | 7,000 | 0 / 3,000 / 5,000 / 7,000 |
 
-  Readings [hypothesis]: fBlockLoadDistance is how far terrain chunks and object
-  blocks are drawn, fBlockLoadDistanceLow how far the finest (level 4) chunks reach,
+  Readings [hypothesis]: fBlockLoadDistance is how far object blocks are drawn (first
+  read as the terrain chunks' reach too; the original draws terrain farther, "Terrain
+  reach" below), fBlockLoadDistanceLow how far the finest (level 4) chunks reach,
   fSplitDistanceMult scales the distances at which coarser chunks give way to finer
   ones (at Very High and Low, fSplitDistanceMult × 8 cells × 4,096 = 49,152 and 24,576
   lands within 2% of fBlockLoadDistanceLow; at Medium and High it does not), and
@@ -1806,6 +1991,63 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   and uGridDistantTreeRange look like the older distant-land settings (cell counts) that
   the new terrain system replaces. Which INI file wins when both set a value is not
   known. What NVForever does with each: layer3.md "Distant LOD".
+- **Terrain reach**: at one pose, the hill above Goodsprings (-65347, 5770, z 13970,
+  heading 27°, night), the original shows a jagged mountain range along the whole
+  horizon toward Vegas; with terrain chunks cut off at 125,000 ours shows a flat, low
+  horizon there. Of the `--lod-distance` values tried (that sweep, before terrain got its
+  own reach, also moved the object blocks and the distant water), 150,000, 175,000 and
+  200,000 did not match the original's skyline and 250,000, the first one that did,
+  matched it along its whole width [observed: capture of the original over xNVSE and our
+  runs at the same pose, 2026-11-19, #3055]. So 250,000 is a default calibrated at that
+  pose, not a measured distance: how far the original actually draws terrain (whole
+  chunks reach past any cut-off, so a smaller reach of its own could give the same
+  skyline), and whether it is one fixed distance for every place and preset, is
+  [hypothesis]. No key in `[TerrainManager]` of `Fallout_default.ini` or the four
+  presets gives 250,000 [observed: the files]. NVForever takes one fixed terrain reach
+  independent of fBlockLoadDistance, which then bounds only the object blocks
+  [hypothesis]; nothing showed the object blocks' reach to be wrong.
+- **A chunk without its diffuse** (#3096): a player's report showed the distant hills
+  north and east of Goodsprings (about -67758, 2867) flat white at night, shaded only by
+  their slopes [observed: report R-ZXT6AC4J's screenshot; no log]; that they took on
+  their textures once the player came closer is the player's own account, not seen. In
+  the renderer a material whose diffuse is named but not yet in the image store is not
+  drawn at all, while one whose diffuse is missing (not named, or failed to load) draws
+  white [documented: Bevy's `AsBindGroup` derive, where a texture handle not in the
+  store retries and `None` takes the white fallback image; `nvf_assets::nif_spawn`
+  leaves the diffuse `None` when its file does not load, and the failure is cached, not
+  retried]. White at night fits a missing diffuse with the normal map still there: an
+  albedo of 1 under the moon and ambient, several times the terrain textures', shaded
+  by the model-space normal map; nothing in the chunk material differs at night
+  [hypothesis]. The stock archives hold 1,360 diffuse DDS files, all 256 × 256 DXT1 with
+  9 mips by a DDS inventory (`fnvtool dds list`, above), a format the loader takes; that
+  each one decodes was not checked file by file. So a file missing or unreadable in that
+  install is the likely cause; the report's cause is not confirmed [hypothesis: the
+  report carries no log]. The renderer's rules since then
+  [design]: a game chunk is spawned, and counts as covering the chunks it replaces, only
+  once no shape it draws (the ones with UVs whose triangles the loaded cells do not all
+  cut out) waits for its diffuse; until then the old chunks stay drawn. A shape whose
+  diffuse is missing is drawn with a neutral fallback colour instead of white, the
+  generated LOD's colour for a missing base texture (sRGB 0.45, 0.42, 0.38, as
+  terrain.rs draws one; `lodgen.rs`), its normal map kept; the chunk counts as covering
+  like any other and is logged once, when it is spawned ("terrain chunk level L xX yY
+  drawn with the fallback colour (shape i bound to base colour sRGB …, no base
+  texture): <path>: <error>", the colour read back from the material the entity is bound
+  to and the path the model named), which pins the cause if it happens again. Each
+  spawned shape gets its own copy of the material, owned by its entity alone and
+  released with it. A chunk
+  whose every textured triangle is cut out draws nothing and is not counted. The exit
+  log's "distant LOD terrain surfaces" line counts the chunks drawn with the fallback
+  colour and the shapes drawn while their diffuse was still loading (0 expected); smoke
+  scenarios `lod-night-diffuse` and `lod-missing-diffuse`. Handover between levels is
+  as before: an outgoing chunk stays drawn until every chosen chunk over its area is
+  spawned, and the replacements show as each is spawned, over it meanwhile (both sit
+  behind loaded terrain by the same depth bias). Known limit, as before #3096 [design]:
+  the gate asks the main world's image store (`engine/nvforever/src/lod.rs` `admit` in
+  `update_lod`, about line 1013; the outgoing chunk goes at about line 1034), not the
+  GPU; under the per-frame upload budget the renderer may put a texture's upload off to
+  a later frame (`engine/vendor/bevy_render/src/render_asset.rs`, about line 454), and
+  until it is up the replacement's material is skipped, so the area can show a hole for
+  a few frames after the outgoing chunk goes; never white.
 - How the game hides LOD under loaded cells, and exactly when it switches levels, is not
   known; the renderer's rules are [hypothesis] (layer3.md, `engine/nvforever/src/lod.rs`).
 
@@ -1924,6 +2166,14 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   same driven material (2026-10-23): the Strip's 32 street lamp beams
   (`StripLightBeamAct`, enable parents 0x0013BAE1-3, switched on at night) name the light
   `stripStreetLight` (0x0012762B, colour (150, 198, 102), fade 4) and had drawn white.
+  The Prospector Saloon's window models `indfxlightrays01`, `indfxlightraysleft01` and
+  `indfxlightraysnleftsm01` contain unlit additive shapes with bit 29 set. Their flat cards
+  share a sweep direction. Vertex alpha rises from zero near the window, peaks around
+  0.10–0.12 near that end, and fades to zero at the far end [observed, 2026-11-24,
+  vertex positions and colours read from the NIFs in Fallout - Meshes.bsa]. The geometry
+  and emittance source are enough to identify beam candidates. See the [beam census
+  design](../design/room-beams.md) for this engine's selection rules.
+
   XEMI on light references [observed, `light_survey --xemi`]: 2,508 of 10,087 interior
   lights carry one (1,497 name a LIGH, 1,011 a REGN such as NVInteriorRegion or
   NewVegasRegion); outdoors 304 of 1,070 (246 REGN, mostly InvertedDaylightRegion). In
@@ -2000,9 +2250,18 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   - patches `apply_pbr_lighting`: in a world view (marked by a negative ambient-light
     alpha; the minigame views keep Bevy's sum) Bevy's diffuse terms are left out and the
     sum is formed from the same lights, whose colours there hold display values; the
-    surface gets diffuse colour × sum^2.2, held to 1 per channel. The lights' and the
+    surface gets the linear colour of (diffuse colour's display value × sum), held to 1
+    per channel, both ways by the sRGB curve (until 2026-11-25: diffuse colour × sum^2.2;
+    "Dark values of the sum" below). The lights' and the
     ambient light's highlights (specular) take their colours back as linear light;
-    taken as display values they put white sparkles on the floors of Jacobstown's lodge;
+    taken as display values they put white sparkles on the floors of Jacobstown's lodge.
+    On first-person shapes (`FIRST_PERSON_DEPTH`: arms, held weapon, Pip-Boy), the
+    player flashlight (`flashlight.rs`, spot or point, with shadows or without; known by
+    the lightmapped-diffuse flag only it clears) is scaled down in both display diffuse
+    (`0.15`) and specular (`0.10`) (`lights/display_shader.rs`) [design, #3121, #3280] so
+    aiming into the beam's inner core does not clip the weapon and hand to white, while
+    world geometry, third-person body/weapon (`BODY_LAYER`), and the world's lights
+    (`LIGH`) stay at full strength;
   - shows the main view's colour clipped to 1 in the place of Tony McMapface (its curve
     in Bevy's tonemapping functions is swapped; the pass keeps running, and with it the
     eye adaptation's exposure, which Bevy applies there); the sky leaves out its inverse
@@ -2039,6 +2298,45 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
     under the same rule, are right; the attenuation's shape (1 − (d / r)², the falloff
     exponent unused) is the next candidate. Outdoors by day the frames came out a little
     bluer than the original (the weather's bluish ambient takes a larger share).
+- **Dark values of the sum** (2026-11-25; the Vikki and Vance Casino's floor, cell
+  000D7845 `VikkiAndVance`). The rule above shows texture × sum as a display value. The
+  renderer formed it as diffuse colour × sum^2.2 in linear light, while the texture is
+  read, and the frame shown, through the sRGB curve [observed: nvforever
+  `lights/display_shader.rs` before this date]. The two agree for mid and bright values
+  and part in the dark, where the sRGB curve is a straight line: for a texture of display
+  value 0.4, a product of 102 / 255 was shown as 102, 51 as 47, 26 as 19 and 16 as 7
+  [observed: the two curves]. The sum is now made linear by the sRGB curve itself
+  (`nvf_linear_to_display`, `nvf_display_to_linear`), so the shown value is the product
+  at every level [design: the rule as stated; whether the original's dark end is that
+  product is the rule's own hypothesis].
+  - The casino's records [documented: FalloutNV.esm]: XCLL ambient (31, 27, 24) with the
+    template's inherited (LNAM bit 0: Vault19Template, (40, 40, 40)); directional
+    (34, 21, 13) at rotation 0 / 0, which the reading above takes as level, so it adds
+    nothing on a floor; 25 LIGH references, all `BasementLight…` fills, keys and kickers
+    of base radius 200, placed radii 147 to 502, hung 59 to 225 units over the two floors
+    (z 7296 and the pit's 7232), each with an XEMI naming another light. With 1 − (d / r)²
+    × N·L, a lamp adds more than 0.05 to the sum on 41 % of the upper floor's area and
+    35 % of the pit's, and more than 0.3 on 15 % and 12 % (`fnvtool world refs`, a grid of
+    50 units). The rest of the floor is lit by the ambient alone.
+  - Measured in the renderer [observed: 1920 × 1080, post effects, grade, lamp shadows,
+    ambient occlusion and eye adaptation off; a temporary switch, not kept, drew the
+    ambient, the lamps and the highlight apart]:
+    the pit's floor away from the lamps, ambient alone, (8, 5, 3) before and
+    (17, 13, 10) after; the floor under the kicker lamp 0016A82B (radius 502, 145 units
+    up), (134, 89, 32) before and (134, 89, 36) after, of which ambient alone
+    (8, 5, 3) → (17, 13, 10) and lamps alone (117, 74, 20) → (116, 75, 26): after the
+    change the parts add up to the whole in display values, as the rule says. The
+    highlight is 1-2 % of the light looking down at one's feet and at most about a third
+    in the streak towards a lamp; the floor that reads bright from a distance is a
+    lamp's diffuse pool, not its highlight.
+  - Still open, each of which would lift this floor further and none of which this
+    change touches [hypothesis]: the attenuation's shape and reach (above); what a
+    directional rotation of 0 / 0 means (121 of 388 cells store it); the rule for a light
+    whose XEMI names a light (it dims these lamps to 0.4-0.9 of their own colour × fade
+    and turns the door's fill orange); the original's bloom and eye adaptation in this
+    cell's image space. No frame of the original in this cell exists yet. The saloon's
+    north and bar frames above, darker than the original's by 6 of 255, are the size of
+    difference this change makes at that level and are to be measured again.
 - **Highlights at grazing angles** (2026-11-13, #2266): a fire barrel in Primm,
   Barrel03Fire1024 (ref 000E89EF, a flickering LIGH of radius 1024 [documented:
   FalloutNV.esm LIGH]) standing on the urban sidewalk kit (texture `sidewalkquad01`,
@@ -2083,3 +2381,63 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
    21 and the REPCONN basement are still to capture (section 8).
 6. The engine's handling of SCOL references: whether it draws the combined mesh (assumed)
    or the parts.
+
+## Water surface ownership during streaming
+
+[design] Loaded exterior cells own their local water planes. Distant water fills
+eligible cells outside that loaded set, inside the configured LOD range. A cell
+must not retain both owners after stream reconciliation. Cell count alone does
+not identify that set: replacing one loaded cell with another can leave its size
+unchanged.
+
+[design] Distant-water invalidation includes camera cell, effective LOD radius
+(including off/interior) and the exact loaded-cell keys. Compare stable keys
+without allocating each frame; retain a copy only when coverage changes, and clear
+those keys alongside planes/surfaces on worldspace switches (`DistantWater::clear`).
+Then remove no-longer-eligible planes, create newly eligible planes and retain the
+same entities/materials for unaffected cells. Order `update_water_sky` and
+`update_ripples` after `world::stream` and `distant_water` so newly streamed water
+materials receive current sky, sun, water-effects, and ripple parameters on their
+first rendered frame rather than flashing placeholder defaults. Existing water type,
+depth, reflection, alpha, material and mesh policy is unchanged.
+
+[hypothesis] Coplanar retained distant/local planes are a causal renderer boundary
+to test for reported water flicker, not yet proof of every observed flicker.
+Controls must invoke the actual renderer producer with same-count replacements,
+steady coverage, LOD off/range changes and cell/world lifecycle; inspecting only
+an invalidation-key getter is insufficient. No original assets or GPU outcome is
+claimed by authored CPU fixtures.
+
+
+#### Current-camera underwater fog handoff
+
+[design: engine render scheduling] The water fog override is composed after the current
+camera transform propagates, before auxiliary world cameras copy that fog (the reflection
+camera in `reflection.rs`, the 3D scope lens fog sync in `scope_view.rs`, and JIP extra
+cameras in `extra_camera.rs`). Active `RemapWaterType` remaps (`WaterRemaps`) apply to
+underwater fog in both classic and enhanced water modes, matching `water::water_material`.
+The weather/interior composition is shared with the ordinary sky updater. Leaving water
+restores its current values in the same frame, including weather, lighting, HDR emissive
+and interior-fog preferences changed while submerged; it does not replay a pre-entry
+snapshot [hypothesis: that the original's fog returns in the frame the camera leaves the
+water; not observed in the original game]. The WATR under-water fog colour rule (§6
+"Under-water colour") is unchanged by this handoff. No HUD alpha, breath recovery,
+radiation, image modifier, or water shader policy is changed by this handoff.
+
+The prior Update override read the previous propagated camera and requested a
+later sky refresh on exit. This is a source-predicted temporal mismatch, not proof
+that it explains the entire reported persistent cyan tint. Controls must move the
+real camera Transform through enter/exit/re-entry, assert the extracted current
+fog, and cover current exterior/interior restoration. GPU/original-profile
+acceptance remains separate from CPU producer results.
+
+
+### CPU validation scope
+
+The water producer/camera-fog and live-IMAD grade controls exercise CPU consumers;
+revision-specific CI and failure history are recorded in PR #2861, with follow-on CPU
+controls covering nonfinite/f32-overflow guards, nonanimated HDR/fade/radial/DoF/motion
+traits, worldspace clearing, first-frame water sky sync, classic-mode `WaterRemaps`
+underwater fog, and auxiliary-camera fog handoff with HDR emissive restoration. The
+identical-fixture baseline comparisons, native behavior, original mod initialization and
+installed-profile/persistent-cyan/GPU/FPS outcomes are not established by those controls.

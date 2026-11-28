@@ -225,7 +225,9 @@ Check [observed]: both readers give 125,359 samples (5.223 s) for the first Kimb
   `VoiceIndex::voice_of`) still use the record's own voice type there.
 - The game chooses the folder from the speaker's voice type at run time. The reader does
   the same and does not fall back to another voice's file (§3.1's 15 responses then have
-  no sound) [hypothesis].
+  no sound) [hypothesis]. A recording is the exception: a Voice note's response missing
+  from its speaker's folder is taken from the line's fixed speaker's (ANAM), the one case
+  observed being the Dog Command Tape (holotapes.md §3; #3022) [hypothesis].
 
 ## 8. Line length in the runtime
 
@@ -239,6 +241,16 @@ responses) and the lines of a conversation (docs/spec-notes/dialogue.md §5) fol
 talk` set it by default (`--no-voice-lengths` or `FNVTOOL_VOICE_LENGTHS=0` keep the
 fitted length) and `nvforever --play` sets it once the index is built
 (`NVF_PLAY_VOICE_LENGTHS=0` keeps the fitted length).
+
+**Placeholder files** [design, #4825]: a file under 0.25 s that is also under a quarter
+of the response's fitted length (`fnv_game::voice::is_placeholder`) is a stand-in, not a
+reading, and the response keeps its fitted length. The "{no VO}" description lines ship
+with such files: Rex's examine branch (INFO 0015BA61, 89 characters, a 0.12 s file
+[observed: a player report's log, R-T37VBHCR]) was gone in 0.12 s before the text could
+be read, and now stays its fitted 6.7 s; a click still skips it. The file still plays.
+`fnvtool voice coverage --lengths` counts these files (`placeholder_sounds`, with up to
+20 examples). Whether the original keeps such lines up for their text's length is
+[hypothesis], for an observer check.
 
 **Doc Mitchell's intro lines** (the 23 he says by SayTo in the headless walk-through,
 `crates/fnv-game/walkthrough/intro.actions.json`; all are single responses in

@@ -28,11 +28,15 @@
 //! (as ShowCaravanMenu on that actor), `match`, `raise`, `accept`, `add`, `remove`,
 //! `randomize`, `play`, `auto` (the player's side plays by the opponent's rules from then
 //! on, help boxes close by themselves and the results go on after [`AUTO_RESULTS`]),
-//! `forfeit`, `help` (closes the help box), `continue`, `exit`. At exit, when the menu was asked for: "caravan
+//! `forfeit`, `help` (closes the help box), `continue`, `exit`, `tie:<value>` (the second
+//! track's caravans, NEW RENO and REDDING, rebuilt from each side's own deck to that value,
+//! a tie seen in game on 2026-11-15; test only). At exit, when the menu was asked for: "caravan
 //! summary: …".
 
+pub mod guide;
 pub mod screen;
 
+use fnv_util::words::{tr, trf};
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::{with_world, ScriptState};
@@ -42,7 +46,7 @@ use crate::{PlaySet, PlayState};
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use crate::ui_pointer::PointerState;
-use fnv_game::caravan::{self as rules, Bet, Card, CaravanRequest, End, Event, Game, Move, Phase, Record, CAPS, MIN_DECK, OPPONENT, PLAYER};
+use fnv_game::caravan::{self as rules, Bet, BetterCaravanConfig, Card, CaravanRequest, End, Event, Game, Move, Phase, Rank, Record, CAPS, MIN_DECK, OPPONENT, PLAYER};
 use fnv_sim::FormId;
 use rand_chacha::ChaCha8Rng;
 use rand_core::{RngCore, SeedableRng};
@@ -70,6 +74,15 @@ pub struct OpenCaravan(pub CaravanRequest);
 #[derive(Resource, Default)]
 pub struct CaravanScreen(pub Option<Session>);
 
+/// The game's table drawn in 3D (nvforever `caravan_view.rs`): the picture the game screen
+/// shows in place of its flat planks and cards, laid out as [`screen::table_cards`] says
+/// so the names, values and outlines drawn over it fall on its cards. Present only while
+/// the table is built.
+#[derive(Resource)]
+pub struct CaravanView {
+    pub image: Handle<Image>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Bet,
@@ -87,6 +100,57 @@ pub enum Pick {
     Place { moves: Vec<Move>, at: usize },
     /// One of the player's caravans to throw away.
     Track { tracks: Vec<usize>, at: usize },
+}
+
+/// Additional keyboard keys parsed from `BetterCaravan.ini` (`sKeyUp`, `sKeyDown`,
+/// `sKeyLeft`, `sKeyRight`). All `None` when the INI is absent [design].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BetterCaravanKeys {
+    pub up: Option<KeyCode>,
+    pub down: Option<KeyCode>,
+    pub left: Option<KeyCode>,
+    pub right: Option<KeyCode>,
+}
+
+impl BetterCaravanKeys {
+    pub fn from_config(cfg: &BetterCaravanConfig) -> Self {
+        Self {
+            up: cfg.key_up.as_deref().and_then(parse_better_caravan_key),
+            down: cfg.key_down.as_deref().and_then(parse_better_caravan_key),
+            left: cfg.key_left.as_deref().and_then(parse_better_caravan_key),
+            right: cfg.key_right.as_deref().and_then(parse_better_caravan_key),
+        }
+    }
+}
+
+/// Parse a BetterCaravan INI key name (single ASCII letter/digit, `KEY_NAMES` entry, or
+/// common arrow/numpad alias) into a Bevy [`KeyCode`] [design].
+pub(crate) fn parse_better_caravan_key(name: &str) -> Option<KeyCode> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if let Some(crate::bindings::Input::Key(k)) = crate::bindings::parse_input(trimmed) {
+        return Some(k);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "arrowup" => Some(KeyCode::ArrowUp),
+        "arrowdown" => Some(KeyCode::ArrowDown),
+        "arrowleft" => Some(KeyCode::ArrowLeft),
+        "arrowright" => Some(KeyCode::ArrowRight),
+        "esc" | "escape" => Some(KeyCode::Escape),
+        "numpad0" => Some(KeyCode::Numpad0),
+        "numpad1" => Some(KeyCode::Numpad1),
+        "numpad2" => Some(KeyCode::Numpad2),
+        "numpad3" => Some(KeyCode::Numpad3),
+        "numpad4" => Some(KeyCode::Numpad4),
+        "numpad5" => Some(KeyCode::Numpad5),
+        "numpad6" => Some(KeyCode::Numpad6),
+        "numpad7" => Some(KeyCode::Numpad7),
+        "numpad8" => Some(KeyCode::Numpad8),
+        "numpad9" => Some(KeyCode::Numpad9),
+        _ => None,
+    }
 }
 
 pub struct Session {
@@ -125,10 +189,53 @@ pub struct Session {
     pub auto: bool,
     /// A card form's face and back textures (under `textures\`).
     pub textures: HashMap<FormId, (Option<String>, Option<String>)>,
+    /// A card form's rank (for BetterCaravan face-card descriptions in Deck stage).
+    pub card_ranks: HashMap<FormId, Rank>,
+    /// Clean-room `BetterCaravan.ini` settings (all off when INI is absent).
+    pub better: BetterCaravanConfig,
+    /// Parsed additional directional keys from `BetterCaravan.ini`.
+    pub better_keys: BetterCaravanKeys,
     rng: ChaCha8Rng,
 }
 
+/// The Caravan guide on, kept with the settings as `caravan-tips`.
+static TIPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn tips() -> bool {
+    TIPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_tips(on: bool) {
+    TIPS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Session {
+    /// The guide's text for the table as it stands ([`guide::text`]), empty when the
+    /// guide is off or it is not the player's turn.
+    pub fn guide(&self) -> String {
+        // A tie in the sold range is said whatever the tips and whoever's turn it is.
+        let tie = self.game.as_ref().and_then(guide::tie_note);
+        let tip = self.tip();
+        match (tie, tip.is_empty()) {
+            (Some(t), true) => t,
+            (Some(t), false) => format!("{t} {tip}"),
+            (None, _) => tip,
+        }
+    }
+
+    /// The tips' text ([`guide::text`]), empty when they are off or it is not the
+    /// player's turn.
+    fn tip(&self) -> String {
+        let Some(g) = self.game.as_ref().filter(|_| tips() && self.players_turn()) else { return String::new() };
+        let shown = match &self.pick {
+            Pick::Place { moves, at } => moves.get(*at).copied(),
+            Pick::Track { tracks, at } => tracks.get(*at).map(|&track| Move::DiscardTrack { track }),
+            Pick::Hand => None,
+        };
+        let refused = self.hand_moves(self.hand).next().is_none();
+        guide::text(g, self.hand, shown.as_ref(), refused)
+    }
+
     pub fn fade(&self, now: f32) -> f32 {
         self.leaving.map_or(1.0, |(since, _)| (1.0 - (now - since) / LEAVE_SECONDS).clamp(0.0, 1.0))
     }
@@ -166,7 +273,7 @@ impl Session {
         crate::pad::MenuAt { code: Some(MENU_CARAVAN), tab }
     }
 
-    /// The hint for the keys `keys` on this screen ("W)", with a controller "A)").
+    /// The hint for the keys `keys` on this screen ("[W]", with a controller "[A]").
     pub fn hint(&self, keys: &[KeyCode]) -> String {
         crate::pad::hint(keys, self.stage_at())
     }
@@ -176,7 +283,7 @@ impl Session {
     pub fn hint_line(&self) -> String {
         use KeyCode::*;
         let parts: Vec<String> = match self.stage {
-            Stage::Deck => [("Randomize Caravan Deck", KeyS), ("Add", KeyW), ("Remove", KeyA), ("Play Caravan", KeyF)].iter().map(|(l, k)| format!("{l} {}", self.hint(&[*k]))).collect(),
+            Stage::Deck => [(tr("Randomize Caravan Deck"), KeyS), (tr("Add"), KeyW), (tr("Remove"), KeyA), (tr("Play Caravan"), KeyF)].iter().map(|(l, k)| format!("{l} {}", self.hint(&[*k]))).collect(),
             _ => self.buttons().into_iter().map(|(l, h, _, _)| format!("{l} {h}")).collect(),
         };
         let mut line = parts.join(", ");
@@ -192,10 +299,10 @@ impl Session {
         use KeyCode::*;
         match self.stage {
             Stage::Bet => vec![
-                ("Auto Match", self.hint(&[KeyW]), CaravanInput::AutoMatch, self.bet.can_match()),
-                ("Raise", self.hint(&[KeyA]), CaravanInput::Raise, self.bet.can_raise()),
-                ("Accept", self.hint(&[KeyF]), CaravanInput::Accept, self.bet.can_accept()),
-                ("Exit", self.hint(&[KeyR, Escape]), CaravanInput::Exit, true),
+                (tr("Auto Match"), self.hint(&[KeyW]), CaravanInput::AutoMatch, self.bet.can_match()),
+                (tr("Raise"), self.hint(&[KeyA]), CaravanInput::Raise, self.bet.can_raise()),
+                (tr("Accept"), self.hint(&[KeyF]), CaravanInput::Accept, self.bet.can_accept()),
+                (tr("Exit"), self.hint(&[KeyR, Escape]), CaravanInput::Exit, true),
             ],
             Stage::Play => {
                 let mine = self.players_turn();
@@ -205,10 +312,11 @@ impl Session {
                 let discard = mine && !matches!(self.pick, Pick::Track { .. });
                 let track = mine && !opening && g.is_some_and(|g| g.sides[PLAYER].caravans.iter().any(|c| !c.is_empty()));
                 vec![
-                    ("Select Card", self.hint(&[KeyW]), CaravanInput::Select, select),
-                    ("Discard Card", self.hint(&[KeyQ]), CaravanInput::Discard, discard),
-                    ("Discard Track", self.hint(&[KeyE]), CaravanInput::DiscardTrack, track),
-                    ("Cancel", self.hint(&[KeyR]), CaravanInput::Cancel, mine || self.game.as_ref().is_some_and(|g| g.phase != Phase::Over)),
+                    (tr("Select Card"), self.hint(&[KeyW]), CaravanInput::Select, select),
+                    (tr("Discard Card"), self.hint(&[KeyQ]), CaravanInput::Discard, discard),
+                    (tr("Discard Track"), self.hint(&[KeyE]), CaravanInput::DiscardTrack, track),
+                    (tr("Cancel"), self.hint(&[KeyR]), CaravanInput::Cancel, mine || self.game.as_ref().is_some_and(|g| g.phase != Phase::Over)),
+                    (if tips() { tr("Tips On") } else { tr("Tips Off") }, String::new(), CaravanInput::Tips, true),
                 ]
             }
             _ => Vec::new(),
@@ -250,6 +358,8 @@ pub enum CaravanInput {
     PlayDeck,
     /// Along the builder's cards, or the hand, or the places (by `n`).
     Step(i32),
+    /// Vertical move along a track (`-1` up, `+1` down; BetterCaravan `sKeyUp`/`sKeyDown`).
+    StepVertical(i32),
     /// The builder's card `n` to the middle.
     CursorTo(usize),
     Select,
@@ -263,6 +373,8 @@ pub enum CaravanInput {
     Forfeit,
     CloseHelp,
     Continue,
+    /// The guide on or off.
+    Tips,
 }
 
 #[derive(Resource, Default, Debug)]
@@ -292,6 +404,7 @@ enum AidStep {
     Open(CaravanRequest),
     Auto,
     Input(CaravanInput),
+    Tie(u32),
 }
 
 fn hex(s: &str) -> Option<u32> {
@@ -304,7 +417,7 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
         .map(|(t, what)| {
             let (op, arg) = what.split_once(':').unwrap_or((what, ""));
             let parts: Vec<&str> = arg.split(':').collect();
-            let bad = || format!("{what:?}: expected seed:<n>, caps:<n>, cards:<deck>, open:<actor>:<deck>[:<share>], match, raise, accept, add, remove, randomize, play, auto, forfeit, help, continue or exit");
+            let bad = || format!("{what:?}: expected seed:<n>, caps:<n>, cards:<deck>, open:<actor>:<deck>[:<share>], match, raise, accept, add, remove, randomize, play, auto, forfeit, help, continue, exit or tie:<value>");
             let num = |s: Option<&&str>| s.and_then(|s| s.trim().parse::<i64>().ok()).ok_or_else(bad);
             let step = match op {
                 "seed" => AidStep::Seed(num(parts.first())? as u64),
@@ -328,6 +441,7 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 "help" => AidStep::Input(CaravanInput::CloseHelp),
                 "continue" => AidStep::Input(CaravanInput::Continue),
                 "exit" => AidStep::Input(CaravanInput::Exit),
+                "tie" => AidStep::Tie(num(parts.first())?.clamp(1, 40) as u32),
                 _ => return Err(bad()),
             };
             Ok((t, step))
@@ -347,6 +461,19 @@ impl Plugin for CaravanPlugin {
             }
             Err(_) => Vec::new(),
         };
+        crate::settings::add_setting(
+            app,
+            crate::settings::Setting {
+                key: "caravan-tips",
+                group: crate::pause::GROUP_MENUS,
+                label: "Caravan tips",
+                note: "On: the Caravan table says what the chosen card does and why a card can't be played, and the menu has a Tips button. Off: only the game's short messages. Not in the original.",
+                switches: "",
+                get: |_| tips(),
+                set: |_, on| set_tips(on),
+                slider: None,
+            },
+        );
         app.init_resource::<CaravanScreen>()
             .init_resource::<CaravanStats>()
             .insert_resource(CaravanAid { steps, ..default() })
@@ -409,8 +536,62 @@ fn run_aid(time: AidTime, mut aid: ResMut<CaravanAid>, mut open: MessageWriter<O
             AidStep::Input(i) => {
                 input.write(i);
             }
+            AidStep::Tie(value) => {
+                let Some(g) = screen.0.as_mut().and_then(|s| s.game.as_mut()) else {
+                    warn!("caravan: test aid tie: no game on the table");
+                    continue;
+                };
+                let done = [PLAYER, OPPONENT].map(|side| tie_track(g, side, TIE_TRACK, value));
+                if done.iter().all(|&d| d) {
+                    info!("caravan: test aid: {} and {} set to {value}", guide::track_name(PLAYER, TIE_TRACK), guide::track_name(OPPONENT, TIE_TRACK));
+                } else {
+                    warn!("caravan: test aid tie: no cards in the decks make {value} (player {}, opponent {})", done[0], done[1]);
+                }
+            }
         }
     }
+}
+
+/// The track the `tie` aid step sets: NEW RENO against REDDING, as in an in-game frame [observed: buckallobill, in game, FNV 1.4.0.525].
+const TIE_TRACK: usize = 1;
+
+/// Test aid: `side`'s caravan on `track` rebuilt from two to four number cards of its own
+/// deck adding up to `value`; the caravan's old cards go to the bottom of the deck. False
+/// (nothing changed) when no such cards are left.
+fn tie_track(g: &mut Game, side: usize, track: usize, value: u32) -> bool {
+    let s = &mut g.sides[side];
+    let numbers: Vec<usize> = (0..s.deck.len()).filter(|&i| s.deck[i].rank.number().is_some()).collect();
+    let worth = |i: usize| s.deck[i].rank.number().unwrap_or(0);
+    let mut pick: Option<Vec<usize>> = None;
+    'search: for n in 2..=4usize {
+        let mut at: Vec<usize> = (0..n).collect();
+        while numbers.len() >= n {
+            if at.iter().map(|&k| worth(numbers[k])).sum::<u32>() == value {
+                pick = Some(at.iter().map(|&k| numbers[k]).collect());
+                break 'search;
+            }
+            // The next combination of `n` of the number cards, in order.
+            let Some(j) = (0..n).rev().find(|&j| at[j] < numbers.len() - n + j) else { break };
+            at[j] += 1;
+            let base = at[j];
+            for (o, a) in at[j + 1..].iter_mut().enumerate() {
+                *a = base + 1 + o;
+            }
+        }
+    }
+    let Some(mut pick) = pick else { return false };
+    pick.sort_unstable_by(|a, b| b.cmp(a));
+    let mut cards: Vec<Card> = pick.iter().map(|&i| s.deck.remove(i)).collect();
+    cards.reverse();
+    let old = std::mem::take(&mut s.caravans[track].cards);
+    for p in old {
+        s.deck.insert(0, p.card);
+        for f in p.faces {
+            s.deck.insert(0, f);
+        }
+    }
+    s.caravans[track].cards = cards.into_iter().map(|card| rules::Placed { card, faces: Vec::new() }).collect();
+    true
 }
 
 /// The games scripts asked for (ShowCaravanMenu), opened while playing (after the
@@ -568,7 +749,7 @@ fn caps_of(sim: &mut SimState, actor: FormId) -> (u32, Option<FormId>) {
 
 /// The line shown when the menu does not open [hypothesis: the words are NVForever's].
 pub fn refusal_line(owned: usize) -> String {
-    format!("You need at least {MIN_DECK} Caravan cards to play (you have {owned}).")
+    trf("You need at least {n} Caravan cards to play (you have {owned}).", &[("n", &MIN_DECK), ("owned", &owned)])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -617,17 +798,35 @@ fn open(
     // The opponent's name as shown everywhere (`SimState::ref_name`: SetActorFullName,
     // the template's name).
     let base = sim.world.get(r.opponent).map(|s| s.base).unwrap_or(r.opponent);
-    let opponent_name = sim.ref_name(Some(&rt.game), r.opponent.0).or_else(|| sim.name(base)).or_else(|| sim.name(r.opponent)).unwrap_or("Opponent").to_string();
+    let opponent_name = sim.ref_name(Some(&rt.game), r.opponent.0).or_else(|| sim.name(base)).or_else(|| sim.name(r.opponent)).unwrap_or(tr("Opponent")).to_string();
     let forms = sim.forms;
     let purse = purse_of(&mut sim.world, forms, &[FormId::PLAYER_REF]);
     let funds = purse.worth();
     let (opponent_funds, _) = caps_of(&mut sim, r.opponent);
     let bet = Bet::new(funds, opponent_funds, r.max_bet_share);
     let mut textures = HashMap::new();
+    let mut card_ranks = HashMap::new();
     for f in owned.iter().chain(deck_def.cards.iter()) {
         if let Some(d) = rt.game.data.caravan_cards.get(f) {
             textures.insert(*f, (d.face.clone(), d.back.clone()));
+            card_ranks.insert(*f, d.rank);
         }
+    }
+    let (better, better_source) = rules::BetterCaravanConfig::load_from_game(&rt.game);
+    let better_keys = BetterCaravanKeys::from_config(&better);
+    if better.debug {
+        info!(
+            "caravan [BetterCaravan debug]: loaded from {:?}: ai_fixes={}, improved_ai={}, preview={}, highlight_winning={}, mod_cards={:?}x{}, view_npc_cards={}, keys={:?}",
+            better_source,
+            better.ai_fixes,
+            better.improved_ai,
+            better.preview_move_result,
+            better.highlight_winning_caravans,
+            better.mod_card_mode,
+            better.mod_card_count,
+            better.view_npc_cards,
+            better_keys
+        );
     }
     let deck = rules::saved_deck(&rt.game);
     let record = rt.game.player.caravan.records.get(&r.opponent).copied().unwrap_or_default();
@@ -673,6 +872,9 @@ fn open(
         settled: false,
         auto: false,
         textures,
+        card_ranks,
+        better,
+        better_keys,
         rng,
     };
     s.show_help(rt, rules::Help::Betting, &bindings);
@@ -681,74 +883,114 @@ fn open(
     next.set(PlayState::Menu);
 }
 
+/// Resolve keyboard/wheel inputs for `stage`, including optional BetterCaravan
+/// directional keys (`sKeyUp`, `sKeyDown`, `sKeyLeft`, `sKeyRight`). When `better_keys`
+/// has all fields `None` (INI absent), produces the exact vanilla inputs [design].
+pub(crate) fn stage_inputs(stage: Stage, better_keys: &BetterCaravanKeys, just_pressed: impl Fn(KeyCode) -> bool, any_pressed: bool, wheel_y: f32) -> Vec<CaravanInput> {
+    let mut out = Vec::new();
+    let send = |out: &mut Vec<CaravanInput>, k: KeyCode, i: CaravanInput| {
+        if just_pressed(k) {
+            out.push(i);
+        }
+    };
+    let send_extra = |out: &mut Vec<CaravanInput>, extra: Option<KeyCode>, existing: &[KeyCode], i: CaravanInput| {
+        if extra.is_some_and(|k| !existing.contains(&k) && just_pressed(k)) {
+            out.push(i);
+        }
+    };
+    const DECK_VANILLA_KEYS: &[KeyCode] = &[KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyF, KeyCode::Escape, KeyCode::ArrowLeft, KeyCode::ArrowRight];
+    const PLAY_VANILLA_KEYS: &[KeyCode] = &[KeyCode::KeyW, KeyCode::KeyQ, KeyCode::KeyE, KeyCode::KeyR, KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::KeyA, KeyCode::KeyD];
+    match stage {
+        Stage::Bet => {
+            send(&mut out, KeyCode::KeyW, CaravanInput::AutoMatch);
+            send(&mut out, KeyCode::KeyA, CaravanInput::Raise);
+            send(&mut out, KeyCode::KeyF, CaravanInput::Accept);
+            send(&mut out, KeyCode::KeyR, CaravanInput::Exit);
+            send(&mut out, KeyCode::Escape, CaravanInput::Exit);
+        }
+        Stage::Deck => {
+            send(&mut out, KeyCode::KeyW, CaravanInput::Add);
+            send_extra(&mut out, better_keys.up, DECK_VANILLA_KEYS, CaravanInput::Add);
+            send(&mut out, KeyCode::KeyA, CaravanInput::Remove);
+            send_extra(&mut out, better_keys.down, DECK_VANILLA_KEYS, CaravanInput::Remove);
+            send(&mut out, KeyCode::KeyS, CaravanInput::Randomize);
+            send(&mut out, KeyCode::KeyF, CaravanInput::PlayDeck);
+            send(&mut out, KeyCode::Escape, CaravanInput::Exit);
+            send(&mut out, KeyCode::ArrowLeft, CaravanInput::Step(-1));
+            send_extra(&mut out, better_keys.left, DECK_VANILLA_KEYS, CaravanInput::Step(-1));
+            send(&mut out, KeyCode::ArrowRight, CaravanInput::Step(1));
+            send_extra(&mut out, better_keys.right, DECK_VANILLA_KEYS, CaravanInput::Step(1));
+            if wheel_y != 0.0 {
+                out.push(CaravanInput::Step(if wheel_y > 0.0 { -1 } else { 1 }));
+            }
+        }
+        Stage::Play => {
+            send(&mut out, KeyCode::KeyW, CaravanInput::Select);
+            send(&mut out, KeyCode::KeyQ, CaravanInput::Discard);
+            send(&mut out, KeyCode::KeyE, CaravanInput::DiscardTrack);
+            send(&mut out, KeyCode::KeyR, CaravanInput::Cancel);
+            send(&mut out, KeyCode::ArrowLeft, CaravanInput::Step(-1));
+            send(&mut out, KeyCode::ArrowRight, CaravanInput::Step(1));
+            send(&mut out, KeyCode::KeyA, CaravanInput::Step(-1));
+            send(&mut out, KeyCode::KeyD, CaravanInput::Step(1));
+            send_extra(&mut out, better_keys.left, PLAY_VANILLA_KEYS, CaravanInput::Step(-1));
+            send_extra(&mut out, better_keys.right, PLAY_VANILLA_KEYS, CaravanInput::Step(1));
+            send_extra(&mut out, better_keys.up, PLAY_VANILLA_KEYS, CaravanInput::StepVertical(-1));
+            send_extra(&mut out, better_keys.down, PLAY_VANILLA_KEYS, CaravanInput::StepVertical(1));
+            if wheel_y != 0.0 {
+                out.push(CaravanInput::Step(if wheel_y > 0.0 { -1 } else { 1 }));
+            }
+        }
+        Stage::Results => {
+            if any_pressed {
+                out.push(CaravanInput::Continue);
+            }
+        }
+    }
+    out
+}
+
 fn keys(keys: crate::pad::ActionButtons<KeyCode>, wheel: Res<AccumulatedMouseScroll>, screen: Res<CaravanScreen>, mut out: MessageWriter<CaravanInput>) {
     let keys = keys.snapshot();
     let Some(s) = screen.0.as_ref() else { return };
     if s.leaving.is_some() {
         return;
     }
-    if s.help.is_some() {
-        if keys.any_just_pressed([KeyCode::KeyE, KeyCode::Escape, KeyCode::Tab, KeyCode::Enter]) {
-            out.write(CaravanInput::CloseHelp);
-        }
+    // A help message closes on its own keys; the stage's other keys still act ([design]: a forfeit pressed under the opening's help was lost), and `apply` closes
+    // the message before acting.
+    let help = s.help.is_some();
+    const CLOSE: [KeyCode; 4] = [KeyCode::KeyE, KeyCode::Escape, KeyCode::Tab, KeyCode::Enter];
+    if help && keys.any_just_pressed(CLOSE) {
+        out.write(CaravanInput::CloseHelp);
         return;
     }
-    let mut send = |k: KeyCode, i: CaravanInput| {
-        if keys.just_pressed(k) {
-            out.write(i);
-        }
-    };
-    match s.stage {
-        Stage::Bet => {
-            send(KeyCode::KeyW, CaravanInput::AutoMatch);
-            send(KeyCode::KeyA, CaravanInput::Raise);
-            send(KeyCode::KeyF, CaravanInput::Accept);
-            send(KeyCode::KeyR, CaravanInput::Exit);
-            send(KeyCode::Escape, CaravanInput::Exit);
-        }
-        Stage::Deck => {
-            send(KeyCode::KeyW, CaravanInput::Add);
-            send(KeyCode::KeyA, CaravanInput::Remove);
-            send(KeyCode::KeyS, CaravanInput::Randomize);
-            send(KeyCode::KeyF, CaravanInput::PlayDeck);
-            send(KeyCode::Escape, CaravanInput::Exit);
-            send(KeyCode::ArrowLeft, CaravanInput::Step(-1));
-            send(KeyCode::ArrowRight, CaravanInput::Step(1));
-            if wheel.delta.y != 0.0 {
-                out.write(CaravanInput::Step(if wheel.delta.y > 0.0 { -1 } else { 1 }));
-            }
-        }
-        Stage::Play => {
-            send(KeyCode::KeyW, CaravanInput::Select);
-            send(KeyCode::KeyQ, CaravanInput::Discard);
-            send(KeyCode::KeyE, CaravanInput::DiscardTrack);
-            send(KeyCode::KeyR, CaravanInput::Cancel);
-            send(KeyCode::ArrowLeft, CaravanInput::Step(-1));
-            send(KeyCode::ArrowRight, CaravanInput::Step(1));
-            send(KeyCode::KeyA, CaravanInput::Step(-1));
-            send(KeyCode::KeyD, CaravanInput::Step(1));
-            if wheel.delta.y != 0.0 {
-                out.write(CaravanInput::Step(if wheel.delta.y > 0.0 { -1 } else { 1 }));
-            }
-        }
-        Stage::Results => {
-            if keys.get_just_pressed().next().is_some() {
-                out.write(CaravanInput::Continue);
-            }
-        }
+    // Under a help message its closing keys only close it (above), and no key counts as
+    // the results' "any key".
+    let any_pressed = !help && keys.get_just_pressed().next().is_some();
+    for cmd in stage_inputs(s.stage, &s.better_keys, |k| keys.just_pressed(k) && !(help && CLOSE.contains(&k)), any_pressed, wheel.delta.y) {
+        out.write(cmd);
     }
 }
 
 type Clicked<'a> = (&'a PointerState, AnyOf<(&'a screen::CaravanButton, &'a crate::lockpick::screen::LockButton)>);
 
-fn buttons(screen: Res<CaravanScreen>, pressed: Query<Clicked, Changed<PointerState>>, mouse: crate::pad::ActionButtons<MouseButton>, mut out: MessageWriter<CaravanInput>) {
+fn buttons(mut screen: ResMut<CaravanScreen>, pressed: Query<Clicked, Changed<PointerState>>, mouse: crate::pad::ActionButtons<MouseButton>, mut out: MessageWriter<CaravanInput>) {
     let mouse = mouse.snapshot();
-    let Some(s) = screen.0.as_ref() else { return };
+    let Some(s) = screen.0.as_mut() else { return };
     if s.stage == Stage::Results && s.help.is_none() && mouse.just_pressed(MouseButton::Left) {
         out.write(CaravanInput::Continue);
         return;
     }
     for (i, (b, help)) in &pressed {
+        if let (PointerState::Hovered, Some(screen::CaravanButton(CaravanInput::Place(n)))) = (i, b) {
+            if s.better.preview_move_result && s.stage == Stage::Play {
+                match &mut s.pick {
+                    Pick::Place { moves, at } if *n < moves.len() && *at != *n => *at = *n,
+                    Pick::Track { tracks, at } if *n < tracks.len() && *at != *n => *at = *n,
+                    _ => {}
+                }
+            }
+        }
         if *i != PointerState::Pressed {
             continue;
         }
@@ -770,7 +1012,7 @@ fn apply(
     time: AidTime,
     mut stats: ResMut<CaravanStats>,
     mut sounds: MessageWriter<UiSound>,
-    bindings: Res<crate::bindings::Bindings>,
+    (bindings, mut commands): (Res<crate::bindings::Bindings>, Commands),
 ) {
     let now = time.elapsed_secs();
     let sound = |sounds: &mut MessageWriter<UiSound>, event| {
@@ -789,8 +1031,18 @@ fn apply(
             }
             continue;
         }
-        if s.leaving.is_some() || s.help.is_some() {
+        if s.leaving.is_some() {
             continue;
+        }
+        if s.help.is_some() {
+            // An action under a help message closes it and still acts; a message queued
+            // after it comes up in its place.
+            s.help = None;
+            info!("caravan: help message closed by {cmd:?}");
+            if !s.queued_help.is_empty() {
+                let next = s.queued_help.remove(0);
+                s.show_help(rt, next, &bindings);
+            }
         }
         match (s.stage, cmd) {
             (Stage::Bet, CaravanInput::AutoMatch) => {
@@ -851,13 +1103,19 @@ fn apply(
             }
             (Stage::Deck, CaravanInput::PlayDeck) => {
                 if s.deck.len() < MIN_DECK {
-                    s.status = Some(format!("Your Caravan deck needs at least {MIN_DECK} cards."));
+                    s.status = Some(trf("Your Caravan deck needs at least {n} cards.", &[("n", &MIN_DECK)]));
                     sound(&mut sounds, UiEvent::Refused);
                     continue;
                 }
                 start_game(s, rt, &mut sim, now, &bindings);
                 stats.games += 1;
                 sound(&mut sounds, UiEvent::Accepted);
+            }
+            (Stage::Play, CaravanInput::Tips) => {
+                set_tips(!tips());
+                info!("caravan: tips {}", if tips() { "on" } else { "off" });
+                commands.queue(crate::settings::keep);
+                sound(&mut sounds, UiEvent::Value { up: tips() });
             }
             (Stage::Play, CaravanInput::Forfeit) => forfeit(s, rt, &mut sim, now, &mut stats, &mut sounds),
             (Stage::Play, CaravanInput::Cancel) => match s.pick {
@@ -870,7 +1128,7 @@ fn apply(
                         forfeit(s, rt, &mut sim, now, &mut stats, &mut sounds);
                     } else {
                         s.forfeit_armed = true;
-                        s.status = Some("Press R) again to forfeit the game.".into());
+                        s.status = Some(trf("Press {key} again to forfeit the game.", &[("key", &s.hint(&[KeyCode::KeyR]))]));
                     }
                 }
                 _ => {}
@@ -896,9 +1154,24 @@ fn start_game(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSta
     let paid = with_world(rt, sim, |rt| pay(&mut rt.game.world, forms, &[FormId::PLAYER_REF], ante));
     info!("caravan: the player's ante {ante} paid with {}", payment_text(&paid, forms));
     s.staked = true;
-    let player = rules::cards_of(&rt.game, &s.deck);
+    let player_forms = if s.better.mod_card_count > 0 {
+        let modified = rules::apply_deck_mod(&s.deck, &s.owned, s.better.mod_card_mode, s.better.mod_card_count, &mut s.rng);
+        if s.better.debug {
+            info!(
+                "caravan [BetterCaravan debug]: deck mod {:?} (count {}): {} -> {} cards",
+                s.better.mod_card_mode,
+                s.better.mod_card_count,
+                s.deck.len(),
+                modified.len()
+            );
+        }
+        modified
+    } else {
+        s.deck.clone()
+    };
+    let player = rules::cards_of(&rt.game, &player_forms);
     let game = Game::new(player, s.opponent_deck.clone(), &mut s.rng);
-    info!("caravan: game {} against {}: the player's deck {} cards, the opponent's {} (skill {:.2}); ante {ante} taken", s.record.won + s.record.lost + 1, s.opponent_name, s.deck.len(), s.opponent_deck.len(), s.skill);
+    info!("caravan: game {} against {}: the player's deck {} cards, the opponent's {} (skill {:.2}); ante {ante} taken", s.record.won + s.record.lost + 1, s.opponent_name, player_forms.len(), s.opponent_deck.len(), s.skill);
     s.game = Some(game);
     s.stage = Stage::Play;
     s.status = None;
@@ -913,6 +1186,35 @@ fn think(rng: &mut ChaCha8Rng) -> f32 {
     lo + (rng.next_u32() as f32 / u32::MAX as f32) * (hi - lo)
 }
 
+/// Vertical screen order within a track: opponent cards top-to-bottom (`-len..-1`),
+/// player cards top-to-bottom (`0..len`). Returns `None` when stepping down past the
+/// bottommost move on the track (caller returns to hand) [design].
+pub(crate) fn step_vertical(moves: &[Move], at: usize, dir: i32) -> Option<usize> {
+    let Move::Play { track, .. } = *moves.get(at)? else {
+        return Some(at);
+    };
+    let mut col: Vec<(i32, usize)> = moves
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| match *m {
+            Move::Play { side, track: t, on, .. } if t == track => {
+                let y_rank = if side == OPPONENT { -(on.unwrap_or(0) as i32) - 1 } else { on.unwrap_or(0) as i32 };
+                Some((y_rank, idx))
+            }
+            _ => None,
+        })
+        .collect();
+    col.sort_by_key(|&(rank, idx)| (rank, idx));
+    let pos = col.iter().position(|&(_, idx)| idx == at)?;
+    if dir < 0 {
+        Some(col[pos.saturating_sub(1)].1)
+    } else if pos + 1 < col.len() {
+        Some(col[pos + 1].1)
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn player_input(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, cmd: CaravanInput, now: f32, stats: &mut CaravanStats, sounds: &mut MessageWriter<UiSound>, bindings: &crate::bindings::Bindings) {
     let sound = |sounds: &mut MessageWriter<UiSound>, event| {
@@ -922,7 +1224,10 @@ fn player_input(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimS
     let choose_card = |s: &mut Session, i: usize, sounds: &mut MessageWriter<UiSound>| {
         let moves: Vec<Move> = s.hand_moves(i).collect();
         if moves.is_empty() {
-            s.status = Some("That card cannot be played now.".into());
+            // The card picked before goes back into the hand: only the refused card, the
+            // one in focus, stays raised [design].
+            s.pick = Pick::Hand;
+            s.status = Some(tr("That card cannot be played now.").into());
             sound(sounds, UiEvent::Refused);
         } else {
             s.status = None;
@@ -944,6 +1249,22 @@ fn player_input(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimS
         (CaravanInput::Step(n), Pick::Track { tracks, at }) => {
             s.pick = Pick::Track { at: (at as i32 + n).rem_euclid(tracks.len() as i32) as usize, tracks };
             sound(sounds, UiEvent::Switch);
+        }
+        (CaravanInput::StepVertical(dir), Pick::Hand) if dir < 0 => choose_card(s, s.hand, sounds),
+        (CaravanInput::StepVertical(dir), Pick::Place { moves, at }) => match step_vertical(&moves, at, dir) {
+            Some(next) if next != at => {
+                s.pick = Pick::Place { moves, at: next };
+                sound(sounds, UiEvent::Switch);
+            }
+            Some(_) => {}
+            None => {
+                s.pick = Pick::Hand;
+                sound(sounds, UiEvent::Back);
+            }
+        },
+        (CaravanInput::StepVertical(dir), Pick::Track { .. }) if dir > 0 => {
+            s.pick = Pick::Hand;
+            sound(sounds, UiEvent::Back);
         }
         (CaravanInput::Select, Pick::Hand) => choose_card(s, s.hand, sounds),
         (CaravanInput::PickCard(i), _) if i < hand_len => {
@@ -1112,15 +1433,16 @@ fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, 
     }
     rt.game.player.caravan.records.insert(opponent, record);
     s.record = record;
-    let words = match (winner, end) {
-        (PLAYER, End::Sold) => "You sold two of three caravans and win",
-        (PLAYER, End::OutOfCards) => "Your opponent is out of cards. You win",
-        (PLAYER, End::Forfeit) => "Your opponent gives up. You win",
-        (_, End::Sold) => "Your opponent sold two of three caravans. You lose",
-        (_, End::OutOfCards) => "You are out of cards. You lose",
-        (_, End::Forfeit) => "You forfeit. You lose",
+    // Each result one whole text, so a translation need not join pieces (#3146).
+    let with: &[(&str, &dyn std::fmt::Display)] = &[("ante", &ante)];
+    let line = match (winner, end) {
+        (PLAYER, End::Sold) => trf("You sold two of three caravans and win {ante} caps.", with),
+        (PLAYER, End::OutOfCards) => trf("Your opponent is out of cards. You win {ante} caps.", with),
+        (PLAYER, End::Forfeit) => trf("Your opponent gives up. You win {ante} caps.", with),
+        (_, End::Sold) => trf("Your opponent sold two of three caravans. You lose {ante} caps.", with),
+        (_, End::OutOfCards) => trf("You are out of cards. You lose {ante} caps.", with),
+        (_, End::Forfeit) => trf("You forfeit. You lose {ante} caps.", with),
     };
-    let line = format!("{words} {ante} caps.");
     info!("caravan: game over: {} wins ({end:?}); ante {ante}; record {}/{} against {}, net {}; on screen: {line:?}", side_name(winner), s.record.won, s.record.lost, s.opponent_name, s.record.net());
     s.status = Some(line);
     s.pick = Pick::Hand;
@@ -1172,7 +1494,17 @@ fn step(time: AidTime, mut screen: ResMut<CaravanScreen>, mut sim: ResMut<SimSta
         return;
     }
     let skill = if by == PLAYER { AUTO_SKILL } else { s.skill };
-    let Some(m) = rules::choose(g, by, skill, &mut s.rng) else { return };
+    let Some(m) = rules::choose_with_config(g, by, skill, &s.better, &mut s.rng) else { return };
+    if s.better.debug {
+        info!(
+            "caravan [BetterCaravan debug]: AI ({}, skill {:.2}, ai_fixes={}, improved_ai={}) chose {}",
+            side_name(by),
+            skill,
+            s.better.ai_fixes,
+            s.better.improved_ai,
+            describe(g, by, m)
+        );
+    }
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
     make_move(s, rt, &mut sim, by, m, now, &mut stats, &mut sounds, &bindings);
 }
@@ -1232,6 +1564,9 @@ pub fn report_progress_fixture(step: usize) -> CaravanScreen {
         settled: false,
         auto: false,
         textures: Default::default(),
+        card_ranks: Default::default(),
+        better: Default::default(),
+        better_keys: Default::default(),
         rng: ChaCha8Rng::seed_from_u64(step as u64),
     }))
 }
@@ -1258,6 +1593,24 @@ mod tests {
     }
 
     #[test]
+    fn the_tie_aid_builds_both_caravans_to_the_value_from_their_own_decks() {
+        use fnv_game::caravan::{Rank, Suit};
+        let deck = |base: u32| (0..30u32).map(|i| Card::new(FormId(base + i), Suit::Hearts, Rank::Num((i % 10 + 1) as u8))).collect::<Vec<_>>();
+        let mut g = Game::new(deck(0x100), deck(0x200), &mut ChaCha8Rng::seed_from_u64(7));
+        g.phase = Phase::War;
+        let before: usize = g.sides.iter().map(|s| s.deck.len()).sum();
+        assert!(tie_track(&mut g, PLAYER, TIE_TRACK, 24) && tie_track(&mut g, OPPONENT, TIE_TRACK, 24));
+        assert_eq!((g.sides[PLAYER].caravans[TIE_TRACK].value(), g.sides[OPPONENT].caravans[TIE_TRACK].value()), (24, 24));
+        assert!(g.sides[PLAYER].caravans[TIE_TRACK].cards.iter().all(|p| p.card.form.0 / 0x100 == 1), "the player's own cards");
+        assert!(guide::tie_note(&g).is_some_and(|n| n.starts_with("NEW RENO and REDDING are tied at 24")));
+        let after: usize = g.sides.iter().map(|s| s.deck.len() + s.caravans[TIE_TRACK].cards.len()).sum();
+        assert_eq!(after, before, "no card made or lost");
+        // Nothing adds up to it: nothing changes.
+        assert!(!tie_track(&mut g, PLAYER, TIE_TRACK, 41));
+        assert_eq!(parse_aid("30:tie:24").unwrap()[0].1, AidStep::Tie(24));
+    }
+
+    #[test]
     fn the_aid_reads_its_steps() {
         let s = parse_aid("1:seed:7,1:caps:500,2:cards:15D7A2,3:open:104C5A:15D7A2:0.4,4:match,5:accept,6:randomize,7:play,8:auto,9:forfeit,10:continue,11:exit").unwrap();
         assert_eq!(s[0], (1.0, AidStep::Seed(7)));
@@ -1275,5 +1628,202 @@ mod tests {
     fn the_refusal_says_how_many_cards_are_needed() {
         assert!(refusal_line(12).contains("30"));
         assert!(refusal_line(12).contains("12"));
+    }
+
+    #[test]
+    fn better_caravan_keys_parse_bind_and_deduplicate() {
+        let absent = BetterCaravanKeys::default();
+        // Absent INI: I/J/K/L do nothing in Deck or Play.
+        for k in [KeyCode::KeyI, KeyCode::KeyJ, KeyCode::KeyK, KeyCode::KeyL] {
+            assert!(stage_inputs(Stage::Deck, &absent, |x| x == k, true, 0.0).is_empty());
+            assert!(stage_inputs(Stage::Play, &absent, |x| x == k, true, 0.0).is_empty());
+        }
+
+        let cfg = BetterCaravanConfig::parse("[Better Caravan]\nsKeyUp = i\nsKeyDown = k\nsKeyLeft = j\nsKeyRight = l\n");
+        let keys = BetterCaravanKeys::from_config(&cfg);
+        assert_eq!(keys.up, Some(KeyCode::KeyI));
+        assert_eq!(keys.down, Some(KeyCode::KeyK));
+        assert_eq!(keys.left, Some(KeyCode::KeyJ));
+        assert_eq!(keys.right, Some(KeyCode::KeyL));
+
+        assert_eq!(stage_inputs(Stage::Deck, &keys, |x| x == KeyCode::KeyI, true, 0.0), vec![CaravanInput::Add]);
+        assert_eq!(stage_inputs(Stage::Deck, &keys, |x| x == KeyCode::KeyK, true, 0.0), vec![CaravanInput::Remove]);
+        assert_eq!(stage_inputs(Stage::Deck, &keys, |x| x == KeyCode::KeyJ, true, 0.0), vec![CaravanInput::Step(-1)]);
+        assert_eq!(stage_inputs(Stage::Deck, &keys, |x| x == KeyCode::KeyL, true, 0.0), vec![CaravanInput::Step(1)]);
+
+        assert_eq!(stage_inputs(Stage::Play, &keys, |x| x == KeyCode::KeyI, true, 0.0), vec![CaravanInput::StepVertical(-1)]);
+        assert_eq!(stage_inputs(Stage::Play, &keys, |x| x == KeyCode::KeyK, true, 0.0), vec![CaravanInput::StepVertical(1)]);
+        assert_eq!(stage_inputs(Stage::Play, &keys, |x| x == KeyCode::KeyJ, true, 0.0), vec![CaravanInput::Step(-1)]);
+        assert_eq!(stage_inputs(Stage::Play, &keys, |x| x == KeyCode::KeyL, true, 0.0), vec![CaravanInput::Step(1)]);
+
+        // Overlapping bindings with any vanilla key bound in that stage (e.g. WASD)
+        // never emit duplicate or conflicting extra actions.
+        let wasd_cfg = BetterCaravanConfig::parse("[Better Caravan]\nsKeyUp = w\nsKeyDown = s\nsKeyLeft = a\nsKeyRight = d\n");
+        let wasd_keys = BetterCaravanKeys::from_config(&wasd_cfg);
+        assert_eq!(stage_inputs(Stage::Deck, &wasd_keys, |x| x == KeyCode::KeyW, true, 0.0), vec![CaravanInput::Add]);
+        assert_eq!(stage_inputs(Stage::Deck, &wasd_keys, |x| x == KeyCode::KeyS, true, 0.0), vec![CaravanInput::Randomize]);
+        assert_eq!(stage_inputs(Stage::Deck, &wasd_keys, |x| x == KeyCode::KeyA, true, 0.0), vec![CaravanInput::Remove]);
+        assert_eq!(stage_inputs(Stage::Deck, &wasd_keys, |x| x == KeyCode::KeyD, true, 0.0), vec![CaravanInput::Step(1)]);
+        assert_eq!(stage_inputs(Stage::Play, &wasd_keys, |x| x == KeyCode::KeyW, true, 0.0), vec![CaravanInput::Select]);
+        assert_eq!(stage_inputs(Stage::Play, &wasd_keys, |x| x == KeyCode::KeyS, true, 0.0), vec![CaravanInput::StepVertical(1)]);
+        assert_eq!(stage_inputs(Stage::Play, &wasd_keys, |x| x == KeyCode::KeyA, true, 0.0), vec![CaravanInput::Step(-1)]);
+        assert_eq!(stage_inputs(Stage::Play, &wasd_keys, |x| x == KeyCode::KeyD, true, 0.0), vec![CaravanInput::Step(1)]);
+
+        let dup_cfg = BetterCaravanConfig::parse("[Better Caravan]\nsKeyLeft = a\nsKeyRight = ArrowRight\n");
+        let dup_keys = BetterCaravanKeys::from_config(&dup_cfg);
+        assert_eq!(stage_inputs(Stage::Play, &dup_keys, |x| x == KeyCode::KeyA, true, 0.0), vec![CaravanInput::Step(-1)]);
+        assert_eq!(stage_inputs(Stage::Play, &dup_keys, |x| x == KeyCode::ArrowRight, true, 0.0), vec![CaravanInput::Step(1)]);
+
+        // Special key names & None.
+        assert_eq!(parse_better_caravan_key("ArrowUp"), Some(KeyCode::ArrowUp));
+        assert_eq!(parse_better_caravan_key("Numpad8"), Some(KeyCode::Numpad8));
+        assert_eq!(parse_better_caravan_key("None"), None);
+        assert_eq!(parse_better_caravan_key(""), None);
+    }
+
+    #[test]
+    fn better_caravan_vertical_stepping_walks_track_and_returns_to_hand() {
+        let moves = vec![
+            Move::Play { card: 0, side: PLAYER, track: 0, on: Some(0) },
+            Move::Play { card: 0, side: PLAYER, track: 0, on: Some(1) },
+            Move::Play { card: 0, side: OPPONENT, track: 0, on: Some(0) },
+            Move::Play { card: 0, side: OPPONENT, track: 0, on: Some(1) },
+            Move::Play { card: 0, side: PLAYER, track: 1, on: Some(0) },
+        ];
+        // From PLAYER[1] (idx 1) stepping up: PLAYER[0] (0) -> OPPONENT[0] (2) -> OPPONENT[1] (3) -> stays 3.
+        assert_eq!(step_vertical(&moves, 1, -1), Some(0));
+        assert_eq!(step_vertical(&moves, 0, -1), Some(2));
+        assert_eq!(step_vertical(&moves, 2, -1), Some(3));
+        assert_eq!(step_vertical(&moves, 3, -1), Some(3));
+
+        // Stepping down from OPPONENT[1] (3): OPPONENT[0] (2) -> PLAYER[0] (0) -> PLAYER[1] (1) -> None (hand).
+        assert_eq!(step_vertical(&moves, 3, 1), Some(2));
+        assert_eq!(step_vertical(&moves, 2, 1), Some(0));
+        assert_eq!(step_vertical(&moves, 0, 1), Some(1));
+        assert_eq!(step_vertical(&moves, 1, 1), None);
+
+        // Numbered card row: down returns None (back to hand), up stays put.
+        let num_moves = vec![
+            Move::Play { card: 0, side: PLAYER, track: 0, on: None },
+            Move::Play { card: 0, side: PLAYER, track: 1, on: None },
+        ];
+        assert_eq!(step_vertical(&num_moves, 0, -1), Some(0));
+        assert_eq!(step_vertical(&num_moves, 0, 1), None);
+    }
+
+    #[test]
+    fn better_caravan_screen_highlight_preview_and_face_descriptions() {
+        use fnv_game::caravan::{Caravan, Placed, Side};
+
+        let c = |s: &str| Card::parse(s).unwrap();
+        let pile = |cards: &[&str]| Caravan { cards: cards.iter().map(|s| Placed { card: c(s), faces: Vec::new() }).collect() };
+        let game = Game {
+            sides: [
+                Side {
+                    deck: vec![c("2c"); 10],
+                    hand: vec![c("6h"), c("Ks"), c("Jd")],
+                    caravans: [pile(&["10h", "8h"]), pile(&["10s", "9s", "5s"]), pile(&["10c", "9c", "8c"])],
+                },
+                Side {
+                    deck: vec![c("2d"); 10],
+                    hand: vec![c("7h")],
+                    caravans: [pile(&["10d", "6d", "5d"]), pile(&["10d", "9d", "5d"]), pile(&["5d"])],
+                },
+            ],
+            turn: PLAYER,
+            phase: Phase::War,
+            winner: None,
+            moves: 0,
+        };
+        // Track 0: player 18 vs opponent 21 (opponent winning).
+        // Track 1: player 24 vs opponent 24 (tied, neither winning).
+        // Track 2: player 27 (bust > 26) vs opponent 5.
+
+        // The sold-range white (sRGB 1.0) and the winning white (`Color::WHITE`, linear) are the
+        // same 8-bit colour; compare them as shown.
+        let px = |c: Color| { let s = c.to_srgba(); [s.red, s.green, s.blue].map(|v| (v * 255.0).round() as u8) };
+        // Vanilla (highlight off, no preview): a value in the sold range (21) is white, as in
+        // the original (the ship's `value_colour`), bust 27 is red.
+        let (t0, c0) = screen::value_display(&game, OPPONENT, 0, None, false);
+        assert_eq!((t0.as_str(), px(c0)), ("21", px(Color::WHITE)));
+        let (t2, c2) = screen::value_display(&game, PLAYER, 2, None, false);
+        assert_eq!(t2, "27");
+        assert_ne!(px(c2), px(Color::WHITE));
+        assert_ne!(c2, crate::interface::amber(255.0));
+
+        // Highlight winning caravans on: opponent track 0 (21) is white; tied track 1 (24) is
+        // white too, being in the sold range; an unsold value stays amber.
+        let (t0w, c0w) = screen::value_display(&game, OPPONENT, 0, None, true);
+        assert_eq!((t0w.as_str(), px(c0w)), ("21", px(Color::WHITE)));
+        let (t1w, c1w) = screen::value_display(&game, PLAYER, 1, None, true);
+        assert_eq!((t1w.as_str(), px(c1w)), ("24", px(Color::WHITE)));
+        let (t2o, c2o) = screen::value_display(&game, OPPONENT, 2, None, true);
+        assert_eq!((t2o.as_str(), c2o), ("5", crate::interface::amber(255.0)));
+
+        // Preview move result: playing 6h on player track 0 turns 18 -> 24 (winning white!).
+        let mut better = BetterCaravanConfig::parse(
+            "[Better Caravan]\nbPreviewMoveResult = 1\nbHighlightWinningCaravans = 1\nsDescriptionKing = King doubles.\nsDescriptionJack = Jack removes.\n",
+        );
+        let king_form = FormId(0x100);
+        let num_form = FormId(0x101);
+        let mut card_ranks = HashMap::new();
+        card_ranks.insert(king_form, Rank::King);
+        card_ranks.insert(num_form, Rank::Num(6));
+
+        let mut session = Session {
+            opponent: FormId(1),
+            opponent_name: "Ringo".into(),
+            deck_form: FormId(2),
+            opponent_deck: vec![],
+            skill: 0.3,
+            stage: Stage::Play,
+            bet: Bet::new(100, 100, 0.25),
+            owned: vec![king_form, num_form],
+            deck: vec![],
+            cursor: 0,
+            game: Some(game.clone()),
+            hand: 1, // Ks
+            pick: Pick::Place { moves: vec![Move::Play { card: 0, side: PLAYER, track: 0, on: None }], at: 0 },
+            forfeit_armed: false,
+            record: Default::default(),
+            status: None,
+            help: None,
+            queued_help: vec![],
+            think_until: 0.0,
+            over_at: None,
+            leaving: None,
+            staked: true,
+            settled: false,
+            auto: false,
+            textures: Default::default(),
+            card_ranks,
+            better: better.clone(),
+            better_keys: BetterCaravanKeys::from_config(&better),
+            rng: ChaCha8Rng::seed_from_u64(1),
+        };
+
+        let prev = screen::active_preview(&session).expect("preview active");
+        let (pt, pc) = screen::value_display(&game, PLAYER, 0, Some(&prev), true);
+        assert_eq!((pt.as_str(), px(pc)), ("18->24", px(Color::WHITE)));
+
+        // Preview disabled -> None.
+        better.preview_move_result = false;
+        session.better = better.clone();
+        assert!(screen::active_preview(&session).is_none());
+
+        // Face-card description in Play (Pick::Hand on Ks -> King; on 6h -> None) and Deck.
+        session.pick = Pick::Hand;
+        session.hand = 1; // Ks
+        assert_eq!(screen::active_face_description(&session), Some("King doubles."));
+        session.hand = 2; // Jd
+        assert_eq!(screen::active_face_description(&session), Some("Jack removes."));
+        session.hand = 0; // 6h
+        assert_eq!(screen::active_face_description(&session), None);
+
+        session.stage = Stage::Deck;
+        session.cursor = 0; // king_form
+        assert_eq!(screen::active_face_description(&session), Some("King doubles."));
+        session.cursor = 1; // num_form
+        assert_eq!(screen::active_face_description(&session), None);
     }
 }

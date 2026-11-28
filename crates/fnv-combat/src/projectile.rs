@@ -12,7 +12,8 @@
 //! as a mine in the world (`nvf_play::mines`), armed at once; a Detonates charge (C-4)
 //! settles the same way and waits there for its detonator (#1986) [owner 2026-10-19: "your own
 //! mines arm immediately after leaving the player hand"]. How gravity scales is a hypothesis: the PROJ value
-//! multiplies the world's gravity (9.81 m/s² at 70 units per metre, `fnv-phys`).
+//! multiplies the world's gravity, and a Lobber of 0 falls under all of it
+//! ([`ProjectileStats::fall`](crate::data::ProjectileStats::fall), #3441) (9.81 m/s² at 70 units per metre, `fnv-phys`).
 //!
 //! Water does not stop a projectile (the game's does; NVForever's shots strike actors
 //! under the surface, owner 2026-10-25): it flies on, and where it first goes down
@@ -176,7 +177,7 @@ pub struct Projectile {
     pub rolling: bool,
     restitution: f32,
     roll_keep: f32,
-    roll_damping: f32,
+    roll_friction: f32,
 }
 
 /// Lobbers stop bouncing below this speed, units/s [design].
@@ -221,7 +222,7 @@ impl Projectile {
             motion,
             hitscan: p.has("Hitscan"),
             speed: p.speed,
-            gravity: p.gravity * world_gravity,
+            gravity: p.fall() * world_gravity,
             range: if p.range > 0.0 { p.range } else { f32::INFINITY },
             travelled: 0.0,
             age: 0.0,
@@ -247,7 +248,7 @@ impl Projectile {
             rolling: false,
             restitution: t.grenade_restitution,
             roll_keep: t.grenade_roll_keep,
-            roll_damping: t.grenade_roll_damping,
+            roll_friction: t.grenade_roll_friction,
         }
     }
 
@@ -348,10 +349,12 @@ impl Projectile {
         if self.landed {
             return out;
         }
-        // A grenade rolling on the ground loses speed as it rolls [observed: fitted to
-        // the original's frag grenade, o26_gl frag0; combat-rules.md §5].
+        // A grenade rolling on the ground loses the same speed every second until it rests
+        // [observed: fitted to the original's frag grenade, o32_throw; combat-rules.md §5].
         if self.rolling {
-            self.vel = vec::scale(self.vel, (-self.roll_damping * dt).exp());
+            let speed = vec::len(self.vel);
+            let left = (speed - self.roll_friction * dt).max(0.0);
+            self.vel = vec::scale(self.vel, if speed > 1e-6 { left / speed } else { 0.0 });
         }
         // Swept flight.
         let vel = [self.vel[0], self.vel[1], self.vel[2] - self.gravity * dt];

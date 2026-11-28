@@ -7,16 +7,16 @@ use crate::game::Game;
 use fnv_sim::FormId;
 
 pub use crate::casino::{add_earnings, opening, winnings_level, CasinoDef, Closed};
+
 use rand_chacha::ChaCha8Rng;
 use rand_core::RngCore;
 
 /// The help message shown the first time the menu opens (blackjack.md §5) [observed:
 /// FalloutNV.esm MESG `HelpBlackjack`, flags Message Box and Auto Display].
 pub const HELP_MESSAGE: FormId = FormId(0x0017_2094);
-/// The menu's code to scripts (blackjack.md §1) [hypothesis: NVForever's own; the class
-/// number is not in the menu files and no shipped script asks for it]. Not 1035: that is
-/// the Pip-Boy's repair list (`game::menus::REPAIR`, documented).
-pub const MENU_CODE: u16 = 1102;
+/// The menu's code to scripts (blackjack.md §1) [documented: GECK wiki MenuMode /
+/// `fnv_ui::value::MENU_CLASSES`, `BlackJackMenu = 1081`].
+pub const MENU_CODE: u16 = 1081;
 /// The most cards a hand can hold on the table: the models have seven places
 /// (`Hand1_01`–`07`, `Dealer_01`–`07`) [observed].
 pub const MAX_CARDS: usize = 7;
@@ -509,11 +509,7 @@ impl Table {
         let live = self.hands.iter().any(|h| !h.bust() && !h.surrendered);
         // The dealer draws only against a hand still standing, and not against a natural.
         if live && !player_natural {
-            while self.dealer.len() < MAX_CARDS {
-                let (t, soft) = total(&self.dealer);
-                if t > 17 || (t == 17 && (!soft || self.rules.stay_soft17)) {
-                    break;
-                }
+            while self.dealer.len() < MAX_CARDS && !dealer_stands(&self.dealer, self.rules.stay_soft17) {
                 self.give(Seat::Dealer, true, ev);
             }
         }
@@ -561,6 +557,13 @@ impl Table {
     }
 }
 
+/// Whether the dealer stands on these cards: over 17, or a hard 17 (a soft one too when
+/// the casino stays on soft 17).
+pub fn dealer_stands(cards: &[Card], stay_soft17: bool) -> bool {
+    let (t, soft) = total(cards);
+    t > 17 || (t == 17 && (!soft || stay_soft17))
+}
+
 /// The help message to show as the menu opens, the first time only (as lockpicking's).
 pub fn first_help(g: &mut Game) -> Option<(String, String)> {
     // The player's tweak: no first-time help [design: docs/design/tweaks.md].
@@ -581,6 +584,8 @@ pub struct BlackjackRequest {
     pub max_bet: u32,
     /// 0: the casino's own.
     pub max_winnings: u32,
+    /// The reference whose script asked (the table activated), if any.
+    pub table: Option<FormId>,
 }
 
 #[cfg(test)]

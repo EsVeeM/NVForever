@@ -28,6 +28,7 @@ mod collide_cmd;
 mod crash_report;
 mod combat_cmd;
 mod combat_sim;
+mod coop_cmd;
 mod dds_cmd;
 mod mo2_args;
 mod mod_log_digest;
@@ -42,8 +43,11 @@ mod nav_cmd;
 mod nav_path;
 mod observer;
 mod nif_cmd;
+mod pbr_check;
+mod pbr_cmd;
 mod phys_cmd;
 mod quest_sweep;
+mod save_cmd;
 mod script_cmd;
 mod sim_cmd;
 mod source;
@@ -100,6 +104,9 @@ enum Cmd {
     /// DDS textures.
     #[command(subcommand)]
     Dds(DdsCmd),
+    /// Authored PBR material maps under `textures\pbr\` (docs/spec-notes/pbr-materials.md).
+    #[command(subcommand)]
+    Pbr(pbr_cmd::PbrCmd),
     /// SpeedTree .spt tree parameter files.
     #[command(subcommand)]
     Spt(SptCmd),
@@ -124,6 +131,9 @@ enum Cmd {
     /// Quests: static checks over the data for soft locks (issue #2365).
     #[command(subcommand)]
     Quest(quest_sweep::QuestCmd),
+    /// Co-op data: the unique quest rewards of a load order (shared progression).
+    #[command(subcommand)]
+    Coop(coop_cmd::CoopCmd),
     /// Actor appearance: the parts that make up placed NPCs (workstream 5).
     #[command(subcommand)]
     Actor(ActorCmd),
@@ -147,6 +157,9 @@ enum Cmd {
     /// menu's tiles and trait values.
     #[command(subcommand)]
     Ui(ui_cmd::UiCmd),
+    /// Offline `.fos` save inspection and conversion to NVForever `.nvfsave` files.
+    #[command(subcommand)]
+    Save(save_cmd::SaveCmd),
 }
 
 #[derive(Subcommand)]
@@ -925,6 +938,14 @@ pub enum SptCmd {
         #[arg(long)]
         path: Option<String>,
     },
+    /// Level parameters and generated width : height of each .spt under several readings
+    /// and measuring rules (docs/spec-notes/speedtree.md §7; fnv.spt.shape/1).
+    Shape {
+        archive: PathBuf,
+        /// Only paths containing this text (e.g. `euonymus`).
+        #[arg(long)]
+        filter: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1172,7 +1193,7 @@ pub(crate) fn parse_formid(s: &str) -> Result<u32, String> {
     u32::from_str_radix(hex, 16).map_err(|_| format!("not a hex FormID: {s}"))
 }
 
-fn emit(v: &Value) {
+pub(crate) fn emit(v: &Value) {
     use std::io::Write;
     let mut lock = std::io::stdout().lock();
     let _ = lock.write_all(v.to_string().as_bytes());
@@ -1225,6 +1246,8 @@ fn main() -> ExitCode {
         Cmd::Esm(c) => esm_cmd::run(c),
         Cmd::Nif(c) => nif_cmd::run(c),
         Cmd::Dds(c) => dds_cmd::run(c),
+        // `pbr check` and `pbr selftest` print their report and may still fail.
+        Cmd::Pbr(c) => return pbr_cmd::main(c),
         Cmd::Spt(c) => spt_cmd::run(c),
         Cmd::World(c) => world_cmd::run(c),
         Cmd::Phys(c) => phys_cmd::run(c),
@@ -1233,6 +1256,7 @@ fn main() -> ExitCode {
         Cmd::Script(c) => script_cmd::run(c),
         Cmd::Dialogue(c) => dialogue_cmd::run(c),
         Cmd::Quest(c) => quest_sweep::run(c),
+        Cmd::Coop(c) => coop_cmd::run(c),
         Cmd::Actor(c) => actor_cmd::run(c),
         Cmd::Combat(c) => combat_cmd::run(c),
         Cmd::Nav(c) => nav_cmd::run(c),
@@ -1240,6 +1264,7 @@ fn main() -> ExitCode {
         Cmd::Voice(c) => voice_cmd::run(c),
         Cmd::Ext(c) => ext_cmd::run(c),
         Cmd::Ui(c) => ui_cmd::run(c),
+        Cmd::Save(c) => save_cmd::run(c),
     };
     match res {
         Ok(v) => {

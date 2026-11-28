@@ -689,6 +689,8 @@ pub struct Fighters {
     grenade_rng: u64,
     /// Each fighter's pose this frame.
     poses: HashMap<u32, Pose>,
+    /// Co-op puppets' poses (coop.rs): kept until changed, not cleared each frame.
+    puppets: HashMap<u32, Pose>,
     /// People locked on their target this frame: they see it and are not running from
     /// it; where its feet are drawn (`residents` turns them to it and holds them on it,
     /// [`Fighters::lock_on`]); keyed by the person, with its target.
@@ -718,30 +720,55 @@ pub struct Fighters {
     player_swing_at: f32,
 }
 
+/// A co-op puppet's aim (coop.rs), drawn as a fighter's ([`Fighters::set_puppet`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PuppetPose {
+    pub pitch: f32,
+    pub weapon: Option<FormId>,
+    pub sights: bool,
+    pub crouched: bool,
+}
+
 impl Fighters {
+    /// A co-op puppet aims (and may attack) as a fighter does, or (None) stands down.
+    pub fn set_puppet(&mut self, actor: u32, pose: Option<PuppetPose>) {
+        match pose {
+            Some(p) => {
+                self.puppets.insert(actor, Pose { pitch: p.pitch, weapon: p.weapon, sights: p.sights, crouched: p.crouched, ..Pose::default() });
+            }
+            None => {
+                self.puppets.remove(&actor);
+            }
+        }
+    }
+
+    fn pose(&self, actor: u32) -> Option<&Pose> {
+        self.poses.get(&actor).or_else(|| self.puppets.get(&actor))
+    }
+
     /// The pitch from a fighting actor's eyes to its target's chest, while it fights.
     pub fn pitch(&self, actor: u32) -> Option<f32> {
-        self.poses.get(&actor).map(|p| p.pitch)
+        self.pose(actor).map(|p| p.pitch)
     }
 
     /// The weapon drawn on a fighting actor.
     pub fn weapon(&self, actor: u32) -> Option<FormId> {
-        self.poses.get(&actor).and_then(|p| p.weapon)
+        self.pose(actor).and_then(|p| p.weapon)
     }
 
     /// Whether a fighting actor aims down its weapon's sights.
     pub fn sights(&self, actor: u32) -> bool {
-        self.poses.get(&actor).is_some_and(|p| p.sights)
+        self.pose(actor).is_some_and(|p| p.sights)
     }
 
     /// Whether a fighting actor is crouched to fire (docs/design/combat-ai.md §14.2).
     pub fn crouched(&self, actor: u32) -> bool {
-        self.poses.get(&actor).is_some_and(|p| p.crouched)
+        self.pose(actor).is_some_and(|p| p.crouched)
     }
 
     /// Whether a fighting actor blocks (§14.3).
     pub fn blocking(&self, actor: u32) -> bool {
-        self.poses.get(&actor).is_some_and(|p| p.blocking)
+        self.pose(actor).is_some_and(|p| p.blocking)
     }
 
     /// The flat distance from a fighting actor's feet to its target's, units.
@@ -1184,11 +1211,32 @@ impl<'a> CombatBodies<'a> {
         Some(mine.room([tfeet[0], tfeet[1]], radius))
     }
 
+    /// [`CombatBodies::gap`] for an actor whose feet are at `feet`: none when its block
+    /// is not where it stands (further from its own feet than [`STALE_BLOCK`] beyond the
+    /// block's radius). The drawn blocks follow the drawn pose and can be far behind an
+    /// actor on the move: a gap measured from such a block read 1,161 units for a young
+    /// gecko whose feet were 51 units from the player, and up to 3,355 for a feral ghoul
+    /// [observed: runs of main 069ef9bde on the Searchlight Airport runway, 2026-11-21,
+    /// #3256]. Without a gap the spacing falls back to the reach alone, as it does for
+    /// bodies that are not known.
+    pub(crate) fn gap_at(&self, me: u32, target: u32, feet: V3, tfeet: V3) -> Option<f32> {
+        let (mine, radius) = self.pair(me, target)?;
+        if mine.room([feet[0], feet[1]], 0.0) > STALE_BLOCK {
+            return None;
+        }
+        Some(mine.room([tfeet[0], tfeet[1]], radius))
+    }
+
     pub(crate) fn radii(&self, me: u32, target: u32) -> Option<f32> {
         let (mine, radius) = self.pair(me, target)?;
         Some(mine.radius + radius)
     }
 }
+
+/// A block further than this from its own actor's feet (beyond its radius, units) is not
+/// where the actor is ([`CombatBodies::gap_at`]) [design, #3256: a torso that leans or a
+/// long body reaches ahead by less; the stale blocks seen were hundreds of units off].
+pub const STALE_BLOCK: f32 = 48.0;
 
 /// The strike-range decision shared by melee attacks and their pending blows
 /// [design: fight, melee_spacing, creature_spacing].
@@ -1577,7 +1625,7 @@ pub(crate) fn fight(
     }
     // The gap between an actor's body and its target's, when both are known.
     let bodies = CombatBodies::new(phys.as_deref(), blocks.as_deref());
-    let gap = |me: u32, target: u32, tfeet: V3| bodies.gap(me, target, tfeet);
+    let gap = |me: u32, target: u32, feet: V3, tfeet: V3| bodies.gap_at(me, target, feet, tfeet);
     // The two bodies' radii summed, which a melee reach is counted beyond (`melee_spacing`).
     let radii = |me: u32, target: u32| bodies.radii(me, target);
     let f = &mut *fighters;
@@ -2000,7 +2048,7 @@ pub(crate) fn fight(
                 _ => 0.0,
             };
             let reach = reach_of(c, &arm, scale);
-            let gap = gap(id, target.0, tfeet);
+            let gap = gap(id, target.0, feet, tfeet);
             let radii = radii(id, target.0);
             let want = match (&arm, gap) {
                 // Melee with bodies to measure: from where its feet are, as far as the
@@ -2487,7 +2535,7 @@ pub(crate) fn fight(
             // hop; idles.md §14): no attack until it has ended [documented: GECK wiki Idle
             // Animations Window, "No Attacking"]. An attack would end the idle
             // (`attack_anims.rs`), so it is held instead.
-            let idle_holds = idle.and_then(|i| i.0.cur.as_ref()).filter(|p| g.data.idles.get(&FormId(p.idle)).is_some_and(|d| d.no_attacking));
+            let idle_holds = idle.and_then(|i| i.0.cur.as_ref()).filter(|p| g.idle_def(FormId(p.idle)).is_some_and(|d| d.no_attacking));
             if let Some(p) = idle_holds {
                 if fighter.idle_hold_seen != Some(p.serial) {
                     fighter.idle_hold_seen = Some(p.serial);
@@ -3703,7 +3751,8 @@ mod tests {
         let id = 123;
         let feet = [10.0, 20.0, 30.0];
         let ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), feet);
-        phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [0.0; 2], jump: false, sink: 0.0, lift: Default::default() });
+        let standing_height = ch.params.height;
+        phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [0.0; 2], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
         assert!(CombatBodies::new(Some(&phys), None).body(id, 456).is_none());
         phys.actor_block_radii.insert(id, 10.0);
         assert!(CombatBodies::new(Some(&phys), None).body(id, 456).is_none());
@@ -3713,6 +3762,33 @@ mod tests {
         assert_eq!(phys.npcs[&id].ch.params.radius, 22.0);
         phys.npcs.clear();
         assert!(CombatBodies::new(Some(&phys), None).body(id, 456).is_none());
+    }
+
+    /// #3256: a drawn block that is not where its actor stands gives no gap (it read
+    /// 1,161 units for a gecko 51 units from the player); one at the actor's feet does.
+    #[test]
+    fn a_block_left_behind_gives_no_gap() {
+        use nvf_play::phys::PhysState;
+        let mut phys = PhysState::default();
+        let player_feet = [0.0, 0.0, 0.0];
+        phys.player = Some(phys.world.add_character(FormId::PLAYER_REF.0, fnv_phys::CharacterParams::default(), player_feet));
+        let player_radius = phys.player.as_ref().unwrap().params.radius;
+        let me = 0xFF00_0000;
+        // Its block where it stood 1,100 units back; its feet now 51 units from the player.
+        let mut blocks = ActorBlocks { list: vec![Block::character(me, [1151.0, 0.0, 0.0], 30.0, 60.0, false)], ..Default::default() };
+        let feet = [51.0, 0.0, 0.0];
+        let bodies = CombatBodies::new(Some(&phys), Some(&blocks));
+        assert_eq!(bodies.gap(me, FormId::PLAYER_REF.0, player_feet), Some(1151.0 - 30.0 - player_radius), "the old measure");
+        assert_eq!(bodies.gap_at(me, FormId::PLAYER_REF.0, feet, player_feet), None);
+        // The block where the actor is (a body that reaches a little ahead of its feet).
+        blocks.list = vec![Block::character(me, [45.0, 0.0, 0.0], 30.0, 60.0, false)];
+        let bodies = CombatBodies::new(Some(&phys), Some(&blocks));
+        assert_eq!(bodies.gap_at(me, FormId::PLAYER_REF.0, feet, player_feet), Some(45.0 - 30.0 - player_radius));
+        // Just within and just beyond the limit, from the block's edge.
+        blocks.list = vec![Block::character(me, [51.0 + 30.0 + STALE_BLOCK - 1.0, 0.0, 0.0], 30.0, 60.0, false)];
+        assert!(CombatBodies::new(Some(&phys), Some(&blocks)).gap_at(me, FormId::PLAYER_REF.0, feet, player_feet).is_some());
+        blocks.list = vec![Block::character(me, [51.0 + 30.0 + STALE_BLOCK + 1.0, 0.0, 0.0], 30.0, 60.0, false)];
+        assert!(CombatBodies::new(Some(&phys), Some(&blocks)).gap_at(me, FormId::PLAYER_REF.0, feet, player_feet).is_none());
     }
 
     #[test]
@@ -3733,7 +3809,8 @@ mod tests {
             let creature_reach = creature_reach(Some(64.0), Some(r"Creatures\Radscorpion\Skeleton.nif"), scale);
             for (id, feet) in [(person, [0.0; 3]), (creature, [combined + 0.01, 0.0, 0.0])] {
                 let ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), feet);
-                phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default() });
+                let standing_height = ch.params.height;
+                phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
             }
             phys.actor_block_radii.insert(creature, width);
             let height = phys.npcs[&creature].ch.params.height;
@@ -3748,7 +3825,8 @@ mod tests {
                 } else if !phys.npcs.contains_key(&creature) {
                     let feet = [combined + 0.01, 0.0, 0.0];
                     let ch = phys.world.add_character(creature, fnv_phys::CharacterParams::default(), feet);
-                    phys.npcs.insert(creature, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default() });
+                    let standing_height = ch.params.height;
+                    phys.npcs.insert(creature, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
                     blocks.list.clear();
                 }
                 for offset in [0.0, 15.0] {

@@ -706,6 +706,9 @@ impl MagicEffectDef {
     /// "FX Persist": the effect shader's persistent part shows while the effect lasts
     /// [documented: xEdit MGEF flags; GECK wiki EffectShader].
     pub const FX_PERSIST: u32 = 1 << 10;
+    /// "Display Name Only": a Script effect, which shows nothing by default, shows its
+    /// name [documented: GECK wiki Base Effect; schema `gameplay.json` MGEF flags bit 13].
+    pub const DISPLAY_NAME_ONLY: u32 = 1 << 13;
     /// "No Death Dispel": the effect goes on after its target dies [documented: xEdit
     /// MGEF flags; hypothesis: without it the effect ends at the death,
     /// docs/spec-notes/hit-effects.md §4].
@@ -713,6 +716,13 @@ impl MagicEffectDef {
 
     pub fn has(&self, flag: u32) -> bool {
         self.flags & flag != 0
+    }
+
+    /// Whether the interface names this effect where it shows no value: a Script effect
+    /// flagged Display Name Only (Psycho's "Damage +25%", Cateye's "Low-Light Vision")
+    /// [documented: GECK wiki Base Effect; #3119].
+    pub fn shows_name(&self) -> bool {
+        self.archetype == ARCHETYPE_SCRIPT && self.has(Self::DISPLAY_NAME_ONLY)
     }
 }
 
@@ -818,6 +828,47 @@ impl ActorDef {
     /// (`Game::keeps_out_of_water`); one with none of the three flags is left as it is.
     pub fn keeps_out_of_water(&self) -> bool {
         (self.walks || self.flies) && !self.swims
+    }
+
+    /// Reconstruct the parsed `ACBS` flag bits from this `ActorDef` (used when a
+    /// synthetic fixture populates `GameData::actors` without raw `record_fields`).
+    pub(crate) fn authored_acbs_flags(&self) -> u32 {
+        use crate::actor_values::acbs;
+        let npc = &self.sig == b"NPC_";
+        let crea = &self.sig == b"CREA";
+        let mut bits = 0u32;
+        let mut set = |on: bool, bit: u32| {
+            if on {
+                bits |= 1 << bit;
+            }
+        };
+        set(npc && self.female, acbs::FEMALE);
+        set(self.essential, acbs::ESSENTIAL);
+        set(self.respawn, acbs::RESPAWN);
+        set(npc && self.autocalc, acbs::AUTOCALC);
+        set(crea && self.swims, acbs::SWIMS);
+        set(crea && self.flies, acbs::FLIES);
+        set(crea && self.walks, acbs::WALKS);
+        set(self.pc_level_mult, acbs::PC_LEVEL_MULT);
+        set(self.no_low_level, acbs::NO_LOW_LEVEL);
+        set(self.no_blood_spray, acbs::NO_BLOOD_SPRAY);
+        set(self.no_blood_decal, acbs::NO_BLOOD_DECAL);
+        set(crea && self.no_head, acbs::NO_HEAD);
+        set(crea && self.no_right_arm, acbs::NO_RIGHT_ARM);
+        set(crea && self.no_left_arm, acbs::NO_LEFT_ARM);
+        set(crea && self.no_combat_in_water, acbs::NO_COMBAT_IN_WATER);
+        set(self.no_vats_melee, acbs::NO_VATS_MELEE);
+        set(crea && self.allow_pc_dialogue, acbs::ALLOW_PC_DIALOGUE);
+        set(crea && self.cant_open_doors, acbs::CANT_OPEN_DOORS);
+        set(crea && self.immobile, acbs::IMMOBILE);
+        set(npc && self.autocalc_service, acbs::AUTOCALC_SERVICE);
+        set(self.no_knockdowns, acbs::NO_KNOCKDOWNS);
+        set(self.not_pushable, acbs::NOT_PUSHABLE);
+        set(crea && self.allow_pickpocket, acbs::ALLOW_PICKPOCKET);
+        set(crea && self.is_ghost, acbs::IS_GHOST);
+        set(self.no_head_track, acbs::NO_HEAD_TRACK);
+        set(crea && self.invulnerable, acbs::INVULNERABLE);
+        bits
     }
 }
 
@@ -959,10 +1010,11 @@ pub struct GameData {
     /// The top-level topics of type Topic, in the order they are offered: priority,
     /// highest first, then record order ([`TopicDef::order`]).
     pub top_level: Vec<FormId>,
-    /// The special topics GREETING and GOODBYE, by Editor ID [documented: GECK wiki
-    /// Topics Tab and Conversation Tab, owner export].
+    /// The special topics GREETING, GOODBYE and SpeechChallengeFailure, by Editor ID
+    /// [documented: GECK wiki Topics Tab and Conversation Tab, owner export].
     pub greeting: Option<FormId>,
     pub goodbye: Option<FormId>,
+    pub speech_challenge_failure: Option<FormId>,
     /// PACK begin / end / change result scripts.
     pub packages: HashMap<FormId, [Option<UnitId>; 3]>,
     /// Patrol points' result scripts (REFR, after XPPA), run when a patrolling actor
@@ -1007,6 +1059,9 @@ pub struct GameData {
     /// The name the player sees (FULL) of every winning record that has one.
     pub full_names: HashMap<FormId, String>,
     pub sigs: HashMap<FormId, [u8; 4]>,
+    /// Lazy cache for [`GameData::forms_of_type`], keyed by form type code, populated on
+    /// first query so repeat `GetLoadedTypeArray` calls avoid scanning all `sigs` [design].
+    forms_by_type_cache: std::sync::RwLock<HashMap<i32, Vec<FormId>>>,
     /// The decoded subrecords of the record types JIP's trait getters read
     /// ([`FIELD_SIGS`]; jip-records.md), enums as their numbers, decoded on first use.
     pub record_fields: RecordFields,
@@ -1016,6 +1071,11 @@ pub struct GameData {
     pub ini_texts: Vec<String>,
     /// Placed references whose base runs a script, by cell, in FormID order.
     pub scripted_by_cell: BTreeMap<FormId, Vec<FormId>>,
+    /// Placed actors whose base has no script of its own but may run one through its
+    /// template chain (template flag "Script", any leveled pick), by cell, in FormID
+    /// order ([`GameData::script_through_template`]). The lifecycle scheduler reads this
+    /// index for OnLoad and OnReset (docs/spec-notes/scripts.md §7.1).
+    pub template_scripted_by_cell: BTreeMap<FormId, Vec<FormId>>,
     /// REPU DATA: the reputation's scale (maximum fame or infamy).
     pub reputations: HashMap<FormId, f32>,
     /// REPU FULL: the reputation's name as the player sees it.
@@ -1071,6 +1131,20 @@ pub struct GameData {
     /// Cells with an owner, the Public place flag or the Off Limits form flag
     /// (`crate::crime::CellDef`).
     pub cells: HashMap<FormId, crate::crime::CellDef>,
+    /// Whether `Data\NVSE\Plugins\hNVSE.ini` enabled `[Main] bMergeRegionLists=1` at
+    /// load time. Read once at load (never re-read after script writes) so script queries
+    /// and world consumers always agree [documented: hNVSE 1.2 (Nexus Mods ID 85748,
+    /// `https://www.nexusmods.com/newvegas/mods/85748`) public changelog and shipped
+    /// `Data\NVSE\Plugins\hNVSE.ini` comments ("Force-merges cell region lists (XCLR
+    /// subrecord in xEdit) during loading"); DLL/PDB/source not consulted].
+    pub hnvse_merge_region_lists: bool,
+    /// Union of `CELL` `XCLR` region FormIDs across load-order overrides for overridden
+    /// exterior cells (overriding plugin first, duplicates removed), populated lazily via
+    /// [`GameData::enable_hnvse_region_merge`] ONLY when `hNVSE.ini` enables
+    /// `[Main] bMergeRegionLists=1` at load time so startup cost is zero when absent or
+    /// disabled [observed: hNVSE 120 on 188TradingPost (`0x000DDF1C`) with a test
+    /// override ESP; design: skipping interior cells and deleted overrides].
+    pub merged_cell_regions: HashMap<FormId, Vec<FormId>>,
     /// XRNK of placed references: the faction rank that owns them (with an XOWN faction).
     pub owner_ranks: HashMap<FormId, i32>,
     pub destructibles: HashMap<FormId, DestructionDef>,
@@ -1095,6 +1169,10 @@ pub struct GameData {
     /// TACT: the record-header flags of every talking activator (radio stations: the
     /// Continuous Broadcast bit, `crate::radio`; docs/spec-notes/radio.md §2).
     pub station_flags: HashMap<FormId, u32>,
+    /// TACT VNAM: each talking activator's voice type [documented: xEdit TACT "Voice
+    /// Type"; schema `placed.json`], for GetIsVoiceType and the voice gate
+    /// (`Game::voice_type_of`; #3060: The Pitt's Ashur intercom, DLC01RaiderMaleColdVoice).
+    pub talking_voices: HashMap<FormId, FormId>,
     /// PERK: perks and traits ([`PerkDef`]).
     pub perks: HashMap<FormId, PerkDef>,
     /// AVIF: the name, short name, description and icon of each actor value
@@ -1832,6 +1910,42 @@ impl GameData {
         Self::build_with(lo, schema, table, functions, refs, false)
     }
 
+    /// Enable `hNVSE.ini` `[Main] bMergeRegionLists=1` merging and compute
+    /// [`GameData::merged_cell_regions`] for overridden exterior `CELL`s.
+    ///
+    /// Called only at load time when `hNVSE.ini` enables merging, so unmodded vanilla
+    /// and disabled loads pay zero startup cost [design].
+    pub fn enable_hnvse_region_merge(&mut self, lo: &LoadOrder, schema: &Schema) {
+        self.hnvse_merge_region_lists = true;
+        self.merged_cell_regions = lo
+            .index
+            .iter()
+            .filter_map(|(&g, defs)| {
+                if defs.len() <= 1 {
+                    return None;
+                }
+                let last = defs.last()?;
+                let win = lo.records[last.plugin as usize][last.ordinal as usize];
+                if &win.header.sig != b"CELL" {
+                    return None;
+                }
+                let regions = fnv_world::audio::cell_regions_merged(lo, schema, g, true);
+                Some((FormId(g), regions.into_iter().map(FormId).collect()))
+            })
+            .collect();
+    }
+
+    /// Read `Data\NVSE\Plugins\hNVSE.ini` bytes once at load time and, only if
+    /// `[Main] bMergeRegionLists=1` is enabled, populate [`GameData::merged_cell_regions`].
+    pub fn load_hnvse_region_merge(&mut self, lo: &LoadOrder, schema: &Schema, ini_bytes: Option<&[u8]>) -> bool {
+        let enabled = ini_bytes
+            .is_some_and(|bytes| fnv_world::audio::parse_hnvse_merge_region_lists(&String::from_utf8_lossy(bytes)));
+        if enabled {
+            self.enable_hnvse_region_merge(lo, schema);
+        }
+        enabled
+    }
+
     /// [`GameData::build`] without its shortcuts, for a test to compare with it
     /// (tests/build_shortcuts.rs, #1732): every record is read and its subrecords copied, the
     /// source compile runs and is put in before the records are read, and units found by
@@ -1897,6 +2011,20 @@ impl GameData {
         let form_flags: HashMap<FormId, u32> = winners.iter().filter(|(_, _, r)| r.header.flags != 0).map(|&(g, _, r)| (FormId(g), r.header.flags)).collect();
         let record_fields = RecordFields::new(schema, winners.iter().filter(|(_, _, r)| FIELD_SIGS.contains(&r.header.sig)).map(|&(g, _, r)| (FormId(g), r.clone())));
         let station_flags: HashMap<FormId, u32> = winners.iter().filter(|w| &w.2.header.sig == b"TACT").map(|w| (FormId(w.0), w.2.header.flags)).collect();
+        let talking_voices: HashMap<FormId, FormId> = winners
+            .iter()
+            .filter(|w| &w.2.header.sig == b"TACT")
+            .filter_map(|&(g, pi, r)| {
+                let mut local = None;
+                r.visit_subrecords(|sig, data| {
+                    if sig == b"VNAM" && local.is_none() {
+                        local = data.get(0..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    }
+                })
+                .ok()?;
+                Some((FormId(g), FormId(lo.to_global(pi, local.filter(|&l| l != 0)?)?)))
+            })
+            .collect();
         clock.lap("form flags, record field handles");
         let radiation_markers = crate::radiation::markers(refs);
         clock.lap("radiation markers");
@@ -1921,6 +2049,7 @@ impl GameData {
             top_level: Vec::new(),
             greeting: None,
             goodbye: None,
+            speech_challenge_failure: None,
             packages: HashMap::new(),
             patrol_scripts: HashMap::new(),
             package_defs: HashMap::new(),
@@ -1942,9 +2071,11 @@ impl GameData {
             form_flags,
             full_names: HashMap::new(),
             sigs: HashMap::new(),
+            forms_by_type_cache: std::sync::RwLock::new(HashMap::new()),
             ini_texts: Vec::new(),
             record_fields,
             scripted_by_cell: BTreeMap::new(),
+            template_scripted_by_cell: BTreeMap::new(),
             reputations: HashMap::new(),
             reputation_names: HashMap::new(),
             challenges: HashMap::new(),
@@ -1968,6 +2099,8 @@ impl GameData {
             faction_flags: HashMap::new(),
             faction_reputations: HashMap::new(),
             cells: HashMap::new(),
+            hnvse_merge_region_lists: false,
+            merged_cell_regions: HashMap::new(),
             owner_ranks: HashMap::new(),
             destructibles: HashMap::new(),
             weapon_skills: HashMap::new(),
@@ -1978,6 +2111,7 @@ impl GameData {
             idle_children: HashMap::new(),
             image_modifiers: HashMap::new(),
             station_flags,
+            talking_voices,
             perks: HashMap::new(),
             actor_value_infos: HashMap::new(),
             recipes: HashMap::new(),
@@ -2371,10 +2505,22 @@ impl GameData {
         d.top_level = top.into_iter().map(|t| t.form).collect();
         d.greeting = d.by_edid("GREETING").filter(|t| d.topic_defs.contains_key(t));
         d.goodbye = d.by_edid("GOODBYE").filter(|t| d.topic_defs.contains_key(t));
+        d.speech_challenge_failure = d.by_edid(crate::dialogue::SPEECH_CHALLENGE_FAILURE).filter(|t| d.topic_defs.contains_key(t));
         clock.lap("topics ordered and linked");
+        // An actor whose base takes its script from a template (template flag "Script")
+        // runs the template's script, its leveled pick's through a list [documented: GECK
+        // wiki Template Data, "Use Script: Uses the Script of the ActorBase";
+        // `Game::ref_script`]. Those whose base has no script of its own are kept apart:
+        // they get OnLoad and OnReset, so the leveled spawns' placeholder
+        // `VCrILikeOblivionChancedSpawns` kills itself as its cell loads
+        // (docs/spec-notes/dead-on-spawn.md §4.1, #3228).
+        let mut through_template: HashMap<FormId, bool> = HashMap::new();
         for (id, p) in &refs.refs {
-            if let (Some(cell), Some(_)) = (p.cell, d.script_of_base(p.base)) {
+            let Some(cell) = p.cell else { continue };
+            if d.script_of_base(p.base).is_some() {
                 d.scripted_by_cell.entry(cell).or_default().push(*id);
+            } else if *through_template.entry(p.base).or_insert_with(|| d.script_through_template(p.base)) {
+                d.template_scripted_by_cell.entry(cell).or_default().push(*id);
             }
         }
         clock.lap("scripted references by cell");
@@ -2392,6 +2538,20 @@ impl GameData {
         self.scripts.contains_key(&s).then_some(s)
     }
 
+    /// Whether a reference placed with `base`, which has no script of its own, may run
+    /// one through its template chain: `base` is a leveled actor list placed directly, or
+    /// an actor with the template flag "Script", and an actor its chain can reach with
+    /// that flag through any leveled pick has a script (an end of the chain, or one on
+    /// the way that is kept when its list yields no entry;
+    /// [`GameData::template_chain_any_pick`]). `Game::ref_script` reads the actual pick.
+    pub fn script_through_template(&self, base: FormId) -> bool {
+        let templated = self.actors.get(&base).is_some_and(|a| a.template_script && a.template.is_some());
+        if !templated && !self.leveled_actors.contains_key(&base) {
+            return false;
+        }
+        self.template_chain_any_pick(base, |a| a.template_script).into_iter().any(|s| s != base && self.script_of_base(s).is_some())
+    }
+
     pub fn script(&self, script: FormId) -> Option<&Compiled> {
         self.scripts.get(&script).map(|&u| &self.units[u])
     }
@@ -2405,6 +2565,43 @@ impl GameData {
             None => Vec::new(),
         };
         idx.into_iter().filter_map(|i| self.load_order.get(usize::from(i)).cloned()).collect()
+    }
+
+    /// Whether `form` is overridden by at least one plugin after its defining plugin in
+    /// the load order.
+    pub fn is_form_overridden(&self, form: FormId) -> bool {
+        self.form_overrides.get(&form).is_some_and(|v| v.len() > 1)
+    }
+
+    /// Whether `form` is overridden by a plugin loaded after `caller_plugin`
+    /// (`IsFormOverridden` [documented: GECK wiki `IsFormOverridden`, "overridden by a
+    /// plugin lower in the load order than the calling script"]).
+    ///
+    /// Returns `false` when `caller_plugin` is empty or not in `load_order` (runtime
+    /// scripts such as console, `CompileScript`, or Script Runner have no later plugin in
+    /// the load order [observed: `jg_01_form_override_index_edge`, `GetFormOverrideIndex`
+    /// `5` with `IsFormOverridden` `0`]).
+    pub fn is_form_overridden_after(&self, form: FormId, caller_plugin: &str) -> bool {
+        if caller_plugin.is_empty() {
+            return false;
+        }
+        let Some(caller_idx) = self.load_order.iter().position(|l| l.eq_ignore_ascii_case(caller_plugin)) else {
+            return false;
+        };
+        self.form_overrides.get(&form).is_some_and(|v| v.len() > 1 && v.last().copied().is_some_and(|win| usize::from(win) > caller_idx))
+    }
+
+    /// The load-order index of the winning (last) plugin that defines or overrides
+    /// `form` (`GetFormOverrideIndex`), or `None` when `form` is not known from any
+    /// plugin in `GameData`.
+    pub fn form_override_index(&self, form: FormId) -> Option<u8> {
+        if let Some(last) = self.form_overrides.get(&form).and_then(|v| v.last().copied()) {
+            return Some(last);
+        }
+        if (form.0 >> 24) < 0xFE && self.sig(form).is_some() {
+            return Some((form.0 >> 24) as u8);
+        }
+        None
     }
 
     pub fn by_edid(&self, edid: &str) -> Option<FormId> {
@@ -2441,6 +2638,11 @@ impl GameData {
     /// Fists 1F4, then FalloutNV.esm's WEAP records as the file has them, the last
     /// plugin's last; hypothesis: the low forms' order].
     pub fn forms_of_type(&self, code: i32) -> Vec<FormId> {
+        if let Ok(cache) = self.forms_by_type_cache.read() {
+            if let Some(hit) = cache.get(&code) {
+                return hit.clone();
+            }
+        }
         let mut out: Vec<FormId> = self.sigs.iter().filter(|(_, s)| crate::functions::items::form_type_code(s) == Some(code)).map(|(&f, _)| f).collect();
         out.sort_by_key(|f| {
             if f.0 < 0x800 {
@@ -2452,6 +2654,9 @@ impl GameData {
                 }
             }
         });
+        if let Ok(mut cache) = self.forms_by_type_cache.write() {
+            cache.insert(code, out.clone());
+        }
         out
     }
 

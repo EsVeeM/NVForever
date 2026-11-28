@@ -21,6 +21,11 @@ pub struct Jip3State {
     pub jg_handlers: Vec<(JgEvent, XVal, Option<FormId>)>,
     /// FreezeTime's mode: game time stands still (`Game::tick`).
     pub time_frozen: bool,
+    /// The quantized game clock at the last RenderUpdate dispatch: its handlers'
+    /// GetSecondsPassed is the time since (docs/spec-notes/jip-callback-clock.md).
+    pub render_clock: Option<f64>,
+    /// Transient `RefreshItemsList` request for the engine's open item/recipe menu.
+    pub refresh_items_list: bool,
 }
 
 /// The JohnnyGuitar events whose handlers this file keeps.
@@ -67,7 +72,9 @@ fn facing(x: f32, z: f32) -> [f32; 3] {
     [z.sin() * x.cos(), z.cos() * x.cos(), -x.sin()]
 }
 
-/// The default reach of a cast with no range given [hypothesis].
+/// The default reach of a cast with no `maxRange` given (`GetPointRayCastPos`: `50_000.0`
+/// [observed: 2026-11-24, `w6_02_point_raycast_miss_and_range`]; `GetRayCastPos` /
+/// `GetRayCastRef` remain [hypothesis]).
 const RAY_REACH: f32 = 50_000.0;
 
 impl Game<'_> {
@@ -76,6 +83,17 @@ impl Game<'_> {
     /// RenderUpdate) [documented: the SetJohnnyOn…EventHandler pages; hypothesis: the
     /// arguments].
     pub(crate) fn jg_event(&mut self, ev: JgEvent, subject: Option<FormId>) {
+        // A RenderUpdate handler runs every frame as a function, with no script instance
+        // of its own: its GetSecondsPassed (and its nested calls') is the game-clock time
+        // since the previous dispatch, as a main-loop callback's (jip-callback-clock.md)
+        // [hypothesis: B42 True Leaning eases its lean by GetSecondsPassed in its handler;
+        // observed: mods_reference ln_B42Leaning.txt]. A clock that went back (another
+        // session) gives 0.
+        let seconds = (ev == JgEvent::RenderUpdate).then(|| {
+            let now = crate::functions::clock_now(self.time);
+            let last = self.gaps.jip3.render_clock.replace(now);
+            last.map_or(0.0, |l| (now - l).max(0.0))
+        });
         if self.gaps.jip3.jg_handlers.iter().all(|(e, _, _)| *e != ev) {
             return;
         }
@@ -83,14 +101,14 @@ impl Game<'_> {
         for (f, filter) in hs {
             let pass = match (filter, subject) {
                 (None, _) => true,
-                (Some(l), Some(s)) => l == s || crate::functions::list_members(self, l).contains(&s),
+                (Some(l), Some(s)) => l == s || crate::functions::base_of(self, s) == Some(l) || crate::functions::list_members(self, l).contains(&s),
                 (Some(_), None) => false,
             };
             if !pass {
                 continue;
             }
             let args = subject.map(|s| vec![XVal::Ref(s.0)]).unwrap_or_default();
-            if let Err(error) = self.run_function(&f, None, args, None, RunCtx::default()) {
+            if let Err(error) = self.run_function_with_seconds(&f, None, args, None, (RunCtx::default(), seconds)) {
                 self.handler_failed("JohnnyGuitar event handler".into(), error);
             }
         }
@@ -102,6 +120,17 @@ impl Game<'_> {
         if outside {
             self.gaps.jip3.last_exterior_door = Some(door);
         }
+    }
+
+    /// Whether a script has requested `RefreshItemsList` since the engine last consumed it.
+    pub fn refresh_items_list_pending(&self) -> bool {
+        self.gaps.jip3.refresh_items_list
+    }
+
+    /// Consume a pending `RefreshItemsList` request (one-shot: returns `true` once, then
+    /// `false` until a script calls `RefreshItemsList` again).
+    pub fn take_refresh_items_list(&mut self) -> bool {
+        std::mem::take(&mut self.gaps.jip3.refresh_items_list)
     }
 }
 
@@ -219,12 +248,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let flags = crate::nvse::record_value(g, b, "ACBS", "template_flags").and_then(|v| v.num().ok()).unwrap_or(0.0) as u64;
             yes(flags & (num(args, 0, 0.0) as u64) != 0)
         }
-        // The base's Immobile flag (ACBS bit 23) [documented: GetIsImmobile, "incapable of
+        // The base's Immobile flag (CREA ACBS bit 23) [documented: GetIsImmobile, "incapable of
         // moving"; the bit, the schema's ACBS flags].
         "getisimmobile" => {
-            let Some(b) = form(args, 0).or_else(|| subject.map(|r| crate::functions::base_of(g, r).unwrap_or(r))) else { return Some(Ok(zero)) };
-            let flags = crate::nvse::record_value(g, b, "ACBS", "flags").and_then(|v| v.num().ok()).unwrap_or(0.0) as u64;
-            yes(flags & (1 << 23) != 0)
+            let Some(b) = form(args, 0).or(subject).map(|r| g.actor_flags_target(r)) else { return Some(Ok(zero)) };
+            if g.data.sig(g.unclone(b)) == Some(*b"NPC_") {
+                return Some(Ok(zero));
+            }
+            yes(g.actor_base_flags_raw(b) & (1 << crate::actor_values::acbs::IMMOBILE) != 0)
         }
         // LU `list`: the calling actor's race is in the form list [documented: IsRaceInList].
         "israceinlist" => {
@@ -252,59 +283,108 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let p = g.top_menu().and_then(|c| g.menu_picks(c).selected);
             pick_val(g, p)
         }
-        // `quest seconds`: the quest's script runs after `seconds` more (0: next frame)
-        // [documented: SetDelayElapsed; hypothesis: it returns the seconds given].
+        // `quest seconds`: the quest's script runs after `seconds` more (0: next frame);
+        // returns `0` (not `seconds`) [documented: SetDelayElapsed; observed 2026-11-24:
+        // Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 10 official base
+        // masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging copy
+        // (read-only `PrintToConsole` probe; zero writes to game install or Saves),
+        // committed probe `w6t2_31_xnvse_items_ammo_rounds_and_ingrid`
+        // (`tools/capture/nvse/catalogs/wave6_t2_set_delay_elapsed.json`):
+        // `PROBE|w6t2_31_xnvse_items_ammo_rounds_and_ingrid|ammo(u=0,0=0,5=0)|grid(def=1,0=1)|del=0.00|tf(ref=0,arg=0)`;
+        // zero DLL, PDB, or third-party source consulted].
         "setdelayelapsed" => {
             let Some(q) = form(args, 0) else { return Some(Ok(zero)) };
             let secs = num(args, 1, 0.0).max(0.0);
             let delay = g.quests.get(&q).and_then(|s| s.delay).or_else(|| g.data.quests.get(&q).map(|d| d.script_delay())).unwrap_or(0.0);
             let s = g.quest(q);
             s.since_run = (delay - secs).max(0.0);
-            XVal::Num(secs)
+            zero
         }
-        // The open menu's item list is drawn afresh each frame here [design: nothing to
-        // refresh] [documented: RefreshItemsList].
-        "refreshitemslist" => zero,
-        // `mode`: 0 god mode (1 while on), 1 the actors' AI (1 while it runs, 0 after
-        // `tai`) [documented: GetDebugModeState; observed: jip3a, 0 then 1 across `tgm`,
-        // 1 then 0 then 1 across `tai`; hypothesis: 2 combat AI, 3 collision, 4 borders
-        // read 0].
+        // Request that the engine rebuild the open item/recipe menu's displayed rows on
+        // the next UI sync without closing the menu [documented: RefreshItemsList].
+        "refreshitemslist" => {
+            g.gaps.jip3.refresh_items_list = true;
+            zero
+        }
+        // `mode`: 0 god mode (1 while on), 1 actors' AI (1 while it runs, 0 after `tai`),
+        // 2 combat AI (1 by default while enabled, matching mode 1), 3 collision (0 by
+        // default), 4 borders (0 by default), out-of-range modes 0 [documented:
+        // GetDebugModeState; observed: jip3a, 0 then 1 across `tgm`, 1 then 0 then 1
+        // across `tai`; observed 2026-11-24: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9
+        // + JIP LN 57.30, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`),
+        // isolated clean-room staging copy (read-only `PrintToConsole` probe; zero writes
+        // to game install or Saves), committed probe
+        // `w6t2_24_jip_fall_time_and_is_in_air_edges`
+        // (`tools/capture/nvse/catalogs/wave6_t2_debug_mode_state.json`):
+        // `PROBE|w6t2_24_jip_fall_time_and_is_in_air_edges|dbg(0,1,1,0,0,0,tgm=1)|fall=0.952,air=0`;
+        // zero DLL, PDB, or third-party source consulted; hypothesis: toggling `tcai`,
+        // `tcl`, or `tb` at runtime is not yet tracked in `Toggles`].
         "getdebugmodestate" => match num(args, 0, -1.0) as i64 {
             0 => yes(g.toggles.god_mode),
             1 => yes(!g.toggles.actors_ai_off),
+            2 => yes(true),
             _ => zero,
         },
-        // `xVar yVar zVar [local]`: the reference's angles in degrees [documented:
-        // GetAngleEx; hypothesis: local and global are the same for an unparented
-        // reference].
+        // `xVar yVar zVar [local]`: the reference's Euler angles in degrees; `getLocal=0`
+        // (default) matches `GetAngle`, while `getLocal=1` decomposes the inverse/local
+        // matrix `Rx(-x) * Ry(-y) * Rz(-z)` into ZYX Euler angles [documented: GetAngleEx;
+        // observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24,
+        // `w6_t1_02_angle_ex_and_heading` (`tools/capture/nvse/catalogs/wave6_t1_jip_angles.json`,
+        // `docs/spec-notes/jip-angles-ex.md`)].
         "getangleex" => {
-            let rot = subject.and_then(|r| g.ref_pos_rot(r)).map_or([0.0; 3], |(_, r)| r);
-            let d = |a: f32| f64::from(a.to_degrees());
-            outputs(g, zero, &[d(rot[0]), d(rot[1]), d(rot[2])])
+            let Some((_, rot)) = subject.and_then(|r| g.ref_pos_rot(r)) else {
+                return Some(Ok(outputs(g, zero, &[])));
+            };
+            let local = num(args, 0, 0.0) != 0.0;
+            let deg = if local {
+                local_euler_degrees(rot)
+            } else {
+                [f64::from(rot[0].to_degrees()), f64::from(rot[1].to_degrees()), f64::from(rot[2].to_degrees())]
+            };
+            outputs(g, zero, &deg)
         }
         // `x0 y0 z0 x1 y1 z1 → pitch heading`: the angles, in degrees, of the way from the
-        // first point to the second, pitch positive down as references' [documented:
-        // GetAnglesBetweenPoints; hypothesis: the signs and the 0..360 heading].
+        // first point to the second — pitch positive UP (`+Z`), heading counter-clockwise
+        // from north (`+Y`) in `(-180, 180]` (`E = -90`, `W = +90`, `S = +180`), the right-handed Euler
+        // `Rz(heading) * Rx(pitch) * +Y` [documented: GetAnglesBetweenPoints; observed:
+        // Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24,
+        // `w6_t1_01_angles_between_points` (`tools/capture/nvse/catalogs/wave6_t1_jip_angles.json`,
+        // `docs/spec-notes/jip-angles-ex.md`)].
         "getanglesbetweenpoints" => {
             let p: Vec<f64> = (0..6).map(|k| num(args, k, 0.0)).collect();
-            let (dx, dy, dz) = (p[3] - p[0], p[4] - p[1], p[5] - p[2]);
-            let pitch = (-dz).atan2(dx.hypot(dy)).to_degrees();
-            let heading = dx.atan2(dy).to_degrees().rem_euclid(360.0);
+            let [pitch, heading] = angles_between_points([p[0], p[1], p[2]], [p[3], p[4], p[5]]);
             outputs(g, zero, &[pitch, heading])
         }
-        // `x y z pitch heading → x y z [flags] [range]`: where a cast from the point the way
-        // of the angles (degrees) first meets the scene; 0 for no hit [documented:
-        // GetPointRayCastPos; hypothesis: the second angle is the heading, the collision
-        // flags not told apart].
+        // `x y z rotX rotZ → x y z [flags] [range]`: casts from `(x, y, z)` along
+        // right-handed Euler `Rz(rotZ) · Rx(rotX) · +Y` (`[-sin(rotZ)·cos(rotX),
+        // cos(rotZ)·cos(rotX), sin(rotX)]`, i.e. `facing(-rotX, -rotZ)` — pitch positive
+        // up, yaw counter-clockwise from +Y). Returns `1` on both geometry hits and
+        // open-sky misses, writing the hit point on hit or `origin + dir * reach` on
+        // miss; omits `maxRange` → `50_000.0`, while explicit `0` writes `origin` and
+        // explicit `-1` casts `-1` unit along `-dir`; `collisionFlag` `0`/`1`/`6`/`-1`
+        // hit terrain and actors, while `8`/`19` hit terrain and interior statics while
+        // skipping actors [documented: GECK wiki GetPointRayCastPos; observed: 2026-11-24,
+        // FNV 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, committed probes
+        // `w6_01_point_raycast_angles`, `w6_02_point_raycast_miss_and_range`, and
+        // `w6_03_point_raycast_collision_flags` in
+        // `tools/capture/nvse/catalogs/wave6_point_raycast.json`; see
+        // `docs/spec-notes/jip-point-raycast.md`]. Routing `8 | 19` through
+        // `CastKind::CameraClearance` (also excluding dynamic clutter) and unprobed
+        // flags through `CastKind::World`, plus returning `1` headless without a physics
+        // caster, remain [design] / [hypothesis].
         "getpointraycastpos" => {
             let o = [num(args, 0, 0.0) as f32, num(args, 1, 0.0) as f32, num(args, 2, 0.0) as f32];
-            let dir = facing((num(args, 3, 0.0) as f32).to_radians(), (num(args, 4, 0.0) as f32).to_radians());
-            let reach = Some(num(args, 6, 0.0) as f32).filter(|r| *r > 0.0).unwrap_or(RAY_REACH);
+            let dir = facing(-(num(args, 3, 0.0) as f32).to_radians(), -(num(args, 4, 0.0) as f32).to_radians());
+            let flag = num(args, 5, 0.0) as i64;
+            let kind = match flag {
+                8 | 19 => crate::ray::CastKind::CameraClearance,
+                _ => crate::ray::CastKind::World,
+            };
+            let reach = num(args, 6, f64::from(RAY_REACH)) as f32;
             let to = [o[0] + dir[0] * reach, o[1] + dir[1] * reach, o[2] + dir[2] * reach];
-            match crate::ray::cast_hit(o, to, crate::ray::CastKind::World) {
-                Some(h) => outputs(g, XVal::Num(1.0), &[f64::from(h.point[0]), f64::from(h.point[1]), f64::from(h.point[2])]),
-                None => outputs(g, zero, &[0.0, 0.0, 0.0]),
-            }
+            let hit = (reach != 0.0).then(|| crate::ray::cast_hit(o, to, kind)).flatten();
+            let pt = hit.map_or(to, |h| h.point);
+            outputs(g, XVal::Num(1.0), &[f64::from(pt[0]), f64::from(pt[1]), f64::from(pt[2])])
         }
         // `xGlobal yGlobal zGlobal [offset] [flags] [node] [range]` and `[flags] [node]`:
         // a cast from the reference along its facing (an actor from its eyes) [documented:
@@ -403,6 +483,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // `set|remove function flag [filter]`: JohnnyGuitar's handlers kept here
         // (`Game::jg_event`) [documented: the SetJohnnyOn…EventHandler pages].
+        // `XMarker` (`0x0000_003B`) as wildcard filter is [observed 2026-11-24:
+        // `w6t2p2_09_jg_on_dying_all_filters`] for `JgEvent::Dying` and [hypothesis] for
+        // `JgEvent::CompleteQuest` and `JgEvent::ChallengeComplete`.
         "setjohnnyonrendereventhandler" | "setjohnnyonrenderupdateeventhandler" | "setjohnnyondyingeventhandler" | "setjohnnyoncompletequesteventhandler" | "setjohnnyonchallengecompleteeventhandler" => {
             let ev = match name {
                 "setjohnnyondyingeventhandler" => JgEvent::Dying,
@@ -411,7 +494,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 _ => JgEvent::RenderUpdate,
             };
             let Some(f) = args.get(1).cloned() else { return Some(Ok(zero)) };
-            let filter = form(args, 3);
+            let filter = form(args, 3).filter(|&id| id != FormId(0x0000_003B));
             g.gaps.jip3.jg_handlers.retain(|(e, h, l)| !(*e == ev && *h == f && *l == filter));
             if num(args, 0, 1.0) != 0.0 {
                 g.gaps.jip3.jg_handlers.push((ev, f, filter));
@@ -430,5 +513,87 @@ fn pick_val(g: &mut Game, p: Option<crate::game::MenuPick>) -> XVal {
         Some(crate::game::MenuPick::Item { owner, item }) => XVal::Ref(g.temp_ref(owner, item).0),
         Some(crate::game::MenuPick::Form(f)) => XVal::Ref(f.0),
         None => XVal::Ref(0),
+    }
+}
+
+/// `GetAnglesBetweenPoints` `(pitch, heading)` in degrees: pitch up-positive (`+Z`),
+/// heading counter-clockwise from north (`+Y`) in `(-180, 180]` [observed:
+/// `w6_t1_01_angles_between_points`, `docs/spec-notes/jip-angles-ex.md`].
+pub fn angles_between_points(p0: [f64; 3], p1: [f64; 3]) -> [f64; 2] {
+    let (dx, dy, dz) = (p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+    let pitch = dz.atan2(dx.hypot(dy)).to_degrees() + 0.0;
+    let heading = (-dx + 0.0).atan2(dy).to_degrees() + 0.0;
+    [pitch, heading]
+}
+
+/// `GetAngleEx(..., getLocal=1)` Euler angles (degrees) from world radians `rot`: ZYX
+/// decomposition of `Rx(-x) * Ry(-y) * Rz(-z)` [observed:
+/// `w6_t1_02_angle_ex_and_heading`, `docs/spec-notes/jip-angles-ex.md`].
+pub fn local_euler_degrees(rot: [f32; 3]) -> [f64; 3] {
+    let (sx, cx) = (-f64::from(rot[0])).sin_cos();
+    let (sy, cy) = (-f64::from(rot[1])).sin_cos();
+    let (sz, cz) = (-f64::from(rot[2])).sin_cos();
+    let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+    let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+    let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    let mul = |a: [[f64; 3]; 3], b: [[f64; 3]; 3]| {
+        let mut out = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                out[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+            }
+        }
+        out
+    };
+    let m = mul(rx, mul(ry, rz));
+    let ox = m[2][1].atan2(m[2][2]).to_degrees() + 0.0;
+    let oy = (-m[2][0]).clamp(-1.0, 1.0).asin().to_degrees() + 0.0;
+    let oz = m[1][0].atan2(m[0][0]).to_degrees() + 0.0;
+    [ox, oy, oz]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn angles_between_points_matches_observed_jip_vectors() {
+        let cases: [([f64; 3], [f64; 3], [f64; 2]); 14] = [
+            ([0.0, 0.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0]),
+            ([0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, -90.0]),
+            ([0.0, 0.0, 0.0], [-100.0, 0.0, 0.0], [0.0, 90.0]),
+            ([0.0, 0.0, 0.0], [0.0, -100.0, 0.0], [0.0, 180.0]),
+            ([0.0, 0.0, 0.0], [0.0, 0.0, 100.0], [90.0, 0.0]),
+            ([0.0, 0.0, 0.0], [0.0, 0.0, -100.0], [-90.0, 0.0]),
+            ([0.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, -45.0]),
+            ([0.0, 0.0, 0.0], [-100.0, 100.0, 0.0], [0.0, 45.0]),
+            ([0.0, 0.0, 0.0], [100.0, -100.0, 0.0], [0.0, -135.0]),
+            ([0.0, 0.0, 0.0], [-100.0, -100.0, 0.0], [0.0, 135.0]),
+            ([0.0, 0.0, 0.0], [0.0, 100.0, 100.0], [45.0, 0.0]),
+            ([0.0, 0.0, 0.0], [0.0, 100.0, -100.0], [-45.0, 0.0]),
+            ([10.0, 20.0, 30.0], [110.0, 20.0, 130.0], [45.0, -90.0]),
+            ([50.0, 50.0, 50.0], [50.0, 50.0, 50.0], [0.0, 0.0]),
+        ];
+        for (p0, p1, want) in cases {
+            let got = angles_between_points(p0, p1);
+            assert!((got[0] - want[0]).abs() < 1e-4 && (got[1] - want[1]).abs() < 1e-4, "{p0:?}->{p1:?}: got {got:?}, want {want:?}");
+        }
+    }
+
+    #[test]
+    fn get_angle_ex_local_matches_observed_rotations() {
+        let cases: [([f32; 3], [f64; 3]); 5] = [
+            ([0.0, 0.0, 5.70], [0.0, 0.0, -5.70]),
+            ([25.0, 0.0, 0.0], [-25.0, 0.0, 0.0]),
+            ([0.0, 0.0, 90.0], [0.0, 0.0, -90.0]),
+            ([30.0, 0.0, 90.0], [0.0, -30.0, -90.0]),
+            ([25.0, 0.0, 315.0], [-18.25, 17.39, 42.19]),
+        ];
+        for (deg, want) in cases {
+            let got = local_euler_degrees(deg.map(f32::to_radians));
+            for i in 0..3 {
+                assert!((got[i] - want[i]).abs() < 0.02, "{deg:?} axis {i}: got {got:?}, want {want:?}");
+            }
+        }
     }
 }

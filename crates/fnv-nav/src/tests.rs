@@ -231,6 +231,34 @@ fn unlinked_navmeshes_are_unreachable_and_ledges_are_opt_in() {
 }
 
 #[test]
+fn a_step_between_unlinked_areas_is_found_where_they_lie_close() {
+    // SSHQ01's shape (#3473): a floor and, 24 units beyond its east edge and 31 below, a
+    // stair top on a navmesh of its own, no link between them.
+    let a = grid(1, [0.0, 0.0], 2, 2, 100.0, &[], flat);
+    let b = grid(2, [224.0, 0.0], 2, 2, 100.0, &[], |_, _| -31.0);
+    let g = graph(&[(a, W), (b, W)]);
+    let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    let to = Place { space: W, pos: [350.0, 50.0, -31.0] };
+    assert!(matches!(g.find_path(from, to, &PathParams::default()), Err(PathError::Unreachable { .. })));
+    let area = |p: Place| g.area[g.locate(p.space, p.pos, 64.0).unwrap() as usize];
+    let (fa, ta) = (area(from), area(to));
+    assert_ne!(fa, ta);
+    let (off, on) = g.step_between(W, fa, ta, 48.0, 48.0).expect("a step");
+    // Off the floor's east edge, onto the lower navmesh, a little way into it.
+    assert!((off[0] - 200.0).abs() < 1e-3 && off[2] == 0.0, "{off:?}");
+    assert!(on[0] > 224.0 && on[0] <= 224.0 + crate::graph::STEP_IN + 1.0 && on[2] == -31.0, "{on:?}");
+    assert_eq!(area(Place { space: W, pos: on }), ta);
+    // From there the way goes on; and both ways are found.
+    assert!(g.find_path(Place { space: W, pos: on }, to, &PathParams::default()).is_ok());
+    assert!(g.step_between(W, ta, fa, 48.0, 48.0).is_some());
+    // Too far apart, too high, or the same area: none.
+    assert!(g.step_between(W, fa, ta, 20.0, 48.0).is_none());
+    assert!(g.step_between(W, fa, ta, 48.0, 30.0).is_none());
+    assert!(g.step_between(W, fa, fa, 48.0, 48.0).is_none());
+    assert!(g.step_between(Space::Interior(9), fa, ta, 48.0, 48.0).is_none());
+}
+
+#[test]
 fn walkers_take_off_from_the_ledge_links_point() {
     let a = grid(1, [0.0, 0.0], 2, 2, 100.0, &[], flat);
     let b = grid(2, [200.0, 0.0], 2, 2, 100.0, &[], |_, _| -100.0);
@@ -399,6 +427,35 @@ fn a_walker_stops_and_faces_a_load_door_before_going_through() {
         }
     }
     panic!("never reached the door");
+}
+
+/// A door on a one-triangle navmesh whose portal lands on the floor's edge, where the
+/// floor's own link leads elsewhere (Lonesome Road's silo lift, 0x0100A556): the floor's
+/// edge is linked back, and a path from the floor goes through the door.
+#[test]
+fn a_one_way_portal_is_linked_back_from_the_edge_it_lands_on() {
+    let inside = Space::Interior(0x77);
+    let mut a = grid(1, [0.0, 0.0], 2, 2, 100.0, &[], flat);
+    let mut b = grid(2, [5000.0, 5000.0], 3, 3, 100.0, &[], |_, _| 50.0);
+    // The patch east of a: one triangle on a's east edge at y 0..100.
+    let (at, ae, p0, p1) = edges_at(&a, 200.0).into_iter().find(|e| e.2[1].max(e.3[1]) <= 100.0).unwrap();
+    let mut patch = NavMeshRecord { form_id: 3, vertices: vec![p1, p0, [260.0, 50.0, 0.0]], triangles: vec![Triangle { v: [0, 1, 2], edges: [-1; 3], flags: 0, cover: 0 }], ..Default::default() };
+    link(&mut patch, 0, 0, 1, at, 0);
+    // a's edge there links, stale, to a triangle of b far off.
+    link(&mut a, at, ae, 2, 0, 0);
+    patch.door_links.push(DoorLink { door: 0xD1, triangle: 0 });
+    b.door_links.push(DoorLink { door: 0xD2, triangle: 0 });
+    let meshes = [(a, W), (patch, W), (b, inside)];
+    let input: Vec<_> = meshes.iter().map(|(m, s)| (m, Some(0), Some(*s))).collect();
+    let mut g = NavGraph::assemble(&input);
+    assert_eq!(g.stats.portals_joined_back, 1);
+    g.join_doors(&input, |door| match door {
+        0xD1 => Some((0xD2, [5050.0, 5030.0, 50.0], 0.5, inside)),
+        0xD2 => Some((0xD1, [240.0, 50.0, 0.0], 3.0, W)),
+        _ => None,
+    });
+    let p = g.find_path(Place { space: W, pos: [20.0, 180.0, 0.0] }, Place { space: inside, pos: [5250.0, 5250.0, 50.0] }, &PathParams::default()).unwrap();
+    assert_eq!(p.legs[0].door.map(|d| d.door), Some(0xD1));
 }
 
 #[test]

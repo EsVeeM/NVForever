@@ -61,7 +61,7 @@ use crate::reflection::{Reflection, WATER_LAYER};
 use crate::river_flow::{surface_flow, FlowDirection};
 use crate::ripples::Ripples;
 use crate::sky::SkyState;
-use crate::world::{bevy_to_game, Streamer, WorldData, WorldRoot};
+use crate::world::{Streamer, WorldData, WorldRoot};
 use bevy::asset::{embedded_asset, load_internal_asset, uuid_handle};
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::system::SystemParam;
@@ -73,9 +73,9 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 use fnv_world::land::{load_land, LandParts, SIDE};
 use fnv_world::sky::{srgb_to_linear, ColorType, Water};
-use fnv_world::{cell_of, CELL_SIZE};
+use fnv_world::CELL_SIZE;
 use nvf_assets::model::ModelCtx;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Height of the noise texture's full range in game units: the record's "noise normals
 /// scale" [hypothesis] times this factor [tuned by eye against in-game screenshots].
@@ -92,16 +92,24 @@ impl Plugin for WaterPlugin {
             .init_resource::<WaterCache>()
             .init_resource::<DistantWater>()
             .init_resource::<WaterRemaps>()
-            .add_systems(
-                Update,
-                (
-                    sync_remaps.before(crate::world::stream),
-                    update_water_sky.after(crate::sky::update_sky),
-                    crate::underwater::underwater_fog.after(crate::sky::update_sky),
-                    distant_water.after(crate::world::stream),
-                ),
-            );
+            .add_plugins(crate::underwater::UnderwaterFogPlugin)
+            .add_systems(PostUpdate, update_shot_rings.run_if(resource_exists::<nvf_play::combat::ShotVisuals>));
+        add_update_systems(app);
     }
+}
+
+pub(crate) fn add_update_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            sync_remaps.before(crate::world::stream),
+            // After streaming and distant water so newly created materials get the
+            // current sky, sun, and water-effects params on their first frame.
+            update_water_sky.after(crate::sky::update_sky).after(crate::world::stream).after(distant_water),
+            // After the LOD chose its chunks this frame (the water covers them).
+            distant_water.after(crate::world::stream).after(crate::lod::update_lod),
+        ),
+    );
 }
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
@@ -122,11 +130,25 @@ pub struct WaterParams {
     /// Shore fade: the depth falloff's start and end in units of water crossed, and 1
     /// when the type has one (`fnv_world::sky::Water::edge_falloff`).
     pub edge: Vec4,
-    /// Bevy y of the water whose drawn pixels are counted ([`WaterMaterial::seen`]), and 1
-    /// while counting (`crate::reflection`, #1060).
+    /// Visibility probe: Bevy y of the plane, whether to count it, and the two 16-bit
+    /// halves of the probe generation (`crate::reflection`, #1060).
     pub seen_plane: Vec4,
     /// Direction toward the outdoor sun (Bevy axes) and daylight strength.
     pub water_sun: Vec4,
+    shot_rings: [ShotRingUniform; MAX_SHOT_RINGS],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+struct ShotRingUniform {
+    /// Game x/y, surface height, and wrapped shader start time plus one. Empty slots are zero.
+    point_time: Vec4,
+    /// Unit projectile direction projected onto the surface, or the axis of a blast's fallout.
+    travel: Vec2,
+    receiver: u32,
+    /// 0 for a bullet, 1 for a heavy projectile crossing, 2 for a blast.
+    kind: u32,
+    /// Horizontal spread and vertical strength of a blast, relative to the authored column.
+    blast_scale: Vec2,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -145,11 +167,9 @@ pub struct WaterMaterial {
     /// R32Float ripple heights (not filterable: the shader interpolates).
     #[texture(5, sample_type = "float", filterable = false)]
     pub ripples: Option<Handle<Image>>,
-    /// One u32 the shader adds to for drawn water pixels at `seen_plane`'s height that no
-    /// opaque surface hides (one pixel in 16), shared by every water material and read back
-    /// by `crate::reflection` (#1060). It only grows (wrapping): water was drawn between
-    /// two readbacks when the value changed. A storage buffer in the fragment stage: the
-    /// desktop adapters NVForever runs on have them; WebGL2 does not [design].
+    /// Shared visibility packet: an atomic fragment count followed by the probe
+    /// generation, source frame and source time written by `crate::reflection`.
+    /// It requires storage buffers in the fragment stage (not available in WebGL2).
     #[storage(6, visibility(fragment))]
     pub seen: Handle<ShaderBuffer>,
 }
@@ -202,6 +222,118 @@ pub struct WaterCache {
     plane: Option<Handle<Mesh>>,
     /// The water-pixel counter ([`WaterMaterial::seen`]), made with the first material.
     seen: Option<Handle<ShaderBuffer>>,
+}
+
+// Keep the newest crossings under automatic fire. The shader stops at the first empty slot.
+const MAX_SHOT_RINGS: usize = 8;
+const SHOT_RING_LIFETIME: f64 = 1.2;
+const BLAST_RING_LIFETIME: f64 = 3.4;
+const BLAST_RING: u32 = 2;
+
+/// Horizontal spread and strength of the surface wave [design].
+/// A deeper blast spreads and weakens as it reaches the surface. An airburst
+/// loses coupling as its height above the water grows.
+fn blast_surface_scale(blast: nvf_play::combat::SurfaceBlast) -> Vec2 {
+    // A conventional frag's 900-unit EXPL radius and a missile's 1000 both
+    // stay in the scaling range (docs/spec-notes/explosion-effects.md).
+    let size = (blast.radius.max(0.0) / 600.0).sqrt().clamp(0.55, 1.8);
+    let depth = (blast.depth / blast.reach.max(1.0)).clamp(-1.0, 1.0);
+    let width = size * (1.0 + 0.15 * depth.max(0.0));
+    let height = size * (1.0 - 0.56 * depth.max(0.0) - 0.75 * (-depth).max(0.0));
+    Vec2::new(width, height)
+}
+
+#[derive(Default)]
+struct ShotRings {
+    // Ordered by birth; the first value is its expiry on the unwrapped clock.
+    live: VecDeque<(f64, ShotRingUniform)>,
+    space: Option<(u32, Option<u32>)>,
+}
+
+impl ShotRings {
+    fn push(&mut self, entry: nvf_play::combat::ShotWaterEntry, now: f64, shader_time: f32) {
+        use nvf_play::combat::WaterImpact;
+        let (kind, lifetime, travel, blast_scale) = match entry.kind {
+            WaterImpact::Blast(blast) => {
+                let axis = Vec2::from_angle((entry.point[0] * 0.013 + entry.point[1] * 0.027 + shader_time).rem_euclid(std::f32::consts::TAU));
+                (BLAST_RING, BLAST_RING_LIFETIME, axis, blast_surface_scale(blast))
+            }
+            WaterImpact::HeavyEntry => (1, SHOT_RING_LIFETIME, Vec3::from_array(entry.direction).truncate(), Vec2::ZERO),
+            WaterImpact::Bullet => (0, SHOT_RING_LIFETIME, Vec3::from_array(entry.direction).truncate(), Vec2::ZERO),
+        };
+        if self.live.len() == MAX_SHOT_RINGS {
+            // A burst of pistol fire must not cut off a grenade's receding wave.
+            if let Some(index) = self.live.iter().position(|(_, ring)| ring.kind != BLAST_RING) {
+                self.live.remove(index);
+            } else if kind == BLAST_RING {
+                self.live.pop_front();
+            } else {
+                return;
+            }
+        }
+        self.live.push_back((now + lifetime, ShotRingUniform {
+            point_time: Vec3::from_array(entry.point).extend(shader_time + 1.0),
+            travel,
+            receiver: entry.receiver,
+            kind,
+            blast_scale,
+        }));
+    }
+
+    fn expire(&mut self, now: f64) {
+        self.live.retain(|(expires, _)| *expires > now);
+    }
+}
+
+/// Combat places each crossing at the waterline when the shot reaches it. The material
+/// only needs its start time: expanding the ring costs no per-frame asset changes.
+#[allow(clippy::too_many_arguments)]
+fn update_shot_rings(
+    time: Res<Time>,
+    graphics: Res<crate::graphics::Graphics>,
+    world: Res<WorldData>,
+    streamer: Res<Streamer>,
+    mut shots: ResMut<nvf_play::combat::ShotVisuals>,
+    mut rings: Local<ShotRings>,
+    cache: Res<WaterCache>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
+) {
+    if rings.live.is_empty() && shots.water_entries.is_empty() {
+        return;
+    }
+    let space = (world.world, streamer.interior);
+    if !graphics.water_effects || rings.space != Some(space) {
+        rings.live.clear();
+        rings.space = Some(space);
+    }
+    let now = time.elapsed_secs_f64();
+    rings.expire(now);
+    if !shots.water_entries.is_empty() {
+        for entry in shots.water_entries.drain(..) {
+            if graphics.water_effects {
+                rings.push(entry, now, time.elapsed_secs_wrapped());
+                let point = entry.point;
+                let name = match entry.kind {
+                    nvf_play::combat::WaterImpact::Bullet => "shot ring",
+                    nvf_play::combat::WaterImpact::HeavyEntry => "heavy entry ring",
+                    nvf_play::combat::WaterImpact::Blast(_) => "blast wave",
+                };
+                debug!("water: {name} at ({:.0}, {:.0}, {:.0})", point[0], point[1], point[2]);
+            }
+        }
+    }
+    let mut packed = [ShotRingUniform::default(); MAX_SHOT_RINGS];
+    for (slot, (_, entry)) in packed.iter_mut().zip(&rings.live) {
+        *slot = *entry;
+    }
+    // This also seeds materials streamed in while a ring is still travelling.
+    for h in cache.materials.values() {
+        if materials.get(h).is_some_and(|m| m.params.shot_rings != packed) {
+            if let Some(mut m) = materials.get_mut(h) {
+                m.params.shot_rings = packed;
+            }
+        }
+    }
 }
 
 impl WaterCache {
@@ -319,8 +451,8 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
         .cache
         .seen
         .get_or_insert_with(|| {
-            let mut b = ShaderBuffer::from(vec![0u32]);
-            b.buffer_usage |= BufferUsages::COPY_SRC;
+            let mut b = ShaderBuffer::from(vec![0u32; 4]);
+            b.buffer_usage |= BufferUsages::COPY_SRC | BufferUsages::COPY_DST;
             buffers.add(b)
         })
         .clone();
@@ -338,9 +470,11 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
     Some(m)
 }
 
-/// Water planes beyond the loaded cells, out to the distant LOD's range: one per cell
-/// whose water surface lies above the lowest point of its landscape (or that has no
-/// landscape). Not for a cell or worldspace flagged No LOD Water. Without them a lake ends at the loaded cells and its LOD bed shows.
+/// Water planes beyond the loaded cells, over the cells of the distant terrain chunks
+/// chosen now ([`LodState::chosen_chunks`]), so the water ends where the terrain does:
+/// one per cell whose water surface lies above the lowest point of its landscape (or that
+/// has no landscape). Not for a cell or worldspace flagged No LOD Water. Without them a
+/// lake ends at the loaded cells and its LOD bed shows.
 #[derive(Resource, Default)]
 pub struct DistantWater {
     /// Per cell: its visible water surface (height, water type), or `None`.
@@ -349,9 +483,27 @@ pub struct DistantWater {
     /// land, `[x0, y0, x1, y1]` in game units ([`DistantWater::wet_area`]).
     wet: HashMap<(i32, i32), [f32; 4]>,
     planes: HashMap<(i32, i32), Entity>,
-    /// Camera cell and loaded-cell count the planes were placed for.
-    built_for: Option<((i32, i32), usize)>,
+    /// The worldspace's cells that can have distant water ([`water_candidates`]), found
+    /// once per worldspace (its FormID).
+    candidates: Option<(u32, BTreeSet<(i32, i32)>)>,
+    /// The candidates under the chosen terrain chunks, loaded or not.
+    want: Vec<(i32, i32)>,
+    /// Worldspace, LOD choice ([`LodState::choice`]) and whether distant water is on, that
+    /// `want` was found for.
+    want_for: Option<WantKey>,
+    /// `want_for` the planes were placed for.
+    built_for: Option<WantKey>,
+    /// Cells of `want` skipped by the read budget ([`SURFACE_READS_PER_FRAME`]), in `want`'s
+    /// order: the only ones the frames after go through while neither the choice nor the
+    /// loaded cells change (#3879: the whole list again was 16,000 cells a frame in Novac).
+    unread: Vec<(i32, i32)>,
+    /// The loaded cells the planes were placed for, sorted ([`loaded_changed`]), and a
+    /// buffer for this frame's.
+    loaded_seen: Vec<(i32, i32)>,
+    loaded_now: Vec<(i32, i32)>,
 }
+
+type WantKey = (u32, u64, bool);
 
 impl DistantWater {
     /// The visible water surface of cell `g` (height, water type), computed on first use.
@@ -394,23 +546,78 @@ impl DistantWater {
         }
         self.surfaces.clear();
         self.wet.clear();
+        self.candidates = None;
+        self.want.clear();
+        self.want_for = None;
         self.built_for = None;
+        self.loaded_seen.clear();
+        self.loaded_now.clear();
     }
+
+    /// The drawn worldspace's [`water_candidates`], found on first use.
+    fn candidates(&mut self, world: &WorldData) -> &BTreeSet<(i32, i32)> {
+        if self.candidates.as_ref().is_none_or(|(w, _)| *w != world.world) {
+            let set = world.index.worldspaces.get(&world.world).map_or_else(BTreeSet::new, |ws| water_candidates(ws, &world.index.cells));
+            self.candidates = Some((world.world, set));
+        }
+        &self.candidates.as_ref().expect("set above").1
+    }
+}
+
+/// Cell `c`'s water surface (height, water type) as distant water would draw it in
+/// worldspace `ws`, before the landscape is looked at. "No LOD Water" on the cell (CELL
+/// DATA bit 3) or the worldspace (WRLD DATA bit 4): no distant water for it [documented:
+/// xEdit flag names]. Zion Canyon sets it on its cells (7 of them had a plane at the 5000
+/// default over a dip), and five worldspaces (Big MT, the Higgs Village and Lucky 38
+/// worlds among them) on the whole world [observed].
+fn lod_water(c: &fnv_world::Cell, ws: &fnv_world::Worldspace) -> Option<(f32, u32)> {
+    if !c.has_water() || c.no_lod_water() || ws.data_flags & 0x10 != 0 {
+        return None;
+    }
+    Some((c.water_surface(ws.default_water_height)?, c.water_type.or(ws.water)?))
+}
+
+/// The grid cells of worldspace `ws` that can have a distant water plane ([`lod_water`]
+/// gives them a surface); whether the water stands above the land is found later, only
+/// for the cells under the chosen terrain chunks ([`DistantWater::surface`]).
+pub fn water_candidates(ws: &fnv_world::Worldspace, cells: &HashMap<u32, fnv_world::Cell>) -> BTreeSet<(i32, i32)> {
+    ws.grid.iter().filter(|(_, id)| cells.get(id).is_some_and(|c| lod_water(c, ws).is_some())).map(|(&g, _)| g).collect()
+}
+
+/// The cells of `candidates` under the terrain chunks `chunks` (a level-`l` chunk at
+/// `(x, y)` covers cells `x..x + l` by `y..y + l`). The chunks do not overlap
+/// ([`crate::lod::select_chunks`]), so no cell comes twice; one range of the set per chunk
+/// column, so cells without water cost nothing.
+pub fn cells_under(chunks: &[crate::lod::Chunk], candidates: &BTreeSet<(i32, i32)>) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    for &(l, x, y) in chunks {
+        for cx in x..x + l {
+            out.extend(candidates.range((cx, y)..(cx, y + l)).copied());
+        }
+    }
+    out
+}
+
+/// Whether the loaded cells differ from `seen` (the set the planes were last placed for,
+/// sorted): `now` is refilled from `loaded` and sorted; when they differ it becomes `seen`.
+/// An exact comparison, so a cell unloading in the same frame another finishes loading is
+/// seen too (the count alone stays the same) [design, #3055 review]; at most the loaded
+/// grid's 25 to 81 cells, in buffers kept between frames.
+pub fn loaded_changed(seen: &mut Vec<(i32, i32)>, now: &mut Vec<(i32, i32)>, loaded: impl Iterator<Item = (i32, i32)>) -> bool {
+    now.clear();
+    now.extend(loaded);
+    now.sort_unstable();
+    if now == seen {
+        return false;
+    }
+    std::mem::swap(seen, now);
+    true
 }
 
 fn visible_surface(world: &WorldData, g: (i32, i32)) -> Option<(f32, u32, [f32; 4])> {
     let c = world.grid_cell(g)?;
     let ws = &world.index.worldspaces[&world.world];
-    // "No LOD Water" on the cell (CELL DATA bit 3) or the worldspace (WRLD DATA bit 4):
-    // no distant water for it [documented: xEdit flag names]. Zion Canyon sets it on its
-    // cells (7 of them had a plane at the 5000 default over a dip), and five worldspaces
-    // (Big MT, the Higgs Village and Lucky 38 worlds among them) on the whole world
-    // [observed].
-    if !c.has_water() || c.no_lod_water() || ws.data_flags & 0x10 != 0 {
-        return None;
-    }
-    let height = c.water_surface(ws.default_water_height)?;
-    let wid = c.water_type.or(ws.water)?;
+    let (height, wid) = lod_water(c, ws)?;
     let (x0, y0) = (g.0 as f32 * CELL_SIZE, g.1 as f32 * CELL_SIZE);
     let mut wet = [x0, y0, x0 + CELL_SIZE, y0 + CELL_SIZE];
     if let Some(land) = c.land {
@@ -443,6 +650,33 @@ fn wet_vertices(heights: &[f32], surface: f32) -> Option<[usize; 4]> {
     b.map(|[c0, r0, c1, r1]| [c0.saturating_sub(1), r0.saturating_sub(1), (c1 + 1).min(SIDE - 1), (r1 + 1).min(SIDE - 1)])
 }
 
+/// What [`walk_with_reads`]' visit did with a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Walked {
+    /// Handled without a surface read.
+    Done,
+    /// Handled with one read of the budget.
+    Read,
+    /// It needs a read and none was left: kept for a later frame.
+    Later,
+}
+
+/// Visits `cells` in order, `visit(cell, may_read)` told whether a surface read is still
+/// within the frame's `reads`; returns the cells it put off ([`Walked::Later`]), in order,
+/// for the frames after to visit instead of the whole list (#3879).
+pub fn walk_with_reads(cells: &[(i32, i32)], reads: usize, mut visit: impl FnMut((i32, i32), bool) -> Walked) -> Vec<(i32, i32)> {
+    let mut used = 0;
+    let mut later = Vec::new();
+    for &c in cells {
+        match visit(c, used < reads) {
+            Walked::Done => {}
+            Walked::Read => used += 1,
+            Walked::Later => later.push(c),
+        }
+    }
+    later
+}
+
 /// The distant water's landscape reads in one frame ([`distant_water`]).
 const SURFACE_READS_PER_FRAME: usize = 12;
 
@@ -453,51 +687,64 @@ pub fn distant_water(
     streamer: Res<Streamer>,
     lod: Res<LodState>,
     root: Query<Entity, With<WorldRoot>>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut dw: ResMut<DistantWater>,
     mut models: ModelCtx,
     mut water: WaterCtx,
+    pace: Res<crate::stream_pace::StreamPace>,
 ) {
-    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
-    let g = bevy_to_game(cam.translation());
-    let centre = cell_of(g.x, g.y);
-    let key = (centre, streamer.loaded.len());
-    if dw.built_for == Some(key) {
+    let Ok(root) = root.single() else { return };
+    let on = lod.enabled && streamer.interior.is_none();
+    let want_key = (world.world, lod.choice(), on);
+    let dwm = &mut *dw;
+    let loaded = loaded_changed(&mut dwm.loaded_seen, &mut dwm.loaded_now, streamer.loaded.keys().copied());
+    // A full pass when the choice or the loaded cells changed; otherwise only the cells
+    // the read budget left for later, if any (#3879).
+    let full = dw.built_for != Some(want_key) || loaded;
+    if !full && dw.unread.is_empty() {
         return;
     }
-    dw.built_for = Some(key);
-    // The cells the LOD covers around the camera (its chunks are 4 cells), minus the
-    // loaded ones (they have their own water).
-    let r = if lod.enabled && streamer.interior.is_none() { lod.radius * 4 + 3 } else { -1 };
-    let want: HashSet<(i32, i32)> = (-r..=r)
-        .flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy)))
-        .filter(|c| !streamer.loaded.contains_key(c))
-        .collect();
-    let gone: Vec<(i32, i32)> = dw.planes.keys().filter(|c| !want.contains(c)).copied().collect();
-    for c in gone {
-        if let Some(e) = dw.planes.remove(&c) {
-            commands.entity(e).despawn();
+    dw.built_for = Some(want_key);
+    let _spending = pace.spending();
+    // Above 60 fps a frame gets the same share of itself (stream_pace.rs).
+    let reads_a_frame = pace.count(SURFACE_READS_PER_FRAME);
+    // The cells with water under the terrain chunks chosen now (none while the LOD is off
+    // or nothing is chosen), redone only when the choice changes.
+    if dw.want_for != Some(want_key) {
+        dw.want_for = Some(want_key);
+        // No chosen chunk (both reaches 0): no water index is built either.
+        dw.want = if on && !lod.chosen_chunks().is_empty() { cells_under(lod.chosen_chunks(), dw.candidates(&world)) } else { Vec::new() };
+        let want: HashSet<(i32, i32)> = dw.want.iter().copied().collect();
+        let gone: Vec<(i32, i32)> = dw.planes.keys().filter(|c| !want.contains(c)).copied().collect();
+        for c in gone {
+            if let Some(e) = dw.planes.remove(&c) {
+                commands.entity(e).despawn();
+            }
         }
     }
-    // [design] #2956 follow-up: a cell's surface not known yet reads and inflates its
-    // landscape record; a cell crossing uncovers a whole edge of the square (some 70 cells,
-    // 5-11 ms of one frame [observed 2026-11-19, `profile hitch`]). At most
-    // `SURFACE_READS_PER_FRAME` are read a frame, the rest the frames after (the planes lie
-    // at the distant terrain's edge).
-    let mut reads = 0;
-    for c in want {
-        if dw.planes.contains_key(&c) {
-            continue;
-        }
-        if !dw.surface_known(c) {
-            if reads >= SURFACE_READS_PER_FRAME {
-                dw.built_for = None;
-                continue;
+    // Loaded cells have their own water: their planes go, and come back when they unload.
+    // The full pass goes through `want`; a later frame through what it left unread.
+    let cells = if full { std::mem::take(&mut dw.want) } else { std::mem::take(&mut dw.unread) };
+    let unread = walk_with_reads(&cells, reads_a_frame, |c, may_read| {
+        if streamer.loaded.contains_key(&c) {
+            if let Some(e) = dw.planes.remove(&c) {
+                commands.entity(e).despawn();
             }
-            reads += 1;
+            return Walked::Done;
         }
-        let Some((height, wid)) = dw.surface(&world, c) else { continue };
-        let Some(mat) = water_material(&world, wid, true, false, Some(cell_water_center(c, height)), &mut models, &mut water) else { continue };
+        if dw.planes.contains_key(&c) {
+            return Walked::Done;
+        }
+        // [design] #2956 follow-up (#3070): a cell's surface not known yet reads and
+        // inflates its landscape record; a new chunk choice can uncover many at once (5-11 ms
+        // of one frame [observed 2026-11-19, `profile hitch`]). At most
+        // `SURFACE_READS_PER_FRAME` are read a frame, the rest the frames after.
+        let read = !dw.surface_known(c);
+        if read && !may_read {
+            return Walked::Later;
+        }
+        let walked = if read { Walked::Read } else { Walked::Done };
+        let Some((height, wid)) = dw.surface(&world, c) else { return walked };
+        let Some(mat) = water_material(&world, wid, true, false, Some(cell_water_center(c, height)), &mut models, &mut water) else { return walked };
         let mesh = water.plane(&mut models.meshes);
         let s = CELL_SIZE;
         let e = commands
@@ -511,7 +758,12 @@ pub fn distant_water(
             .id();
         commands.entity(root).add_child(e);
         dw.planes.insert(c, e);
+        walked
+    });
+    if full {
+        dw.want = cells;
     }
+    dw.unread = unread;
 }
 
 fn linear(c: [u8; 3]) -> Vec3 {
@@ -544,6 +796,7 @@ pub fn water_params(w: &Water) -> WaterParams {
         edge: w.edge_falloff().map_or(Vec4::ZERO, |(a, b)| Vec4::new(a, b, 1.0, 0.0)),
         seen_plane: Vec4::ZERO,
         water_sun: Vec4::ZERO,
+        shot_rings: [ShotRingUniform::default(); MAX_SHOT_RINGS],
     }
 }
 
@@ -633,6 +886,59 @@ mod wet_tests {
     use super::*;
 
     #[test]
+    fn shot_rings_keep_the_latest_entries_and_expire_across_the_shader_clock_wrap() {
+        let mut rings = ShotRings::default();
+        for i in 0..=MAX_SHOT_RINGS {
+            let now = 3599.0 + i as f64 * 0.1;
+            let entry = nvf_play::combat::ShotWaterEntry { point: [i as f32, 1.0, 2600.0], direction: [0.6, 0.0, -0.8], receiver: 0xff01_0000 + i as u32, kind: nvf_play::combat::WaterImpact::Bullet };
+            rings.push(entry, now, now as f32);
+        }
+        assert_eq!(rings.live.len(), MAX_SHOT_RINGS);
+        let first = rings.live.front().unwrap().1;
+        assert_eq!(first.point_time.xyz(), Vec3::new(1.0, 1.0, 2600.0));
+        assert_eq!(first.receiver, 0xff01_0001);
+        assert_eq!(first.travel, Vec2::new(0.6, 0.0));
+        rings.expire(3600.41);
+        assert_eq!(rings.live.front().unwrap().1.point_time.x, 3.0);
+        rings.expire(3601.1);
+        assert!(rings.live.is_empty());
+    }
+
+    #[test]
+    fn submerged_blast_is_wider_and_lower_and_airburst_loses_lift() {
+        use nvf_play::combat::SurfaceBlast;
+        let surface = SurfaceBlast { radius: 600.0, depth: 0.0, reach: 250.0 };
+        let on = blast_surface_scale(surface);
+        let below = blast_surface_scale(SurfaceBlast { depth: 180.0, ..surface });
+        let above = blast_surface_scale(SurfaceBlast { depth: -180.0, ..surface });
+        assert_eq!(on, Vec2::ONE);
+        assert!(below.x > on.x && below.y < on.y);
+        assert!(above.x == on.x && above.y < below.y);
+        assert!(blast_surface_scale(SurfaceBlast { radius: 800.0, ..surface }).x > on.x);
+    }
+
+    #[test]
+    fn blast_wave_survives_following_gunfire_and_uses_its_own_lifetime() {
+        use nvf_play::combat::{ShotWaterEntry, SurfaceBlast, WaterImpact};
+        let mut rings = ShotRings::default();
+        let blast = SurfaceBlast { radius: 200.0, depth: 80.0, reach: 250.0 };
+        let entry = ShotWaterEntry { point: [12.0, 34.0, 90.0], direction: [0.0; 3], receiver: 44, kind: WaterImpact::Blast(blast) };
+        rings.push(entry, 0.0, 0.0);
+        for _ in 0..MAX_SHOT_RINGS {
+            rings.push(ShotWaterEntry { kind: WaterImpact::HeavyEntry, ..entry }, 0.1, 0.1);
+        }
+        assert_eq!(rings.live.len(), MAX_SHOT_RINGS);
+        rings.expire(1.4);
+        assert_eq!(rings.live.len(), 1);
+        let wave = rings.live[0].1;
+        assert_eq!(wave.kind, BLAST_RING);
+        assert_eq!(wave.receiver, 44);
+        assert_eq!(wave.blast_scale, blast_surface_scale(blast));
+        rings.expire(BLAST_RING_LIFETIME);
+        assert!(rings.live.is_empty());
+    }
+
+    #[test]
     fn baked_current_keeps_each_layer_downstream_against_strong_wind() {
         let wind = [
             Vec4::new(0.0, 900.0, 0.01, 0.7),
@@ -677,3 +983,134 @@ mod wet_tests {
         assert_eq!(wet_vertices(&h, 50.0), Some([0, 0, 13, 22]));
     }
 }
+
+#[cfg(test)]
+mod distant_tests {
+    use super::*;
+    use crate::lod::{select_chunks, LodSettings};
+
+    /// A swapped loaded cell is a change though the count stays; the order does not matter;
+    /// the same set again is no change.
+    #[test]
+    fn a_swapped_loaded_cell_is_a_change() {
+        let (mut seen, mut now) = (Vec::new(), Vec::new());
+        assert!(!loaded_changed(&mut seen, &mut now, std::iter::empty()), "nothing loaded, nothing seen");
+        assert!(loaded_changed(&mut seen, &mut now, [(1, 0), (0, 0), (0, 1)].into_iter()));
+        assert_eq!(seen, vec![(0, 0), (0, 1), (1, 0)]);
+        assert!(!loaded_changed(&mut seen, &mut now, [(0, 1), (1, 0), (0, 0)].into_iter()), "same cells, another order");
+        assert!(loaded_changed(&mut seen, &mut now, [(0, 0), (1, 0), (-1, 1)].into_iter()), "one swapped, same count");
+        assert!(loaded_changed(&mut seen, &mut now, [(-49, 3), (-49, 7)].into_iter()));
+        assert!(loaded_changed(&mut seen, &mut now, [(-47, 3), (-47, 7)].into_iter()), "two swapped for two");
+    }
+
+    /// #3879: with 12 reads a frame, 40 cells not read yet take four frames, and each frame
+    /// after the first visits only the cells put off, not the whole list again; cells
+    /// handled without a read (known, loaded, with a plane) never use the budget.
+    #[test]
+    fn a_frame_after_the_budget_visits_only_the_cells_put_off() {
+        let cells: Vec<(i32, i32)> = (0..50).map(|i| (i, 0)).collect();
+        // Every fifth cell's surface is known already; the rest need a read.
+        let mut known: std::collections::HashSet<(i32, i32)> = cells.iter().copied().filter(|c| c.0 % 5 == 0).collect();
+        let mut visits = Vec::new();
+        let mut walk = |list: &[(i32, i32)], known: &mut std::collections::HashSet<(i32, i32)>| {
+            let mut visited = 0;
+            let later = walk_with_reads(list, 12, |c, may_read| {
+                visited += 1;
+                if known.contains(&c) {
+                    return Walked::Done;
+                }
+                if !may_read {
+                    return Walked::Later;
+                }
+                known.insert(c);
+                Walked::Read
+            });
+            visits.push(visited);
+            later
+        };
+        let mut left = walk(&cells, &mut known);
+        assert_eq!(left.len(), 40 - 12, "the known 10 and 12 read; the rest put off");
+        assert_eq!(left, cells.iter().copied().filter(|c| c.0 % 5 != 0).skip(12).collect::<Vec<_>>(), "in the list's order");
+        let mut frames = 1;
+        while !left.is_empty() {
+            left = walk(&left.clone(), &mut known);
+            frames += 1;
+        }
+        assert_eq!(frames, 4, "40 reads at 12 a frame");
+        assert_eq!(visits, vec![50, 28, 16, 4], "each later frame visits only what was put off");
+        assert_eq!(known.len(), 50);
+    }
+
+    /// A chunk's cells are `x..x + l` by `y..y + l`: the range per column takes no
+    /// neighbour.
+    #[test]
+    fn cells_under_a_chunk_are_its_footprint() {
+        let candidates: BTreeSet<(i32, i32)> = [(0, 0), (3, 3), (4, 0), (0, 4), (-1, 2), (2, -1)].into_iter().collect();
+        assert_eq!(cells_under(&[(4, 0, 0)], &candidates), vec![(0, 0), (3, 3)]);
+        assert!(cells_under(&[], &candidates).is_empty());
+    }
+
+    /// From the hill above Goodsprings (#3055, WastelandNV's grid from (-64, -64)) the
+    /// camera's cell is (-16, 1) (-65,347 / 4,096 = -15.95, 5,770 / 4,096 = 1.41); the old
+    /// square of 16 × 4 + 3 = 67 cells round it ended at x = 51, while the chosen level-32
+    /// chunk (32, 32, 32) (232,983 away, lod.rs `level_32_from_the_goodsprings_hill`)
+    /// covers x and y 32..=63, so lakes at (60, 40) and (63, 63) get their planes. From
+    /// (0, 0) the old square held (63, 63), but (32, 32, 32) is nearer than its split
+    /// distance (√2 × 131,072 ≈ 185,364 < 196,608) and its quarter (16, 48, 48) starts
+    /// √2 × 196,608 ≈ 278,046 away, past the 250,000 reach: no chunk covers (63, 63), so
+    /// no plane. (60, 40) lies in (16, 48, 32), √(196,608² + 131,072²) ≈ 236,294 away:
+    /// chosen.
+    #[test]
+    fn water_cells_follow_the_chosen_chunks() {
+        let s = LodSettings::default();
+        let candidates: BTreeSet<(i32, i32)> = [(60, 40), (63, 63), (-16, 1), (2000, 2000)].into_iter().collect();
+        let sorted = |mut v: Vec<(i32, i32)>| {
+            v.sort_unstable();
+            v
+        };
+        let hill = select_chunks(Vec2::new(-65_347.0, 5_770.0), &s, (-64, -64));
+        assert_eq!(sorted(cells_under(&hill, &candidates)), vec![(-16, 1), (60, 40), (63, 63)]);
+        let p = Vec2::ZERO;
+        let centre = select_chunks(p, &s, (0, 0));
+        assert!(centre.contains(&(16, 48, 32)), "{centre:?}");
+        assert!(!centre.iter().any(|&(l, x, y)| (x..x + l).contains(&63) && (y..y + l).contains(&63)), "{centre:?}");
+        assert_eq!(sorted(cells_under(&centre, &candidates)), vec![(-16, 1), (60, 40)]);
+        // Nothing chosen (both distances 0, or the LOD off): no water cell at all.
+        let none = select_chunks(p, &LodSettings { far: 0.0, terrain_far: 0.0, ..s }, (0, 0));
+        assert!(none.is_empty());
+        assert!(cells_under(&none, &candidates).is_empty());
+    }
+
+    fn cell(id: u32, g: (i32, i32), data_flags: u8, water_height: Option<f32>, water_type: Option<u32>) -> fnv_world::Cell {
+        fnv_world::Cell { form_id: id, grid: Some(g), data_flags, water_height, water_type, ..Default::default() }
+    }
+
+    /// Only cells with the "has water" flag, a surface height (their own or the world's
+    /// default), a water type (theirs or the world's) and no No LOD Water flag are
+    /// candidates; none in a world flagged No LOD Water.
+    #[test]
+    fn candidates_are_the_cells_with_lod_water() {
+        let cells: HashMap<u32, fnv_world::Cell> = [
+            cell(1, (0, 0), 2, Some(100.0), Some(0x18)),
+            cell(2, (1, 0), 0, Some(100.0), Some(0x18)),
+            cell(3, (2, 0), 2 | 8, Some(100.0), Some(0x18)),
+            cell(4, (3, 0), 2, Some(3.4e38), None),
+        ]
+        .into_iter()
+        .map(|c| (c.form_id, c))
+        .collect();
+        // Grid square (4, 0) names a cell that is not in the index.
+        let grid = [((0, 0), 1), ((1, 0), 2), ((2, 0), 3), ((3, 0), 4), ((4, 0), 5)].into_iter().collect();
+        let ws = fnv_world::Worldspace { default_water_height: Some(0.0), water: Some(0x18), grid, ..Default::default() };
+        assert_eq!(water_candidates(&ws, &cells).into_iter().collect::<Vec<_>>(), vec![(0, 0), (3, 0)]);
+        // Without the world's default height and water type, cell 4 has neither.
+        let bare = fnv_world::Worldspace { default_water_height: None, water: None, ..ws.clone() };
+        assert_eq!(water_candidates(&bare, &cells).into_iter().collect::<Vec<_>>(), vec![(0, 0)]);
+        let no_lod_water = fnv_world::Worldspace { data_flags: 0x10, ..ws };
+        assert!(water_candidates(&no_lod_water, &cells).is_empty());
+    }
+}
+
+#[cfg(test)]
+#[path = "water_lifecycle_tests.rs"]
+mod lifecycle_tests;

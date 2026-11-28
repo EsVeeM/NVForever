@@ -145,6 +145,16 @@ pub fn reacting(game: &Game, actor: FormId) -> bool {
 /// Seconds an actor looks about where it searched before it searches on
 /// [engineering choice].
 pub const LOOK_SECONDS: f64 = 4.0;
+/// After no way was found to a target, seconds before [`Ai::close_in`] looks for one
+/// again, doubled at each failure in a row up to [`NO_WAY_RETRY_MAX`]; meanwhile the actor
+/// holds its ground [design, #3785: an actor in combat with a target it could not reach
+/// searched the navmesh for a way every frame, each search ending at its limit (50 to
+/// 100 ms): two Powder Gangers by the NCR Correctional Facility, fighting ED-E, held the
+/// game at 9 frames a second; a target that comes within reach is fought from where the
+/// actor stands, and a way that opens is found within the wait].
+pub const NO_WAY_RETRY_SECONDS: f64 = 2.0;
+/// See [`NO_WAY_RETRY_SECONDS`].
+pub const NO_WAY_RETRY_MAX: f64 = 16.0;
 /// A walk to a search point that has not arrived after this long ends where it is
 /// [engineering choice].
 pub const SEARCH_WALK_SECONDS: f64 = 30.0;
@@ -235,24 +245,37 @@ pub struct Drift {
     /// Where the target stood at the last measurement, and when (`Game::time`).
     pub from: [f32; 2],
     pub at: f64,
+    /// `speed` was measured at least once: until then it is only "standing, as far as is
+    /// known", and the first measurement is taken as it is ([`Drift::on`]).
+    pub measured: bool,
 }
 
 impl Drift {
     /// A target first seen at `at`: standing, as far as is known.
     pub fn begin(at: [f32; 3], now: f64) -> Self {
-        Self { speed: [0.0; 2], from: [at[0], at[1]], at: now }
+        Self { speed: [0.0; 2], from: [at[0], at[1]], at: now, measured: false }
     }
 
     /// Measured again with the target now at `at`: its speed since the last
     /// measurement, evened half and half with the one before; unchanged within
     /// [`DRIFT_SECONDS`] of the last (a way planned every frame measures nothing in
     /// one frame's step).
+    ///
+    /// The first measurement is taken as it is, not evened with the "standing" it began
+    /// with [design, #3256]: evened, a player walking backwards at 69 units/s first read
+    /// as 34.5, under [`CHASE_LEAD_MIN_SPEED`], so a chaser that had stood took its
+    /// target for standing, held at the end of a 20-unit run and set off again a quarter
+    /// of a second later: 47 to 78 stops and starts in 8 s for a feral ghoul, a gecko, a
+    /// cazador and a person with a lead pipe [observed: runs of main 069ef9bde on the
+    /// Searchlight Airport runway, 2026-11-21]. A running player (273, first read as
+    /// 136) passed the threshold either way, which is why only a walk showed it.
     pub fn on(self, at: [f32; 3], now: f64) -> Self {
         let dt = (now - self.at) as f32;
         if dt < DRIFT_SECONDS {
             return self;
         }
-        Self { speed: [0, 1].map(|i| ((at[i] - self.from[i]) / dt + self.speed[i]) * 0.5), from: [at[0], at[1]], at: now }
+        let share = if self.measured { 0.5 } else { 1.0 };
+        Self { speed: [0, 1].map(|i| (at[i] - self.from[i]) / dt * share + self.speed[i] * (1.0 - share)), from: [at[0], at[1]], at: now, measured: true }
     }
 }
 
@@ -477,7 +500,14 @@ impl Ai {
             // distance to set off again a few units later: it keeps on to where its
             // way ends, [`STOP_SHORT`] of the distance, and so keeps its target's pace
             // there [design, #2163].
-            let keeps_pace = matches!(a.search, Some(Search::Closing { target: t, drift, .. }) if t == target && drift.speed[0].hypot(drift.speed[1]) >= CHASE_LEAD_MIN_SPEED);
+            // Its target's speed as of now ([`Drift::on`]), not as of the last time the way
+            // was planned: after a short run from standing the speed had not been measured
+            // yet when the way ended, so the target counted as standing and the chaser held
+            // (#3256).
+            let keeps_pace = matches!(a.search, Some(Search::Closing { target: t, drift, .. }) if t == target && {
+                let d = drift.on(at, now);
+                d.speed[0].hypot(d.speed[1]) >= CHASE_LEAD_MIN_SPEED
+            });
             let close_in = (!sees && engage.is_some())
                 || engage.is_some_and(|(stop, resume)| away > if holding { resume } else if keeps_pace { stop * STOP_SHORT } else { stop });
             let stop = if sees { engage.map_or(0.0, |e| e.0) } else { away * BLIND_CLOSE_SHARE };
@@ -667,9 +697,19 @@ impl Ai {
         let len = back[0].hypot(back[1]).max(1e-3);
         let short = (stop * STOP_SHORT).min(len);
         let goal = [ahead[0] + back[0] / len * short, ahead[1] + back[1] / len * short, at[2]];
-        let point = nav.nearest(space, goal, 512.0).map(|(_, p)| p);
+        // No way found to this target a moment ago: hold, without searching again.
+        let retry_later = a.no_way_to.is_some_and(|(t, until, _)| t == target && now < until);
+        let point = if retry_later { None } else { nav.nearest(space, goal, 512.0).map(|(_, p)| p) };
         (a.walker.speed, a.walk_pace) = (speed, None);
         let path = point.and_then(|p| a.walker.go_to(nav, Place { space, pos: p }, &params).ok()).map(|path| path.length);
+        if !retry_later {
+            a.no_way_to = match (path, a.no_way_to) {
+                (Some(_), _) => None,
+                // Failed again for the same target: wait twice as long.
+                (None, Some((t, _, wait))) if t == target => Some((target, now + (wait * 2.0).min(NO_WAY_RETRY_MAX), (wait * 2.0).min(NO_WAY_RETRY_MAX))),
+                (None, _) => Some((target, now + NO_WAY_RETRY_SECONDS, NO_WAY_RETRY_SECONDS)),
+            };
+        }
         let first = !matches!(a.search, Some(Search::Closing { target: t, .. }) if t == target);
         match (point, path) {
             (Some(p), Some(length)) => {

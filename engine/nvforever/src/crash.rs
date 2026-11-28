@@ -77,26 +77,52 @@ static COMMAND: OnceLock<String> = OnceLock::new();
 /// Where the camera is (updated every frame by [`note_place`]).
 static PLACE: Mutex<String> = Mutex::new(String::new());
 
-/// The player's home folder and what it is written as in logs: `USERPROFILE` on Windows,
-/// `HOME` elsewhere. Read once.
-fn home_folder() -> Option<&'static (String, &'static str)> {
-    static HOME: OnceLock<Option<(String, &'static str)>> = OnceLock::new();
-    HOME.get_or_init(|| {
-        let (var, shown) = if cfg!(windows) { ("USERPROFILE", "%USERPROFILE%") } else { ("HOME", "~") };
-        let home = std::env::var(var).ok()?;
-        let home = home.trim_end_matches(['\\', '/']);
-        // A root or drive ("/", "C:") would hide every path: not a home to hide.
-        (home.len() > 3).then(|| (home.to_string(), shown))
-    })
-    .as_ref()
+/// The folders that carry the player's account name, from the home folder: the home
+/// folder itself, and with `mounts` (off Windows) where the desktop mounts removable
+/// drives under that name, `/run/media/<user>` and `/media/<user>` (a game on such a
+/// drive names the player in every path). The one list behind [`redact`], the reports'
+/// redaction and the signal handler's (`native_crash_unix`), so the three hide the same
+/// (#3152). Empty for a home that is a root or a drive (`/`, `C:`): it would hide every
+/// path. The user name is the home folder's last part.
+pub(crate) fn name_folders(home: &str, mounts: bool) -> Vec<String> {
+    let home = home.trim_end_matches(['\\', '/']);
+    if home.len() <= 3 {
+        return Vec::new();
+    }
+    let mut v = vec![home.to_string()];
+    let user = home.rsplit('/').next().unwrap_or("");
+    if mounts && !user.is_empty() {
+        v.push(format!("/run/media/{user}"));
+        v.push(format!("/media/{user}"));
+    }
+    v
 }
 
-/// `text` with the player's home folder replaced (see the module's Privacy note).
+/// [`name_folders`] of this run's home (`USERPROFILE` on Windows, `HOME` elsewhere) and
+/// what they are written as in logs. Read once.
+fn hidden_folders() -> &'static (Vec<String>, &'static str) {
+    static HIDDEN: OnceLock<(Vec<String>, &'static str)> = OnceLock::new();
+    HIDDEN.get_or_init(|| {
+        let (var, shown) = if cfg!(windows) { ("USERPROFILE", "%USERPROFILE%") } else { ("HOME", "~") };
+        (std::env::var(var).map(|home| name_folders(&home, !cfg!(windows))).unwrap_or_default(), shown)
+    })
+}
+
+/// `text` with the player's home folder replaced (see the module's Privacy note), and off
+/// Windows the removable-drive mounts under the player's name.
 pub fn redact(text: &str) -> std::borrow::Cow<'_, str> {
-    match home_folder() {
-        Some((home, shown)) => redact_folder(text, home, shown),
-        None => std::borrow::Cow::Borrowed(text),
+    let (folders, shown) = hidden_folders();
+    redact_folders(text, folders, shown)
+}
+
+fn redact_folders<'a>(text: &'a str, folders: &[String], shown: &str) -> std::borrow::Cow<'a, str> {
+    let mut out = std::borrow::Cow::Borrowed(text);
+    for folder in folders {
+        if let std::borrow::Cow::Owned(changed) = redact_folder(&out, folder, shown) {
+            out = std::borrow::Cow::Owned(changed);
+        }
     }
+    out
 }
 
 /// `text` with every `folder` in it written as `shown`: letters in any case (Windows paths
@@ -211,6 +237,7 @@ pub(crate) fn old_files(names: &[String], prefix: &str, ext: &str, keep: usize) 
 
 /// Why the run with process id `pid` stopped at the start, from its run log beside this
 /// run's (handoff.rs: a new run that ended before it was ready).
+#[cfg(not(target_os = "android"))]
 pub fn stopped_at_start(pid: u32) -> Option<String> {
     let dir = LOG_DIR.get()?;
     let tail = format!("-{pid}.log");
@@ -220,6 +247,7 @@ pub fn stopped_at_start(pid: u32) -> Option<String> {
     stop_reason(&std::fs::read_to_string(log).ok()?)
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 fn stop_reason(text: &str) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix(ERROR_EXIT)).map(|r| r.trim().to_string())
 }
@@ -265,8 +293,10 @@ pub fn install(data: &Path, previous_running: bool) {
     match File::create(&path) {
         Ok(f) => {
             let _ = RUN_LOG.set(RunLog { path: path.clone(), writer: Mutex::new(Some(LineWriter::new(f))) });
-            // How this process ends, when nothing in it sees that (exit_watch.rs).
+            // How this process ends, when nothing in it sees that (exit_watch.rs), and
+            // when something outside ends it (run_end.rs).
             crate::exit_watch::start(&path);
+            crate::run_end::install();
         }
         Err(e) => eprintln!("run log: {}: {e}", redact(&path.display().to_string())),
     }
@@ -284,6 +314,7 @@ pub fn install(data: &Path, previous_running: bool) {
     let unclean = previous.filter(|_| !previous_running).and_then(|p| {
         let text = std::fs::read_to_string(&p).ok().filter(|t| ended_abnormally(t))?;
         let exit = crate::exit_watch::said(&text).map(str::to_string);
+        let _ = OUTSIDE.set(crate::run_end::said(&text).map(str::to_string));
         Some((p, exit))
     });
     let _ = UNCLEAN.set(unclean);
@@ -292,6 +323,9 @@ pub fn install(data: &Path, previous_running: bool) {
 /// The run before this one, when it did not end normally: its log, and what the log says
 /// of its process's exit code (exit_watch.rs).
 static UNCLEAN: OnceLock<Option<(PathBuf, Option<String>)>> = OnceLock::new();
+/// What the run before this one says ended it from outside (run_end.rs), when it did not
+/// end normally.
+static OUTSIDE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Lines an allocation failure may write (a loop of failing allocations must not fill the log).
 const ALLOC_FAIL_LINES: u32 = 4;
@@ -361,6 +395,28 @@ fn alloc_failed(size: usize) {
         );
         let _ = f.flush();
     }
+}
+
+/// A line in the run log at once, written straight to the file and flushed, from any
+/// thread, and to the console: for a run that is about to be ended (run_end.rs). The log's lock is waited on
+/// for at most 200 ms (Windows gives a closing console about 5 s).
+#[cfg_attr(not(windows), allow(dead_code))] // run_end.rs's listeners are Windows only
+pub(crate) fn write_now(level: &str, target: &str, text: &str) {
+    let line = format!("{}  {level} {target}: {text}", stamp(now_secs()));
+    if let Some(log) = RUN_LOG.get() {
+        for _ in 0..40 {
+            if let Ok(mut w) = log.writer.try_lock() {
+                if let Some(f) = w.as_mut() {
+                    let _ = writeln!(f, "{line}");
+                    let _ = f.flush();
+                }
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    // And the console, as the log's other lines (a closed console only fails the write).
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// The words Bevy logs when wgpu reports the device lost, before the reason and wgpu's
@@ -722,6 +778,8 @@ fn write_lost_report(what: &str) {
 
 /// Say where the run log is, and whether the run before this one ended abnormally.
 pub fn report_start(mut commands: Commands) {
+    // After Bevy's own console handler, so that it is called first (run_end.rs).
+    crate::run_end::console_handler();
     match run_log_path() {
         Some(p) => info!("run log: {}", p.display()),
         None => info!("run log: none"),
@@ -734,6 +792,9 @@ pub fn report_start(mut commands: Commands) {
         match exit {
             Some(e) => warn!("run log: the previous run's process ended with exit code {e}"),
             None => warn!("run log: the previous run's exit code was not recorded"),
+        }
+        if let Some(Some(why)) = OUTSIDE.get() {
+            warn!("run log: the previous run was ended from outside: {why}");
         }
     }
     commands.insert_resource(bevy::render::error_handler::RenderErrorHandler(render_error));
@@ -1036,6 +1097,23 @@ mod tests {
         assert!(ended_abnormally("line\nINFO streaming cell -2,26\n"));
         assert_eq!(stop_reason(&format!("a\n{ERROR_EXIT} --load: x was made with other plugins\n")).as_deref(), Some("--load: x was made with other plugins"));
         assert_eq!(stop_reason("a\nb\n"), None);
+    }
+
+    /// The removable-drive mounts under the player's name are hidden with the home
+    /// folder, from one list (#3152).
+    #[test]
+    fn the_mounts_under_the_players_name_are_hidden() {
+        let folders = name_folders("/home/alex/", true);
+        assert_eq!(folders, ["/home/alex", "/run/media/alex", "/media/alex"]);
+        let r = |t: &'static str| redact_folders(t, &folders, "~").into_owned();
+        assert_eq!(r("panicked at /run/media/alex/USB/nvf/src/main.rs:3"), "panicked at ~/USB/nvf/src/main.rs:3");
+        assert_eq!(r("data /media/alex/Games/Data and /home/alex/x"), "data ~/Games/Data and ~/x");
+        // Another account, and a name that only starts the same, are left alone.
+        assert_eq!(r("/media/bob/x /run/media/alexandra/x"), "/media/bob/x /run/media/alexandra/x");
+        assert!(matches!(redact_folders("no paths here", &folders, "~"), std::borrow::Cow::Borrowed(_)));
+        // On Windows only the home folder; a root or a drive hides nothing.
+        assert_eq!(name_folders(r"C:\Users\Alex", false), [r"C:\Users\Alex"]);
+        assert!(name_folders("/", true).is_empty() && name_folders("C:", false).is_empty());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 
 import bevy_pbr::render::mesh_bindings::mesh;
-@if(BINDLESS) import bevy_render::bindless::{bindless_textures_2d, bindless_samplers_filtering};
+@if(BINDLESS) import bevy_render::bindless::{bindless_textures_2d, bindless_textures_cube, bindless_samplers_filtering};
 @if(BINDLESS) import bevy_pbr::render::pbr_bindings::{material_indices, material_array};
 @if(BINDLESS) import bevy_pbr::render::pbr_types::StandardMaterial;
 @if(!BINDLESS) import bevy_pbr::render::pbr_bindings;
@@ -54,8 +54,20 @@ struct NifSurface {
     // noise's reach (display values), z the canvas's share of the texture's width; w unused.
     pipboy_b: vec4<f32>,
     // Landscape anti-tiling (nif_material.rs NifSurface::terrain_repeat): x world units per
-    // texture repeat of a landscape material, 0 on every other shape; y, z, w unused.
+    // texture repeat of a landscape material, 0 on every other shape; y an authored set's
+    // metal gain (NifSurface::metal_gain, #2981; 0 on every other material), read by
+    // nif_material.wesl's lift only; z, w unused.
     terrain: vec4<f32>,
+    // Environment map (nif_material.rs NifSurface::env): x the scale (0: none), y the mask
+    // (0 none, 1 the mask's red, 2 the mask's alpha: the game's normal map bound as the
+    // mask, a debug switch's variant), z and w the fade distances
+    // (both 0: no fade). After `terrain`, as in NifSurfaceUniform; the blend type has none
+    // (nif_surface_blend.rs: its uniform goes on with its own rows here).
+    @if(!NIF_SURFACE_BLEND) env: vec4<f32>,
+    // Environment map (NifSurface::env_how): x the cube orientation (0 #2669's lookup),
+    // y 1 scales by received light, 2 by the scene light, z 1 for a window shape, w 0 without an
+    // environment map, 1 read at the shading normal, 2 at the interpolated one. The blend type has none either.
+    @if(!NIF_SURFACE_BLEND) env_how: vec4<f32>,
     // [design] The enabled blend type (nif_surface_blend.rs): band, view, contact shape,
     // shading; the cache's southwest cell in origin.xy; hybrid v2's flat and steep band
     // widths in widths.xy (z, w unused).
@@ -64,7 +76,8 @@ struct NifSurface {
     @if(NIF_SURFACE_BLEND) mesh_terrain_widths: vec4<f32>,
 }
 
-// The extension's index table (indices 50-53 of NifSurface's bindless attribute). The
+// The extension's index table (indices 50-56 of NifSurface's bindless attribute; 54-56
+// are the window environment map's cube, sampler and mask, the ordinary type's only). The
 // enabled blend type (nif_surface_blend.rs module notes) has the same table, with its
 // landscape colour atlas at 51, that atlas's sampler at 52 and its height atlas at 53,
 // and after them round 10a's landscape palette (indices 54-453: 384 textures, then 16
@@ -75,6 +88,9 @@ struct NifSurface {
     holes_texture: u32,    // 51
     holes_sampler: u32,    // 52
     facegen_offset: u32,   // 53
+    @if(!NIF_SURFACE_BLEND) env_cube: u32,     // 54
+    @if(!NIF_SURFACE_BLEND) env_sampler: u32,  // 55
+    @if(!NIF_SURFACE_BLEND) env_mask: u32,     // 56
     @if(NIF_SURFACE_BLEND) palette: array<u32, 400>, // 54-453
 }
 @if(BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> nif_indices: array<NifSurfaceIndices>;
@@ -83,6 +99,9 @@ struct NifSurface {
 @if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(51) var holes_texture: texture_2d<f32>;
 @if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(52) var holes_sampler: sampler;
 @if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(53) var facegen_offset: texture_2d<f32>;
+@if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(54) var env_cube: texture_cube<f32>;
+@if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(55) var env_sampler: sampler;
+@if(!BINDLESS && !NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(56) var env_mask: texture_2d<f32>;
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(51) var mesh_terrain_colour: texture_2d<f32>;
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(52) var mesh_terrain_sampler: sampler;
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(53) var mesh_terrain_height: texture_2d<f32>;
@@ -340,8 +359,8 @@ struct NifSurface {
 // [design] Round 10a: the near landscape's surface inputs at the fragment's game xy,
 // composed as its draw composes them (terrain.wesl; terrain.rs `quadrant_mesh`, `folded_mesh`):
 // the base diffuse x interpolated linear vertex colour x base material colour, then each
-// overlay in drawing order mixed in by saturate(opacity) x its diffuse alpha (ordered
-// opacities, not normalized weights), its colour the texel x vertex colour x the base
+// overlay in drawing order mixed in by saturate(opacity) (its diffuse's alpha has no part,
+// #3789; ordered opacities, not normalized weights), its colour the texel x vertex colour x the base
 // material colour for folded overlays (terrain.wesl) and x white for the separately drawn
 // overflow ones (terrain.rs `layer_material`: a layer drawn has a texture, so white). The
 // normal (full shading only) starts as the base's mapped normal (or the plain interpolated
@@ -435,14 +454,13 @@ struct NifSurface {
                     continue;
                 }
                 raw[k + 1u] = detail_sample_taps(instance_index, terrain_detail_word(instance_index, q + 15u + k), diffuse_sampler, taps, fp);
-                let s = saturate(o * raw[k + 1u].a);
-                w[k + 1u] = s * remaining;
-                remaining *= 1.0 - s;
+                w[k + 1u] = o * remaining;
+                remaining *= 1.0 - o;
             }
             w[0] = remaining;
         } else {
             // [design] #2661 review: an overlay at opacity exactly 0 is not read. Its paint
-            // stays 0, as 0 x its alpha was, so terrain_ordered_shares gives it the share 0
+            // stays 0, so terrain_ordered_shares gives it the share 0
             // and leaves every other share as it was; a height is taken only where the share
             // is not 0, terrain_height_weights keeps a zero share zero, and colour and
             // normal read a raw texel only where its weight is not 0, so the unread texel is
@@ -454,7 +472,7 @@ struct NifSurface {
                     continue;
                 }
                 raw[k + 1u] = detail_sample(instance_index, terrain_detail_word(instance_index, q + 15u + k), diffuse_sampler, uv, ddx, ddy);
-                paint[k] = o * raw[k + 1u].a;
+                paint[k] = o;
             }
             w = terrain_ordered_shares(paint, n);
         }
@@ -522,7 +540,7 @@ struct NifSurface {
     }
     // The overlays not composed above, in drawing order: every overlay without either switch
     // on the base draw, else the overflow ones. #2661 review: the opacity is known before the
-    // diffuse read and the share after it; an overlay whose opacity or share is exactly 0 is
+    // diffuse read and is the share; an overlay whose opacity is exactly 0 is
     // skipped (no diffuse read, no normal-map read): mixing by 0 leaves colour and normal
     // exactly as they were.
     for (var k = select(0u, folded, weighted); k < total; k++) {
@@ -538,10 +556,7 @@ struct NifSurface {
         } else {
             texel = detail_sample(instance_index, pair, diffuse_sampler, uv, ddx, ddy);
         }
-        let share = o * texel.a;
-        if share == 0.0 {
-            continue;
-        }
+        let share = o;
         colour = mix(colour, texel.rgb * a.tint * select(vec3(1.0), base_rgb, k < folded), share);
         if full {
             var layer_n = plain;
@@ -996,6 +1011,30 @@ fn holes_alpha(instance_index: u32, uv: vec2<f32>) -> f32 {
     @if(!BINDLESS && NIF_SURFACE_BLEND) return 0.0;
 }
 
+// The environment cube in the direction `dir` (cube space), at its top level.
+@if(!NIF_SURFACE_BLEND) fn env_cube_texel(instance_index: u32, dir: vec3<f32>) -> vec3<f32> {
+    @if(BINDLESS) let i = nif_indices[material_slot(instance_index)];
+    @if(BINDLESS) return textureSampleLevel(bindless_textures_cube[i.env_cube], bindless_samplers_filtering[i.env_sampler], dir, 0.0).rgb;
+    @if(!BINDLESS) return textureSampleLevel(env_cube, env_sampler, dir, 0.0).rgb;
+}
+
+// The environment mask's red channel at `uv`, at its top level.
+@if(!NIF_SURFACE_BLEND) fn env_mask_texel(instance_index: u32, uv: vec2<f32>) -> f32 {
+    @if(BINDLESS) let i = nif_indices[material_slot(instance_index)];
+    @if(BINDLESS) return textureSampleLevel(bindless_textures_2d[i.env_mask], bindless_samplers_filtering[i.env_sampler], uv, 0.0).r;
+    @if(!BINDLESS) return textureSampleLevel(env_mask, env_sampler, uv, 0.0).r;
+}
+
+// The environment mask's alpha at `uv`, at its top level: in a debug switch's variant
+// (env_map.rs NVF_PLAY_DEBUG_ENV_NO_MASK=normal-alpha) the mask slot holds the game's own
+// normal map (nif_spawn.rs `shape_material_inner`), so an authored set that replaces the
+// drawn normal map does not change what is read here.
+@if(!NIF_SURFACE_BLEND) fn env_mask_alpha(instance_index: u32, uv: vec2<f32>) -> f32 {
+    @if(BINDLESS) let i = nif_indices[material_slot(instance_index)];
+    @if(BINDLESS) return textureSampleLevel(bindless_textures_2d[i.env_mask], bindless_samplers_filtering[i.env_sampler], uv, 0.0).a;
+    @if(!BINDLESS) return textureSampleLevel(env_mask, env_sampler, uv, 0.0).a;
+}
+
 // The size of the FaceGen offset image.
 fn facegen_size(instance_index: u32) -> vec2<u32> {
     @if(BINDLESS) return textureDimensions(bindless_textures_2d[nif_indices[material_slot(instance_index)].facegen_offset]);
@@ -1031,6 +1070,24 @@ fn base_color_texel_level(instance_index: u32, uv: vec2<f32>, level: f32) -> vec
 fn base_color_size(instance_index: u32) -> vec2<u32> {
     @if(BINDLESS) return textureDimensions(bindless_textures_2d[material_indices[material_slot(instance_index)].base_color_texture]);
     @if(!BINDLESS) return textureDimensions(pbr_bindings::base_color_texture);
+}
+
+// The occlusion texture's red channel sampled at `uv` with the view's mip bias `bias` (the
+// authored materials' occlusion view, nif_material.wesl "NVF_PBR_VIEW"); the caller checks
+// the material has one.
+fn occlusion_texel(instance_index: u32, uv: vec2<f32>, bias: f32) -> f32 {
+    @if(BINDLESS) let i = material_indices[material_slot(instance_index)];
+    @if(BINDLESS) return textureSampleBias(bindless_textures_2d[i.occlusion_texture], bindless_samplers_filtering[i.occlusion_sampler], uv, bias).r;
+    @if(!BINDLESS) return textureSampleBias(pbr_bindings::occlusion_texture, pbr_bindings::occlusion_sampler, uv, bias).r;
+}
+
+// The depth map's red channel (the authored height map as stored: 1 high, 0 low, #2981)
+// sampled at `uv` with the view's mip bias `bias` (the authored materials' height view,
+// nif_material.wesl "NVF_PBR_VIEW"); the caller checks the material has one.
+fn height_texel(instance_index: u32, uv: vec2<f32>, bias: f32) -> f32 {
+    @if(BINDLESS) let i = material_indices[material_slot(instance_index)];
+    @if(BINDLESS) return textureSampleBias(bindless_textures_2d[i.depth_map_texture], bindless_samplers_filtering[i.depth_map_sampler], uv, bias).r;
+    @if(!BINDLESS) return textureSampleBias(pbr_bindings::depth_map_texture, pbr_bindings::depth_map_sampler, uv, bias).r;
 }
 
 // The normal map sampled at `uv`.

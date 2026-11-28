@@ -15,7 +15,7 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::parry::shape::TypedCompositeShape;
 use rapier3d::prelude::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// World parameters. The defaults are engineering choices or [hypothesis] values to be
@@ -244,6 +244,9 @@ struct PreparedObject {
     index: u16,
     layer: u8,
     motion: Motion,
+    /// A loose body on the Non Collidable layer, placed fixed and touching nothing
+    /// ([`rooted`]).
+    rooted: bool,
     material: Material,
     /// Body pose in the world, rapier units.
     pose: Pose,
@@ -254,6 +257,20 @@ struct PreparedObject {
     shell: f32,
     /// The node the object hangs on (`CollisionObject::node`).
     node: Option<String>,
+}
+
+/// A dynamic body on the Non Collidable layer: the pickable plants White Horse Nettle and
+/// Broc Flower carry one, a 45 kg box standing on its end (grab.md §3). In the original
+/// nothing moved them: walking into them (the players' report, #4917), shots or a frag
+/// grenade's blast beside them (observer check 278 [observed]); a nettle held with the
+/// grab key and let go was read 170 units under the ground, so its body met nothing
+/// there, terrain included. Placed as a dynamic body here it was knocked over when the
+/// player walked into it and clinked on landing (#4917). It is placed as a fixed body that
+/// has no contacts with any other (queries still see it, as they see the plants'
+/// non-collidable statics) [design: the observed stillness; the grab the original allows
+/// stays off, #3389].
+fn rooted(o: &CollisionObject) -> bool {
+    o.layer == crate::layers::NON_COLLIDABLE && o.motion == Motion::Dynamic
 }
 
 /// The surface and mass properties of a collision object.
@@ -302,10 +319,12 @@ impl PreparedRef {
             if leaves.is_empty() {
                 continue;
             }
+            let rooted = rooted(o);
             out.objects.push(PreparedObject {
                 index: i as u16,
                 layer: o.layer,
-                motion: o.motion,
+                motion: if rooted { Motion::Static } else { o.motion },
+                rooted,
                 material: Material { friction: o.friction, restitution: o.restitution, mass: o.mass, code: o.material },
                 pose: body_pose,
                 wind: o.wind,
@@ -415,8 +434,7 @@ pub struct RefreshStats {
     pub hitvol_skipped: u64,
     /// Colliders in the world, summed over the refreshes (divide by `refreshes`).
     pub colliders: u64,
-    /// Bodies added since the last step, summed over the refreshes (re-flagged after
-    /// the detection).
+    /// New bodies presented to registration refreshes (historical field name).
     pub repair_new: u64,
     /// Bodies added asleep, summed over the refreshes (put back to sleep).
     pub repair_sleep: u64,
@@ -466,7 +484,7 @@ pub struct PhysWorld {
     dirty_by: u8,
     /// Diagnostics only ([`PhysWorld::refresh_stats`]).
     refresh_stats: RefreshStats,
-    /// Bodies inserted since the last step (see [`PhysWorld::update_queries`]).
+    /// Bodies inserted since the last step or no-time registration refresh.
     pub(crate) new_bodies: Vec<RigidBodyHandle>,
     /// Bodies struck ([`PhysWorld::push_ref`], [`PhysWorld::push_dynamic`]) or moved by
     /// setting their position ([`PhysWorld::body_placed`]) since the last step (see
@@ -524,6 +542,10 @@ impl PhysWorld {
         }
         #[cfg(feature = "solver-timers")]
         w.physics_pipeline.counters.enable();
+        // Bootstrap rapier's persistent islands on the empty world so `update_queries_for`'s
+        // zero-dt refresh never races with a deferred first-step bootstrap (which would mark
+        // `pending_sleep` bodies' islands sleeping while they are still in `awake_island`).
+        w.step();
         PhysWorld {
             params,
             w,
@@ -648,6 +670,12 @@ impl PhysWorld {
                 self.wind.entry(p.form_id).or_default().push(body);
             }
             report.colliders += self.attach(body, owner, &o.material, o.leaves, o.shell);
+            if o.rooted {
+                for c in self.w.bodies[body].colliders().to_vec() {
+                    self.w.colliders[c].set_collision_groups(crate::actors::NO_CONTACTS);
+                    self.w.colliders[c].set_solver_groups(crate::actors::NO_CONTACTS);
+                }
+            }
             if o.motion == Motion::Dynamic {
                 self.set_mass(body, o.material.mass);
                 self.heavy_unpushed(body);
@@ -982,6 +1010,21 @@ impl PhysWorld {
         Some(arr3(self.w.bodies.get(b)?.center_of_mass() / self.k))
     }
 
+    /// The middle of a reference's colliders' bounding box, game units: where a shot at
+    /// it meets its shape, which can lie well off the reference's own origin (a thin
+    /// wall ~97 units off the camera target's origin, Classic Inspiration's photo
+    /// targets [observed]). `None` without colliders.
+    pub fn ref_collision_middle(&self, form_id: u32) -> Option<[f32; 3]> {
+        let k = self.k;
+        let colliders = self.refs.get(&form_id)?.iter().filter_map(|&b| self.w.bodies.get(b)).flat_map(|b| b.colliders().iter().copied());
+        let (lo, hi) = colliders.filter_map(|c| self.w.colliders.get(c).map(|c| c.compute_aabb())).fold((None::<[f32; 3]>, None::<[f32; 3]>), |(lo, hi), a| {
+            let (m, x) = ([a.mins.x, a.mins.y, a.mins.z], [a.maxs.x, a.maxs.y, a.maxs.z]);
+            (Some(lo.map_or(m, |l| [l[0].min(m[0]), l[1].min(m[1]), l[2].min(m[2])])), Some(hi.map_or(x, |h| [h[0].max(x[0]), h[1].max(x[1]), h[2].max(x[2])])))
+        });
+        let (lo, hi) = (lo?, hi?);
+        Some([(lo[0] + hi[0]) / 2.0 / k, (lo[1] + hi[1]) / 2.0 / k, (lo[2] + hi[2]) / 2.0 / k])
+    }
+
     /// The Havok material code of a reference's first collider that has one (a convex
     /// collider's, or a triangle mesh's first triangle's); `None` without one.
     pub fn ref_material(&self, form_id: u32) -> Option<u32> {
@@ -1097,10 +1140,6 @@ impl PhysWorld {
                 *a += t.time_ms();
             }
         }
-        // Bodies and colliders rapier took out for NaN or infinite state (`crate::quarantine`).
-        if !self.w.quarantine().is_empty() {
-            self.handle_quarantine();
-        }
         // Diagnostics: marks the step's own detection took, with no refresh between.
         if self.dirty {
             self.refresh_stats.step_absorbed += 1;
@@ -1109,6 +1148,11 @@ impl PhysWorld {
         self.dirty = false;
         self.new_bodies.clear();
         self.struck.clear();
+        // The positive step consumed the old changes. Keep any marks/new bodies
+        // produced by quarantine remedies for the next query registration.
+        if !self.w.quarantine().is_empty() {
+            self.handle_quarantine();
+        }
         self.steps += 1;
         self.stepped_secs += f64::from(self.params.dt);
     }
@@ -1151,61 +1195,101 @@ impl PhysWorld {
             self.count_refresh(by);
             // Standalone hit volumes written since the last refresh (`crate::actors`).
             self.flush_hit_volumes();
+            let pending_sleep = !self.pending_sleep.is_empty();
+            let awake_before: HashSet<RigidBodyHandle> = if pending_sleep {
+                self.w
+                    .bodies
+                    .iter()
+                    .filter(|(_, b)| b.is_enabled() && !b.is_fixed() && !b.is_sleeping())
+                    .map(|(h, _)| h)
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             {
-                // The collision-only broad- and narrow-phase update.
+                // Zero-dt physics step: registers bodies/changes with islands and updates
+                // broad- and narrow-phase contacts without advancing time or forces.
                 let _span = tracing::info_span!("phys::refresh_detect").entered();
-                self.detect();
+                self.register_query_changes();
             }
-            // The repairs after it: bodies added since the last step, bodies added asleep,
-            // bodies struck since the last step.
             let _repair = tracing::info_span!("phys::refresh_repair").entered();
-            // rapier 0.36's collision-only pipeline consumes the change flags of bodies
-            // inserted since the last step without registering them with the island
-            // manager, so they would never move [observed: a dynamic box added, queried
-            // and stepped stays put; test `bodies_added_then_queried_still_simulate`].
-            // Flag them changed again so the next step registers them.
-            for &h in &self.new_bodies {
-                if let Some(b) = self.w.bodies.get_mut(h) {
-                    let p = *b.position();
-                    // The rearm must not erase a move queued by apply_move: rapier's
-                    // set_position also replaces next_position, before the real step.
-                    let next = b.is_kinematic().then(|| *b.next_position());
-                    b.set_position(p, false);
-                    if let Some(next) = next {
-                        b.set_next_kinematic_position(next);
+            // A body added asleep wakes when its first contacts are found: rapier wakes
+            // both sides of every contact that starts [rapier 0.36.1, `NarrowPhase`'s
+            // pair transitions], so clutter placed on a shelf, touching it or its
+            // neighbours, woke at once and was pushed about. Its contacts have been found
+            // and linked into the persistent islands now; put it (and any previously
+            // sleeping partner woken only by it) back to sleep so the next step's
+            // `update_islands` moves the island to a sleeping chunk before the solver runs
+            // [observed: test `clutter_added_asleep_on_a_shelf_it_overlaps_stays_asleep`].
+            // If its island also holds any body that was awake before `detect()`, leave
+            // the whole island awake so struck/woken bodies keep their impulse.
+            if pending_sleep {
+                let pending_set: HashSet<RigidBodyHandle> = self.pending_sleep.drain(..).collect();
+                let mut awake_islands: HashSet<u32> = HashSet::new();
+                for h in self.w.islands.active_bodies() {
+                    if awake_before.contains(&h) {
+                        if let Some(id) = self.w.islands.persistent_island_of(&self.w.bodies, h) {
+                            awake_islands.insert(id);
+                        }
+                    }
+                }
+                let mut sleep_islands: HashSet<u32> = HashSet::new();
+                for &h in &pending_set {
+                    if let Some(id) = self.w.islands.persistent_island_of(&self.w.bodies, h) {
+                        if !awake_islands.contains(&id) {
+                            sleep_islands.insert(id);
+                        }
+                    }
+                }
+                if !sleep_islands.is_empty() {
+                    let to_sleep: Vec<RigidBodyHandle> = self
+                        .w
+                        .islands
+                        .active_bodies()
+                        .filter(|&h| {
+                            self.w
+                                .islands
+                                .persistent_island_of(&self.w.bodies, h)
+                                .is_some_and(|id| sleep_islands.contains(&id))
+                        })
+                        .collect();
+                    for h in to_sleep {
+                        if let Some(b) = self.w.bodies.get_mut(h) {
+                            b.sleep();
+                        }
                     }
                 }
             }
-            // A body added asleep wakes when its first contacts are found: rapier wakes
-            // both sides of every contact that starts [rapier 0.36.0, `NarrowPhase`'s
-            // pair transitions], so clutter placed on a shelf, touching it or its
-            // neighbours, woke at once and was pushed about. Its contacts have been found
-            // now; put it back to sleep, so it rests until something new touches it
-            // [observed: test `clutter_added_asleep_on_a_shelf_it_overlaps_stays_asleep`].
-            for h in self.pending_sleep.drain(..) {
-                if let Some(b) = self.w.bodies.get_mut(h) {
-                    b.sleep();
-                }
-            }
-            // The same loses the wake-up of a sleeping body struck since the last step:
-            // it counts as awake, keeps its new velocity and never moves [observed: test
-            // `a_sleeping_body_struck_then_queried_still_moves`]. Put it to sleep and
-            // wake it with its velocity again, so the next step sees it wake.
-            for &h in &self.struck {
-                if let Some(b) = self.w.bodies.get_mut(h) {
-                    let (v, spin) = (b.linvel(), b.angvel());
-                    b.sleep();
-                    b.set_linvel(v, true);
-                    b.set_angvel(spin, true);
-                }
-            }
-            // Any other change the detection took from rapier's islands: a sleeping corpse
-            // struck (`push_ragdoll`) was left awake in its sleeping set, and later
-            // crashed rapier (`crate::islands`).
+            // Any remaining island inconsistency (`crate::islands`).
             let repaired = self.repair_islands();
             self.refresh_stats.repair_islands += repaired as u64;
-            self.dirty = false;
+            if !self.w.quarantine().is_empty() {
+                self.handle_quarantine();
+            }
         }
+    }
+
+    /// Register current changes and immediately retain each pipeline's quarantine
+    /// report. The selected backend's remedies need at most one republish: they
+    /// restore sanitized finite bodies or rebuild an at-rest ragdoll. Any malformed
+    /// rebuilt geometry stays disabled on the second pass (see the topic note).
+    fn register_query_changes(&mut self) {
+        for _ in 0..2 {
+            self.detect();
+            // Only these changes were consumed by this pass. A remedy below may
+            // add bodies/marks; do not clear those before their own registration.
+            self.new_bodies.clear();
+            self.dirty = false;
+            self.dirty_by = 0;
+            if !self.w.quarantine().is_empty() {
+                self.handle_quarantine();
+            }
+            if !self.dirty { return; }
+        }
+        // No recursive or unbounded registration. This would violate the closed
+        // remedy invariant above: retain the pending marks for the next query,
+        // and do not advertise its partially published state as clean.
+        tracing::warn!("physics: quarantine remedies still dirty after two query registration passes; changes remain pending");
     }
 
     /// Scene queries on the current state (updates the broad phase first if needed).
@@ -1733,6 +1817,10 @@ fn probe(shape: &Shape, at: &Iso, k: f32) -> Result<(Pose, SharedShape), Convert
         _ => Err(ConvertError::NotSingleShape),
     }
 }
+
+#[cfg(test)]
+#[path = "world_query_refresh_tests.rs"]
+mod query_refresh_tests;
 
 #[cfg(test)]
 #[path = "world_query_motion_tests.rs"]
