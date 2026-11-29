@@ -240,9 +240,13 @@ const SURFACE_BAKE_SHADER: Handle<Shader> = uuid_handle!("6da97f8c-732c-4697-b34
 /// The folded layers' textures, in the layers' order, and how many there are. The values
 /// and texture indices sit in bindless tables beside StandardMaterial's, as NifSurface's
 /// do (nvf_assets nif_material.rs "Bindless"), so quadrants still draw in one batch.
+/// Slab limit as NifSurface's: 512 outside macOS and iOS, Bevy's default on macOS and iOS,
+/// where StandardMaterial's shared binding arrays hold 64 (with 512 the 9x9 full-detail
+/// ring filled a slab with 66 textures and its bind group was invalid) [observed 2026-11-28].
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 #[data(50, TerrainLayersUniform, binding_array(101))]
-#[bindless(limit(512), index_table(range(50..70), binding(100)))]
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), bindless(index_table(range(50..70), binding(100))))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), bindless(limit(512), index_table(range(50..70), binding(100))))]
 #[bind_group_data(TerrainLayersKey)]
 pub struct TerrainLayers {
     /// [design] Dedicated unlit surface capture of a folded base, terrain_surface.rs
@@ -2143,6 +2147,15 @@ mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
     use fnv_world::land::SPACING;
+
+    #[test]
+    fn terrain_slab_limit_matches_the_base_on_apple() {
+        let slab_limit = TerrainMaterial::bindless_slot_count().unwrap().resolve();
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        assert_eq!(slab_limit, StandardMaterial::bindless_slot_count().unwrap().resolve());
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        assert_eq!(slab_limit, 512);
+    }
 
     /// The land's own grid as stored (smoothing off).
     fn stored(land: &Land) -> Surface {
