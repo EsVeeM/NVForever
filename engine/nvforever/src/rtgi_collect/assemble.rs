@@ -10,6 +10,7 @@ use nvf_assets::model::geometry::MeshSource;
 use nvf_assets::texture::levels::{Drawn, ImageSource, Lost};
 use nvf_rtgi::{Cancel, Cone, Cull, Directional, Failed, Floor, FloorLimits, Instance, Lamp, Level, LightState, Material, Mesh, Room, SceneInput, Seeds, Texture, V3};
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 mod translucent;
 
@@ -56,6 +57,15 @@ pub(crate) enum TextureSeen {
     Lost(String),
 }
 
+impl TextureSeen {
+    fn path(&self) -> Option<&str> {
+        match self {
+            Self::File(source, _) => Some(&source.path),
+            Self::Lost(_) => None,
+        }
+    }
+}
+
 /// A lamp that shines, in display values; a spot's direction (unit) and half angles (radians).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LampSeen {
@@ -67,11 +77,14 @@ pub(crate) struct LampSeen {
 
 /// The files of the game as the assembly reads them.
 pub(crate) trait Files {
+    type File: AsRef<[u8]>;
+    fn model_file(&self, path: &str, max_bytes: usize) -> Result<Self::File, String>;
+    fn texture_file(&self, path: &str) -> Result<Self::File, Lost>;
     /// The arrays of these shapes of a model's file (block, name and the drawn mesh's box), in
     /// that order; an error for the file as a whole.
-    fn meshes(&self, path: &str, wanted: &[(u32, &str, Option<Aabb3d>)]) -> Result<Vec<Mesh>, String>;
+    fn meshes(&self, file: &Self::File, wanted: &[(u32, &str, Option<Aabb3d>)]) -> Result<Vec<Mesh>, String>;
     /// The levels of a texture that rays read (`texture::levels::read`).
-    fn texture(&self, from: &ImageSource, drawn: &Drawn, tested: bool) -> Result<Texture, Lost>;
+    fn texture(&self, file: &Self::File, from: &ImageSource, drawn: &Drawn, tested: bool) -> Result<Texture, Lost>;
     /// Whether a placed reference's base is an actor or a creature.
     fn actor(&self, reference: u32) -> bool;
 }
@@ -80,6 +93,8 @@ pub(crate) trait Files {
 /// capture has its own (capture.rs).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
+    /// Whole visit's give-up time, when the caller has one.
+    pub deadline: Option<Instant>,
     pub instances: usize,
     pub files: usize,
     pub textures: usize,
@@ -93,7 +108,7 @@ pub(crate) struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { instances: 20_000, files: 4096, textures: 4096, lamps: 4096, rooms: 1024, triangles: 1_000_000, bytes: 64 << 20 }
+        Limits { deadline: None, instances: 20_000, files: 4096, textures: 4096, lamps: 4096, rooms: 1024, triangles: 1_000_000, bytes: 64 << 20 }
     }
 }
 
@@ -136,6 +151,28 @@ pub(crate) struct Tally {
     pub translucent_sources: usize,
     pub translucent_samples: usize,
     pub translucent_dropped: usize,
+    pub translucent_folded: usize,
+    pub translucent_zero_area: usize,
+    pub translucent_clamp_radius: f32,
+    pub translucent_timed_out: bool,
+}
+
+impl Tally {
+    fn translucent_line(&self) -> Option<String> {
+        if self.translucent_timed_out {
+            return Some(format!("rtgi translucent: sampler budget exhausted, 0 samples from 0 placed sources, {} shapes omitted; continuing room solve", self.translucent_dropped));
+        }
+        if self.translucent_samples == 0 && self.translucent_dropped == 0 {
+            return None;
+        }
+        let mut line = format!("rtgi translucent: {} samples from {} placed sources, {} shapes omitted, {} zero-area samples omitted",
+            self.translucent_samples, self.translucent_sources, self.translucent_dropped, self.translucent_zero_area);
+        if self.translucent_folded > 0 {
+            use std::fmt::Write;
+            let _ = write!(line, ", {} octants folded; half-sphere cap can clip folded samples within {:.3} units", self.translucent_folded, self.translucent_clamp_radius);
+        }
+        Some(line)
+    }
 }
 
 /// The solver's input for one visit (`nvf_rtgi::prepare`, `solve`, `fit`).
@@ -262,12 +299,15 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
     }
     most("model files", by_file.len(), limits.files)?;
     let mut read: BTreeMap<(&str, u32), Mesh> = BTreeMap::new();
+    let mut shared = translucent::Shared::new(&seen);
     for (path, shapes) in &by_file {
         if cancel() {
             return Err(Stop::Cancelled);
         }
         let wanted: Vec<(u32, &str, Option<Aabb3d>)> = shapes.iter().map(|(block, (name, drawn))| (*block, *name, *drawn)).collect();
-        let arrays = files.meshes(path, &wanted).map_err(|e| Stop::Refused(format!("{path}: {e}")))?;
+        let file = files.model_file(path, usize::MAX).map_err(|e| Stop::Refused(format!("{path}: {e}")))?;
+        let arrays = files.meshes(&file, &wanted).map_err(|e| Stop::Refused(format!("{path}: {e}")))?;
+        shared.keep(path, Some(file));
         if arrays.len() != wanted.len() {
             return refused(format!("{path}: {} shapes read for {}", arrays.len(), wanted.len()));
         }
@@ -320,36 +360,54 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
     most("textures", wanted_textures.iter().filter(|w| **w).count(), limits.textures)?;
     let mut missing = vec![false; seen.textures.len()];
     let mut textures: BTreeMap<usize, (TextureKey, Texture)> = BTreeMap::new();
-    for (t, from) in seen.textures.iter().enumerate().filter(|(t, _)| wanted_textures[*t]) {
+    let mut wanted: Vec<_> = seen.textures.iter().enumerate().filter(|(t, _)| wanted_textures[*t]).collect();
+    if !seen.emissive_blends.is_empty() {
+        wanted.sort_by_key(|(_, t)| t.path());
+    }
+    for views in wanted.chunk_by(|(_, a), (_, b)| a.path() == b.path()) {
         if cancel() {
             return Err(Stop::Cancelled);
         }
-        let (got, path, usage) = match from {
-            TextureSeen::File(source, drawn) => (files.texture(source, drawn, tested[t]), source.path.as_str(), source.usage as u8),
-            TextureSeen::Lost(why) => (Err(Lost::Broken(why.clone())), "", 0),
-        };
-        let wrap = match from {
-            TextureSeen::File(_, d) => d.wrap,
-            TextureSeen::Lost(_) => [nvf_rtgi::Wrap::Repeat; 2],
-        };
-        let srgb = matches!(from, TextureSeen::File(_, d) if d.format.is_srgb());
-        missing[t] = got.is_err();
-        let texture = match got {
-            Ok(texture) => texture,
-            Err(why) if tested[t] => return refused(format!("texture {path}: {why:?}, and a surface tests its alpha")),
-            Err(Lost::Undecoded(_)) => {
-                tally.grey += 1;
-                texel(128, srgb, wrap)
+        let path = views[0].1.path();
+        let file = path.map(|path| files.texture_file(path));
+        for &(t, from) in views {
+            if cancel() {
+                return Err(Stop::Cancelled);
             }
-            Err(_) => {
-                tally.white += 1;
-                texel(255, srgb, wrap)
-            }
-        };
-        tally.bytes += texture_bytes(&texture);
-        most("bytes of arrays and texels", tally.bytes, limits.bytes)?;
-        let key = TextureKey::of(path, usage, &texture);
-        textures.insert(t, (key, texture));
+            let (got, path, usage) = match from {
+                TextureSeen::File(source, drawn) => {
+                    let got = file.as_ref().expect("file view").as_ref().map_err(Clone::clone)
+                        .and_then(|f| files.texture(f, source, drawn, tested[t]));
+                    (got, source.path.as_str(), source.usage as u8)
+                }
+                TextureSeen::Lost(why) => (Err(Lost::Broken(why.clone())), "", 0),
+            };
+            let wrap = match from {
+                TextureSeen::File(_, d) => d.wrap,
+                TextureSeen::Lost(_) => [nvf_rtgi::Wrap::Repeat; 2],
+            };
+            let srgb = matches!(from, TextureSeen::File(_, d) if d.format.is_srgb());
+            missing[t] = got.is_err();
+            let texture = match got {
+                Ok(texture) => texture,
+                Err(why) if tested[t] => return refused(format!("texture {path}: {why:?}, and a surface tests its alpha")),
+                Err(Lost::Undecoded(_)) => {
+                    tally.grey += 1;
+                    texel(128, srgb, wrap)
+                }
+                Err(_) => {
+                    tally.white += 1;
+                    texel(255, srgb, wrap)
+                }
+            };
+            tally.bytes += texture_bytes(&texture);
+            most("bytes of arrays and texels", tally.bytes, limits.bytes)?;
+            let key = TextureKey::of(path, usage, &texture);
+            textures.insert(t, (key, texture));
+        }
+        if let Some((path, file)) = path.zip(file) {
+            shared.keep(path, file.ok());
+        }
     }
     let mut keys: Vec<&TextureKey> = textures.values().map(|(k, _)| k).collect();
     keys.sort();
@@ -398,12 +456,9 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
 
     let seeds = Seeds::of(Floor::new(&floor, &rooms, &FloorLimits::default(), cancel).map_err(stop)?);
     let scene = SceneInput { meshes, instances: instances.into_iter().map(|(_, i)| i).collect(), materials, textures: texture_list };
-    let emission_samples = translucent::sample(&seen, files, &mut tally, cancel)?;
-    if !emission_samples.is_empty() || tally.translucent_dropped > 0 {
-        bevy::log::info!(
-            "rtgi translucent: {} samples from {} placed sources, {} shapes omitted",
-            tally.translucent_samples, tally.translucent_sources, tally.translucent_dropped,
-        );
+    let emission_samples = translucent::sample(&seen, files, shared, &mut tally, limits.deadline, cancel)?;
+    if let Some(line) = tally.translucent_line() {
+        bevy::log::info!("{line}");
     }
     Ok(Collected { scene, emission_samples, light, lamps, floor, rooms, seeds, tally })
 }
@@ -464,7 +519,7 @@ impl MaterialKey {
 /// (`fnv_nav::NavRecords`: the last definition of each FormID over the whole load order, deleted
 /// winners left out) whose own DATA names the cell, wherever they are stored, but those initially
 /// disabled, in FormID and record order as they are stored [documented: docs/spec-notes/navmesh.md
-/// Ã‚Â§2]. A triangle with a corner that is not there refuses the floor.
+/// §2]. A triangle with a corner that is not there refuses the floor.
 pub(crate) fn walked(navmeshes: &BTreeMap<u32, NavMeshRecord>, cell: u32) -> Result<Vec<[V3; 3]>, String> {
     let to_world = crate::world::game_to_bevy();
     let mut out = Vec::new();

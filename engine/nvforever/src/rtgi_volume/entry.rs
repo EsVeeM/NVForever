@@ -645,7 +645,8 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let stop = || cancel() || Instant::now() >= deadline;
     let late = |stage: &str| if cancel() { format!("{stage}: cancelled") } else { format!("the give-up limit passed in {stage}") };
     let floor = Progress::stage(progress, "navmeshes", || disk.floor(here.cell))?;
-    let collected = Progress::stage(progress, "assembly", || assemble(observed, floor, disk, &Limits::default(), &stop)).map_err(|e| match e {
+    let limits = Limits { deadline: Some(deadline), ..Limits::default() };
+    let collected = Progress::stage(progress, "assembly", || assemble(observed, floor, disk, &limits, &stop)).map_err(|e| match e {
         Stop::Refused(why) => format!("the room: {why}"),
         Stop::Cancelled => late("the room"),
     })?;

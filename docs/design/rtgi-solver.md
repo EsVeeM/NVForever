@@ -167,8 +167,18 @@ The default GPU checker covers a lit quad opposite a wall, four probes opposite 
 The collector uses the placed triangles, transformed area, sidedness, material UVs, vertex tint
 and continuous alpha. It groups samples by placed reference. An independent source table holds
 64 samples per scene. Simple fixtures use up to eight. A complex fixture can use spare samples
-for additional shapes and differently facing surfaces. Each sample represents an area of the fixture
-and its coverage-weighted linear RGB. The existing emission gain applies once.
+for additional shapes and differently facing surfaces. The collector integrates 32 equal-area
+strata per shape, up to 256 shapes and 256K triangles per room. Its limits are 12 MiB of mesh
+arrays, 8 MiB of texture levels and 2 MiB of copied live arrays.
+
+[design] Each retained shape keeps its integrated RGB (area × coverage-weighted radiance). When
+each normal octant fits, compaction stays within octants. With fewer lanes, the collector orders
+all strata by their octant's decreasing flux (octant number breaks ties), then divides the whole
+shape into equal-flux intervals. Each interval uses its real midpoint stratum's position, normal
+and sidedness, the interval's summed area and its area-weighted mean RGB. Equal bids for finer
+sampling advance together, so the last few lanes cannot change identical bulbs by reference ID.
+Entire shapes that receive no lane and samples whose area rounds to zero are counted as omitted.
+The existing emission gain applies once.
 
 [design] For a sample at distance `r`, the probe weights its light by
 `min(0.5, area × facing_cosine / (4πr²))`. A segment through the ordinary ray scene checks
@@ -176,6 +186,16 @@ visibility. The resulting RGB and its direction enter the four probe coefficient
 therefore block a sign, while daylight and lamp shadow rays still pass through the blended artwork.
 Refracting glass, additive effects, decals and materials without authored emission use their
 existing paths. Daylight coming through a clear pane is a separate transport problem.
+
+[design] The half-sphere cap applies to each representative at each probe. Folding can make a
+nearby probe receive less than the uncapped flux. The collector logs the number of folded octants
+and the greatest face-on clipping distance of their samples, `sqrt(area / (2π))`. Actual clipping
+depends on the probe's distance and facing.
+
+[hypothesis] One eighth of the time remaining at sampler start leaves seven eighths for scene
+preparation, GPU admission and the solve. [design] At its cutoff the sampler discards all its
+sources and logs the omission. The room continues with its ordinary light. Cancelling the visit
+or reaching its give-up deadline still stops the solve.
 
 [design] In a developer build, `NVF_PLAY_DEBUG_RTGI_MUTE_TRANSLUCENT_REF` takes one hexadecimal
 placed reference. It zeroes the RGB of that source after sample allocation. The other sources

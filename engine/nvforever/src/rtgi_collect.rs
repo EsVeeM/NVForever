@@ -66,16 +66,25 @@ impl Disk {
 }
 
 impl Files for Disk {
-    fn meshes(&self, path: &str, wanted: &[(u32, &str, Option<Aabb3d>)]) -> Result<Vec<Mesh>, String> {
-        let bytes = self.data.read_at_most(path, NIF_STORED, NIF_DECODED).ok_or("in no source")?.map_err(|e| e.to_string())?;
+    type File = Vec<u8>;
+
+    fn model_file(&self, path: &str, max_bytes: usize) -> Result<Self::File, String> {
+        self.data.read_at_most(path, NIF_STORED, NIF_DECODED.min(max_bytes)).ok_or("in no source")?.map_err(|e| e.to_string())
+    }
+
+    fn meshes(&self, file: &Self::File, wanted: &[(u32, &str, Option<Aabb3d>)]) -> Result<Vec<Mesh>, String> {
         let shapes: Vec<(u32, &str)> = wanted.iter().map(|(b, name, _)| (*b, *name)).collect();
-        let read = geometry(&bytes, &self.data.schema, &shapes)?;
+        let read = geometry(file, &self.data.schema, &shapes)?;
         let check = |(g, (b, _, drawn)): (nvf_assets::model::geometry::Geometry, &(u32, &str, Option<Aabb3d>))| if g.same_box(*drawn) { Ok(g.mesh) } else { Err(format!("block {b}: its box is not the drawn mesh's")) };
         read.into_iter().zip(wanted).map(check).collect()
     }
 
-    fn texture(&self, from: &ImageSource, drawn: &Drawn, tested: bool) -> Result<Texture, Lost> {
-        levels::read(&self.data, from, drawn, tested)
+    fn texture_file(&self, path: &str) -> Result<Self::File, Lost> {
+        levels::file_bytes(&self.data, path, levels::MOST_BYTES)
+    }
+
+    fn texture(&self, file: &Self::File, from: &ImageSource, drawn: &Drawn, tested: bool) -> Result<Texture, Lost> {
+        levels::levels(file, from.usage, drawn, tested)
     }
 
     fn actor(&self, reference: u32) -> bool {
