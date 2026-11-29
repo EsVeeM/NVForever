@@ -1355,7 +1355,8 @@ note = "needs NVF_SMOKE_DEV_AIDS: the line is written by an nvforever built with
 requires = ["NVF_SMOKE_DEV_AIDS"]
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/rtgi_*", "engine/nvforever/src/rtgi_volume/**", "engine/vendor/bevy_pbr/src/render/mesh_view_bindings.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+# The entry's switch said off, so that the run is the player's whatever the environment has.
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_DEBUG_RTGI_ENTRY = "0" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 10
 expect = [
@@ -1363,7 +1364,692 @@ expect = [
 ]
 forbid = [
   { text = "rtgi: cell", label = "a volume is bound" },
+  { text = "rtgi collect", label = "a room is collected without its aid" },
+  { text = "rtgi entry", label = "the entry runs with its switch off" },
+  { text = "the bounce light", label = "a screen waits for the bounce light with its switch off" },
   { text = "Caught rendering error", label = "a rendering (validation) error" },
+]
+
+[[scenario]]
+name = "rtgi-collect"
+source = "[design, #3009] docs/design/rtgi-collect.md: the developer aid collects Doc Mitchell's house once, 2 s after nothing of it is spawned: one pass over one frame on the main thread, then one worker reads the meshes again by NIF block and the textures by level, puts them together in one order with the navmeshes' floor, says one line of counts and drops it; nothing is solved or bound"
+note = "needs NVF_SMOKE_DEV_AIDS: an nvforever built with --features dev-aids (a release build does not read the aid). The line's times are said, not judged: machines differ."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_collect*", "engine/nvforever/src/rtgi_collect/**", "engine/nvf-assets/src/model/geometry.rs", "engine/nvf-assets/src/texture/levels.rs",
+  "engine/nvf-rtgi/src/floor.rs", "crates/fnv-vfs/src/lib.rs", "crates/fnv-bsa/src/lib.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_COLLECT = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 20
+order = [[
+  "rtgi collect: on, each interior once",
+  { re = 'rtgi collect: [0-9A-F]{8} visit \d+: \d+ instances \(', label = "the house is collected once it is quiet" },
+]]
+expect = [
+  { re = 'rtgi collect: [0-9A-F]{8} visit \d+: \d+ instances \(', count = 1, label = "one line for the house" },
+  { re = 'rtgi collect: [0-9A-F]{8} visit \d+: (?P<n>\d+) instances \(', range = [100, 20000], label = "with the house's instances" },
+  { re = 'rtgi collect: .*, (?P<n>\d+) meshes \([1-9]\d* files, \d+ copied\)', range = [10, 20000], label = "meshes read again from their files, some files read" },
+  { re = 'rtgi collect: .*, (?P<n>\d+) textures \(\d+ grey, \d+ white\)', range = [1, 4096], label = "textures read again" },
+  { re = 'rtgi collect: .*, (?P<n>\d+) lamps, ', range = [1, 4096], label = "the house's lamps" },
+  { re = 'rtgi collect: .*, (?P<n>\d+) floor triangles, ', range = [1, 65536], label = "its navmesh's floor" },
+  { re = 'rtgi collect: .*; capture (?P<n>[\d.]+) ms in one pass on the main thread', range = [0, 1000000], label = "the capture is timed" },
+]
+forbid = [
+  { re = 'rtgi collect: .*refused', label = "the collection is refused" },
+  { text = "a panic in the worker", label = "a panic while putting it together" },
+  { text = "rtgi collect: dump", label = "no dump without its folder" },
+  { text = "rtgi: cell", label = "a volume is bound: the aid binds none" },
+]
+
+[[scenario]]
+name = "rtgi-entry-start"
+source = "[design, #3009] docs/design/rtgi-entry.md: with the entry's switch on, Doc Mitchell's house from a start: armed once the scripts are made, the room taken under the start's screen and solved on the GPU, the volume and its fit published together and drawn under the screen before it lifts; one line for the visit, admitted"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. The line's times are said, not judged: machines differ."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_volume/plan.rs", "engine/nvforever/src/rtgi_collect*", "engine/nvforever/src/rtgi_collect/**",
+  "engine/nvf-rtgi-live/src/**", "engine/nvf-play/src/loading.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 12
+order = [[
+  "rtgi entry: on, each interior lit under its loading screen",
+  "rtgi entry: the device: admitted",
+  { re = 'rtgi: cell [0-9A-F]{8}, revision 1: the empty texture of \[3, 3, 12\] bound', label = "the empty texture warms the readers under the screen" },
+  { re = 'rtgi: cell [0-9A-F]{8}, revision 2: a solved texture of \[\d+, \d+, \d+\] bound', label = "the solved one takes its place under the screen" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "drawn under the screen, then the screen goes" },
+  "loading screen down after",
+]]
+expect = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', count = 1, label = "one line for the visit" },
+  { re = 'rtgi entry: .*visit 0: admitted.*published (?P<n>\d+) ms after arming', range = [0, 1500], label = "published within the limit" },
+  { re = 'rtgi entry: .*visit 0: admitted, bound before the screen lifts: (?P<n>\d+) points, ', range = [1, 65536], label = "points reached" },
+  { re = 'loading screen phases: .*the bounce light [\d.]+ s', label = "the screen waited for it" },
+]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the house falls back to the stock light" },
+  { text = "rtgi: unbound", label = "the house's volume stays bound" },
+  { text = "asked for with no screen up", label = "the house's volume is bound under the start's screen" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (the house)" },
+  { text = "pipelines that read the volume failed", label = "a pipeline that reads failed for good (the house)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the entry's work on the queue (the house)" },
+  { text = "GPU validation error", label = "a validation error with the entry's work on the queue (the house)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the house)" },
+]
+
+[[scenario]]
+name = "rtgi-entry-emitters"
+source = "[design, #3009] docs/design/rtgi-solver.md, Glowing surfaces. The Prospector Saloon's entry counts the emitting materials, glow maps and placed shapes in the assembled ray scene."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = ["engine/nvf-rtgi/src/**", "engine/nvf-rtgi-live/src/**", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_collect/**", "engine/nvforever/src/dev_aids.rs"]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages"]
+run_seconds = 15
+order = [[
+  "rtgi entry: the device: admitted",
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: [1-9]\d* emitting materials \(\d+ with a glow map\) on [1-9]\d* shapes', label = "retained fixtures emit in the saloon" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: its volume bound in the render world', label = "the saloon receives its solve" },
+]]
+expect = [{ re = 'rtgi entry: .* emitting materials \(', count = 1, label = "one material census for the visit" }]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: refused', label = "the room was refused" },
+  "a panic in the worker", "GPU validation error", "Caught rendering error",
+]
+
+[[scenario]]
+name = "rtgi-entry-translucent"
+source = "[design, #3009] docs/design/rtgi-solver.md, Glowing surfaces: with the entry's switch on, the Prospector Saloon's assembly (rtgi_collect/assemble.rs, the translucent sampler) takes its translucent emitting surfaces, the glass wall bulb by the clock (placed reference 0010A400) among them, as emission samples of the entry's ray scene, and the room is still bound"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries. The line is the interior entry's own assembly's (the same assemble() the worker runs for every visit). Not run yet: the expectation was written from the code and a measured run of the bulb's contribution, not from a log of this scenario."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = ["engine/nvf-rtgi/src/**", "engine/nvf-rtgi-live/src/**", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_collect/**"]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages"]
+run_seconds = 15
+order = [[
+  "rtgi entry: the device: admitted",
+  { re = 'rtgi translucent: (?P<n>[1-9]\d*) samples from [1-9]\d* placed sources', label = "the saloon's translucent emitters sampled" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: its volume bound in the render world', label = "the saloon receives its solve" },
+]]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: refused', label = "the room was refused" },
+  "a panic in the worker", "GPU validation error", "Caught rendering error",
+]
+
+[[scenario]]
+name = "rtgi-entry-travel"
+source = "[design, #3009] docs/design/rtgi-entry.md: with the entry's switch on, the Prospector Saloon entered by a travel (the console's coc 12 s into a start in Doc Mitchell's house): the house's visit lit, then the saloon's under its travel screen, the house's bindings gone before the saloon draws"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_volume/plan.rs", "engine/nvforever/src/rtgi_collect*", "engine/nvforever/src/rtgi_collect/**",
+  "engine/nvf-rtgi-live/src/**", "engine/nvf-play/src/loading.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "12:coc GSProspectorSaloonInterior;22:close" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 30
+order = [[
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the house, from the start" },
+  "Travelling to",
+  { re = 'rtgi: cell [0-9A-F]{8}, revision 2: a solved texture of \[\d+, \d+, \d+\] bound', label = "the saloon's volume bound under its screen" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 1: admitted, bound before the screen lifts', label = "the saloon, by travel" },
+  "loading screen down after",
+]]
+expect = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', count = 2, label = "one line a visit" },
+  { re = 'rtgi entry: .*visit 1: admitted.*published (?P<n>\d+) ms after arming', range = [0, 1500], label = "published within the limit" },
+]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "a room falls back to the stock light" },
+  { text = "asked for with no screen up", label = "each is bound under its screen" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (the saloon)" },
+  { text = "pipelines that read the volume failed", label = "a pipeline that reads failed for good (the saloon)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the entry's work on the queue (the saloon)" },
+  { text = "GPU validation error", label = "a validation error with the entry's work on the queue (the saloon)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the saloon)" },
+]
+
+[[scenario]]
+name = "rtgi-entry-large"
+source = "[design, #3009] docs/design/rtgi-entry.md: with the entry's switch on, the large cave by Lake Mead (LakeMeadCaveINT) from a start: published within the limit from the first frame the cave is loaded and drawn under the screen with the same key before it lifts. Expected bound: the room was measured at 49,194 probed points against the entry's 65,536 and about 695 ms estimated without its collection [observed: the step-0 GPU reach run, RTX 5070 Ti]. A slower machine may run out of the hold: then this scenario fails and says so (the cave is then admitted late and faded in, as rtgi-entry-timeout checks)"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_volume/plan.rs", "engine/nvforever/src/rtgi_collect*", "engine/nvforever/src/rtgi_collect/**",
+  "engine/nvf-rtgi-live/src/**", "engine/nvf-play/src/loading.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "LakeMeadCaveINT", "--play", "--no-voice", "--no-messages"]
+run_seconds = 12
+order = [[
+  "rtgi entry: the device: admitted",
+  { re = 'rtgi: cell [0-9A-F]{8}, revision 2: a solved texture of \[\d+, \d+, \d+\] bound', label = "the cave's volume bound under the screen" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "drawn with the same key under the screen" },
+  "loading screen down after",
+]]
+expect = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', count = 1, label = "one line for the cave's visit" },
+  { re = 'rtgi entry: .*visit 0: admitted.*published (?P<n>\d+) ms after arming', range = [0, 1500], label = "the cave published within the limit" },
+]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the cave falls back to the stock light" },
+  { text = "rtgi: unbound", label = "the cave's volume stays bound" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (the cave)" },
+  { text = "pipelines that read the volume failed", label = "a pipeline that reads failed for good (the cave)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the entry's work on the queue (the cave)" },
+  { text = "GPU validation error", label = "a validation error with the entry's work on the queue (the cave)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the cave)" },
+]
+
+[[scenario]]
+name = "rtgi-entry-replaced"
+source = "[design, #3009] docs/design/rtgi-entry.md: with the entry's switch on, a travel that replaces one whose room is still being solved: the console's coc into the Prospector Saloon 12 s into a start in Doc Mitchell's house, and, as the worker starts on that visit, the same travel again under its screen (test aid NVF_PLAY_DEBUG_RTGI_ENTRY_AGAIN): the first saloon visit is left, its work dropped and nothing of it bound; the second binds or is refused on its own key"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/plan.rs", "engine/nvforever/src/rtgi_collect/worker.rs", "engine/nvf-play/src/loading.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_ENTRY_AGAIN = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "12:coc GSProspectorSaloonInterior;22:close" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 30
+order = [[
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: (admitted, bound before the screen lifts|refused, \S.*; stock light for the visit)', label = "the house, from the start, lit or the stock light: rtgi-entry-start judges it (replaced)" },
+  { re = 'rtgi entry: test aid NVF_PLAY_DEBUG_RTGI_ENTRY_AGAIN: [0-9A-F]{8} visit 1: the same travel again while its room is solved', label = "travelled again mid-solve" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 1: left before it was done', label = "the first saloon visit is left, its work dropped" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 2: (admitted, bound before the screen lifts|refused, \S)', label = "the second binds or is refused on its own key" },
+  "loading screen down after",
+]]
+expect = [
+  { re = 'rtgi entry: test aid NVF_PLAY_DEBUG_RTGI_ENTRY_AGAIN: [0-9A-F]{8} visit \d+: the same travel again', count = 1, label = "the aid travels again once" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 2: its volume bound in the render world', max = 1, label = "the second saloon visit's volume bound once at most" },
+]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit 1: its volume bound', label = "the left visit's volume bound" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 1: (admitted|refused)', label = "a line of its own for the left visit, or its light bound" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (replaced)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the left visit's work on the queue (replaced)" },
+  { text = "GPU validation error", label = "a validation error with the left visit's work on the queue (replaced)" },
+]
+
+[[scenario]]
+name = "rtgi-entry-timeout"
+source = "[design, #3009] docs/design/rtgi-entry.md \"Late admission\": with the entry's switch on and its hold forced to a millisecond (test aid NVF_PLAY_DEBUG_RTGI_ENTRY_LIMIT), Doc Mitchell's house is not solved within it: the screen lifts at the hold with the stock light (the warm empty texture bound under it), the solve goes on, and the volume replaces the empty texture in play and fades in from its first draw, the view keeping its bindings. Before late admission this was a refusal for the visit"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. The refusal at the give-up limit is rtgi-entry-give-up's."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_volume/plan.rs", "engine/nvforever/src/rtgi_collect*", "engine/nvforever/src/rtgi_collect/**",
+  "engine/nvf-rtgi-live/src/**", "engine/nvf-play/src/loading.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_ENTRY_LIMIT = "0.001", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 12
+order = [
+  [
+    "rtgi entry: on, each interior lit under its loading screen within 0.001 s",
+    { re = 'rtgi entry: [0-9A-F]{8} visit 0: the screen lifted at the limit of 0\.001 s; the room is still being solved', label = "the screen let go at the hold, still solving" },
+    { re = 'rtgi: cell [0-9A-F]{8}, revision 2: a solved texture of \[\d+, \d+, \d+\] bound', label = "the late volume replaces the empty texture" },
+    { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted late, \d+ ms after the screen lifted; fading in over 1\.50 s', label = "admitted late, drawn, fading in" },
+    { re = 'rtgi entry: [0-9A-F]{8} visit 0: faded in after [\d.]+ s \(\d+ frames\); the bounce light at full share', label = "the fade ends at full share" },
+  ],
+  [
+    { re = 'rtgi entry: [0-9A-F]{8} visit 0: the screen lifted at the limit', label = "the screen let go before it comes down (the hold forced)" },
+    "loading screen down after",
+  ],
+  [
+    { re = 'rtgi: cell [0-9A-F]{8}, revision 1: the empty texture of \[3, 3, 12\] bound', label = "the empty texture bound under the screen (the hold forced)" },
+    "loading screen down after",
+  ],
+]
+expect = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', count = 1, label = "one line for the visit, admitted late" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: the screen lifted', count = 1, label = "one line for the screen let go" },
+]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the house falls back to the stock light (the hold forced)" },
+  { text = "admitted, bound", label = "the visit is lit in time with a hold of a millisecond" },
+  { text = "rtgi: unbound", label = "the view loses its bindings in play (the hold forced)" },
+  { text = "asked for with no screen up", label = "a first binding after the screen (the hold forced)" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (the limit forced)" },
+  { text = "pipelines that read the volume failed", label = "a pipeline that reads failed for good (the limit forced)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the entry's work on the queue (the limit forced)" },
+  { text = "GPU validation error", label = "a validation error with the entry's work on the queue (the limit forced)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the limit forced)" },
+]
+
+[[scenario]]
+name = "rtgi-entry-give-up"
+source = "[design, #3009] docs/design/rtgi-entry.md \"Late admission\": with the entry's switch on, its hold forced to a millisecond and its give-up limit to two (test aids NVF_PLAY_DEBUG_RTGI_ENTRY_LIMIT, NVF_PLAY_DEBUG_RTGI_ENTRY_GIVE_UP), Doc Mitchell's house is given up: the stock light for the whole visit, nothing solved bound, the worker stopped; the refusal rtgi-entry-timeout checked before late admission"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. The screen may or may not have been let go first (the worker's stop and the frame's look race within a frame): the reason is the give-up limit's either way."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_volume/plan.rs", "engine/nvforever/src/rtgi_collect*", "engine/nvforever/src/rtgi_collect/**",
+  "engine/nvf-rtgi-live/src/**", "engine/nvf-play/src/loading.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_ENTRY_LIMIT = "0.001", NVF_PLAY_DEBUG_RTGI_ENTRY_GIVE_UP = "0.002", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 12
+order = [[
+  "rtgi entry: on, each interior lit under its loading screen within 0.001 s of its arming, else once solved within 0.002 s",
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: refused, the give-up limit of 0\.002 s passed while the room was being solved.*; stock light for the visit', label = "the give-up limit runs out" },
+]]
+expect = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', count = 1, label = "one line for the visit, given up" },
+  "loading screen down after",
+]
+forbid = [
+  { re = 'rtgi: cell [0-9A-F]{8}, revision 2', label = "a volume bound after the give-up limit" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: admitted', label = "the visit is lit (given up)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: faded in after', label = "a fade after the give-up limit" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (the give-up limit forced)" },
+  { text = "pipelines that read the volume failed", label = "a pipeline that reads failed for good (the give-up limit forced)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the entry's work on the queue (the give-up limit forced)" },
+  { text = "GPU validation error", label = "a validation error with the entry's work on the queue (the give-up limit forced)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the give-up limit forced)" },
+]
+
+[[scenario]]
+name = "rtgi-entry-unsupported"
+source = "[design, #3009] docs/design/rtgi-entry.md: with the entry's switch on and stage one refused (test aid NVF_PLAY_DEBUG_RTGI_ENTRY_UNSUPPORTED, as a device without ray queries): nothing taken, nothing warmed or bound, the screen not held; one line for the visit"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch); any GPU."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_volume/plan.rs", "engine/nvforever/src/rtgi_collect*", "engine/nvforever/src/rtgi_collect/**",
+  "engine/nvf-rtgi-live/src/**", "engine/nvf-play/src/loading.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_ENTRY_UNSUPPORTED = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 10
+order = [[
+  "rtgi entry: the device: refused, test aid NVF_PLAY_DEBUG_RTGI_ENTRY_UNSUPPORTED",
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: refused, the device: test aid NVF_PLAY_DEBUG_RTGI_ENTRY_UNSUPPORTED; stock light for the visit; nothing taken; the screen held 0\.00 s', label = "no capture, no hold" },
+  "loading screen down after",
+]]
+expect = [
+  { re = 'rtgi: 0 allocations, 0 uploads, 0 binds, 0 dispatches; ', label = "nothing made, sent or bound for the volume" },
+]
+forbid = [
+  { text = "rtgi: cell", label = "a texture is bound" },
+  { re = 'loading screen phases: .*the bounce light', label = "the screen waited for it" },
+  { text = "rtgi entry: the kernels", label = "kernels made for a refused device" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (stage one refused)" },
+  { text = "pipelines that read the volume failed", label = "a pipeline that reads failed for good (stage one refused)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the entry's work on the queue (stage one refused)" },
+  { text = "GPU validation error", label = "a validation error with the entry's work on the queue (stage one refused)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (stage one refused)" },
+]
+
+[[scenario]]
+name = "rtgi-live-lamp"
+source = "[design, #3009] docs/design/rtgi-live.md: with the entry's switch on (live updates with it), Doc Mitchell's house from a start, the lamp nearest the camera put out of sight 10 s after the visit is shown lit and back at 18 s (test aid NVF_PLAY_DEBUG_RTGI_LIVE_LAMP): each a light accepted at once and one round of every point; each round read back (test aid NVF_PLAY_DEBUG_RTGI_LIVE_CHECK) and passed, the second giving the entry's volume again"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switches) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. Times and batch counts are said, not judged."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_collect/capture.rs", "engine/nvforever/src/rtgi_collect/assemble.rs", "engine/nvf-rtgi-live/src/**",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_LIVE_CHECK = "1", NVF_PLAY_DEBUG_RTGI_LIVE_LAMP = "10:18", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 40
+order = [[
+  "rtgi live: the device: admitted",
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the house lit at its entry" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_LAMP: [0-9A-F]{8} visit 0: lamp \S+ out of sight', label = "the lamp goes" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: light 1 accepted in frame \d+: a lamp came or went', label = "its light accepted at once" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: round 1: light 1 .*, \d+ points in \d+ batches', label = "one round of every point" },
+  { re = 'rtgi live: check: [0-9A-F]{8} visit 0 round 1: PASS', label = "the round written whole" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_LAMP: [0-9A-F]{8} visit 0: lamp \S+ back', label = "the lamp comes back" },
+  { re = "rtgi live: [0-9A-F]{8} visit 0: light 2 accepted in frame \\d+: a lamp came or went, \\d+ lamps, the entry's light again", label = "the entry's light again" },
+  { re = "rtgi live: [0-9A-F]{8} visit 0: round 2: light 2 \\(the entry's\\)", label = "its round" },
+  { re = "rtgi live: check: [0-9A-F]{8} visit 0 round 2: PASS: .*the entry's light: within .*: yes", label = "the entry's volume again, within the gates" },
+]]
+expect = [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', count = 1, label = "the points made beside the texture, once" },
+  { re = 'rtgi live: check: [0-9A-F]{8} visit 0 round 1: PASS: \d+ points, 0 skipped, 0 not written, 0 stray texels, 0 fixed channels wrong, 0 not finite; (?P<n>\d+) changed', range = [1, 65536], label = "the lamp's going changed points" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: round \d+: ', count = 2, label = "a round for each change, and no other" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: light \d+ accepted', count = 2, label = "two lights accepted, no other" },
+  { re = 'rtgi live: in this run \d+ lights accepted, \d+ rounds, \d+ batches, (?P<n>\d+) readbacks', range = [2, 1000], label = "the exit's line" },
+]
+forbid = [
+  { re = 'rtgi live: check: .*(FAIL|INCOMPLETE)', label = "a round not written whole, or not read back" },
+  { re = 'rtgi live: .*refused', label = "live updates refused" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the house falls back to the stock light" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (live lamp)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the live updates' work (live lamp)" },
+  { text = "GPU validation error", label = "a validation error with the live updates' work (live lamp)" },
+]
+
+[[scenario]]
+name = "rtgi-live-quiet"
+source = "[design, #3009] docs/design/rtgi-live.md: with the entry's switch on, Doc Mitchell's house from a start held quiet for a minute after it is lit: the light read every frame and nothing accepted that starts work; a round at most (something the scripts switch as the game starts), and none after"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume/entry/live*", "engine/nvforever/src/rtgi_volume/entry/live/**", "engine/nvforever/src/rtgi_collect/capture.rs",
+  "engine/nvforever/src/lights.rs", "engine/nvforever/src/emittance.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 75
+order = [[
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the house lit at its entry" },
+  { re = 'rtgi live: in this run \d+ lights accepted', label = "the exit's line" },
+]]
+expect = [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', count = 1, label = "the points made" },
+  { re = 'rtgi live: in this run \d+ lights accepted, (?P<n>\d+) rounds', range = [0, 1], label = "a round at most in a quiet minute" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: round \d+: ', max = 1, label = "no round after the first" },
+  { re = 'rtgi live: in this run .*; quiet for the last (?P<n>[\d.]+) s', range = [20, 100000], label = "no batch in the 20 s and more after the last round" },
+]
+forbid = [
+  { re = 'rtgi live: .*refused', label = "live updates refused (quiet)" },
+  { text = "the light is not read", label = "the light's walk refused (quiet)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error (quiet)" },
+  { text = "GPU validation error", label = "a validation error (quiet)" },
+]
+
+[[scenario]]
+name = "rtgi-live-off"
+source = "[design, #3009] docs/design/rtgi-live.md: with the entry's switch on and live updates off (NVF_PLAY_DEBUG_RTGI_LIVE=0), Doc Mitchell's house from a start: the entry's light alone, nothing asked of the device for live updates, no kernel of theirs, nothing kept, watched or written"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switches) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_LIVE = "0", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 14
+order = [[
+  "rtgi live: off (NVF_PLAY_DEBUG_RTGI_LIVE=0)",
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the entry's light as before" },
+  "loading screen down after",
+]]
+forbid = [
+  { text = "rtgi live: the device", label = "live updates asked of the device" },
+  { text = "rtgi live: the kernel", label = "the live kernel made" },
+  { re = 'rtgi live: [0-9A-F]{8} visit', label = "a room kept, a light accepted or a round" },
+  { text = "rtgi live: in this run", label = "live updates' systems added" },
+  { text = "Caught rendering error", label = "a rendering (validation) error (live off)" },
+  { text = "GPU validation error", label = "a validation error (live off)" },
+]
+
+[[scenario]]
+name = "rtgi-live-travel"
+source = "[design, #3009] docs/design/rtgi-live.md: with the entry's switch on, a lamp of Doc Mitchell's house put out of sight 2 s after it is lit, its round made to last (a batch every 4 s, test aid NVF_PLAY_DEBUG_RTGI_LIVE_PACE), and the travel into the Prospector Saloon made by the round itself once its first batch is recorded (test aid NVF_PLAY_DEBUG_RTGI_LIVE_TRAVEL, the console's coc): the house's room let go with its round unfinished, nothing of it finished or written after, the saloon's room its own"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switches) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. The travel is sent in the frame after the round's first batch, with about 8 s of the round still to come."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs", "engine/nvf-rtgi-live/src/**",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_LIVE_LAMP = "2", NVF_PLAY_DEBUG_RTGI_LIVE_PACE = "4", NVF_PLAY_DEBUG_RTGI_LIVE_TRAVEL = "GSProspectorSaloonInterior", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 32
+order = [[
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: round 1 begins', label = "a round begins in the house" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TRAVEL: [0-9A-F]{8} visit 0: round 1 on after its first batch: travelling to', label = "the travel sent from the round" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: let go after 1 rounds, the last unfinished', label = "the house's room let go in its round" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 1: admitted, bound before the screen lifts', label = "the saloon lit at its entry" },
+]]
+expect = [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: let go', count = 1, label = "the house's room let go once" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 1: ready', count = 1, label = "the saloon's own points" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TRAVEL: [0-9A-F]{8} visit', count = 1, label = "the travel aid once" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_LAMP: [0-9A-F]{8} visit \d+: lamp \S+ out of sight', count = 1, label = "the lamp aid switches once a run" },
+]
+forbid = [
+  { re = 'rtgi live: [0-9A-F]{8} visit 1: round', label = "a round in the saloon: nothing changed there" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: round 1: light', label = "the house's round finished: the travel was not in it" },
+  { re = 'rtgi live: .*refused', label = "live updates refused (travel)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "a room falls back to the stock light (travel)" },
+  { text = "INCOMPLETE", label = "a readback lost (travel)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the old room's work on the queue (travel)" },
+  { text = "GPU validation error", label = "a validation error with the old room's work on the queue (travel)" },
+]
+
+[[scenario]]
+name = "rtgi-live-torch"
+source = "[design, #3009] 8L small variant: with the entry's switch on and the transient lane on (test aid NVF_PLAY_DEBUG_RTGI_LIVE_TRANSIENT), Doc Mitchell's house from a start, the real Pip-Boy light switched on 6 s after the visit is shown lit and off at 14 s (test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH): each a light accepted at once and one whole round, a batch a real frame; the round with the light read back (test aid NVF_PLAY_DEBUG_RTGI_LIVE_CHECK) written whole with points changed, the round after it the entry's volume again; every active frame's batch within 1.0 ms of GPU with a timestamp each (the gate line); no batch in the fixed 20 s after the closing round"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switches) and a GPU with ray queries and timestamps; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. Each frame's GPU time is said in its own line."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_collect/capture.rs", "engine/nvforever/src/rtgi_collect/assemble.rs", "engine/nvf-rtgi-live/src/**",
+  "engine/nvforever/src/flashlight.rs", "engine/nvf-play/src/flashlight.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_LIVE_CHECK = "1", NVF_PLAY_DEBUG_RTGI_LIVE_LINES = "1", NVF_PLAY_DEBUG_RTGI_LIVE_TRANSIENT = "1", NVF_PLAY_DEBUG_RTGI_LIVE_TORCH = "6:14", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 60
+order = [[
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', label = "the points made, the lane admitted" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light on \d', label = "the Pip-Boy light on after the points are made" },
+], [
+  "rtgi live: the device: admitted",
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the house lit at its entry" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light on \d', label = "the Pip-Boy light on" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: light 1 accepted in frame \d+: the Pip-Boy light came, \d+ lamps', label = "light 1, accepted at once" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: round 1 \(light 1, with the Pip-Boy light\) done in frame \d+: \d+ batches over \d+ frames', label = "round 1, whole, with it" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light off \d', label = "the Pip-Boy light off" },
+  { re = "rtgi live: [0-9A-F]{8} visit 0: light 2 accepted in frame \\d+: the Pip-Boy light went, \\d+ lamps, the entry's light again", label = "light 2, the entry's light again, at once" },
+  { re = "rtgi live: [0-9A-F]{8} visit 0: round 2: light 2 \\(the entry's\\)", label = "round 2 in it" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: round 2 \(light 2, without the Pip-Boy light\) done in frame \d+', label = "the closing round done" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: in the 20 s after the closing round \([\d.]+ s\): 0 batches', label = "no batch in the fixed 20 s after the closing round" },
+]]
+expect = [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', count = 1, label = "the points made beside the texture, once" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: light \d+ accepted', count = 2, label = "two lights accepted, no other" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: round \d+: ', count = 2, label = "two rounds, no other" },
+  { re = 'rtgi live: check: ', count = 2, label = "two checks, no other" },
+  { re = 'rtgi live: check: [0-9A-F]{8} visit 0 round 1 \(the Pip-Boy light in it\): PASS: \d+ points, 0 skipped, 0 not written, 0 stray texels, 0 fixed channels wrong, 0 not finite; (?P<n>\d+) changed', range = [1, 65536], label = "round 1 written whole, the Pip-Boy light changed points" },
+  { re = "rtgi live: check: [0-9A-F]{8} visit 0 round 2: PASS: \\d+ points, 0 skipped, 0 not written, 0 stray texels, 0 fixed channels wrong, 0 not finite; .*the entry's light: within 1 % at p95 and 5 % at most: yes", count = 1, label = "round 2 the entry's volume again, within the gates" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: ', count = 1, label = "one gate line" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: PASS: [1-9]\d* active frames, GPU max [\d.]+ ms, p95 [\d.]+ ms, 0 without a timestamp, 0 over 1\.0 ms', count = 1, label = "every active frame within 1.0 ms, each with a timestamp", known_failing = "the lane's per-batch GPU stamps read 0.000 ms here (RTX 5070 Ti, Vulkan): a batch first in its frame overlaps the previous frame's tail, so every active frame counts as without a timestamp; fails alone too, since 2026-11-26. The ring variant (rtgi-live-torch-ring) measures the same budget and passes." },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: PASS: \d+ active frames, GPU max (?P<n>[\d.]+) ms', range = [0.0, 1.0], label = "the most GPU of an active frame", known_failing = "the lane's per-batch GPU stamps read 0.000 ms here (RTX 5070 Ti, Vulkan): a batch first in its frame overlaps the previous frame's tail, so every active frame counts as without a timestamp; fails alone too, since 2026-11-26. The ring variant (rtgi-live-torch-ring) measures the same budget and passes." },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: frame \d+: a batch of \d+ points \(round \d+, light \d+\), GPU [\d.]+ ms', min = 2, label = "each active frame's line" },
+  { re = 'rtgi live: in this run 2 lights accepted, 2 rounds, \d+ batches, 2 readbacks', count = 1, label = "the exit's line: two lights, two rounds, both read back, in the whole run" },
+]
+forbid = [
+  { re = 'rtgi live: check: .*(FAIL|INCOMPLETE)', label = "a round not written whole, or not read back" },
+  { re = 'rtgi live: .*refused', label = "live updates or the transient lane refused" },
+  { text = "transient gate: FAIL", label = "an active frame over 1.0 ms or without a timestamp", known_failing = "the lane's per-batch GPU stamps read 0.000 ms here (RTX 5070 Ti, Vulkan): a batch first in its frame overlaps the previous frame's tail, so every active frame counts as without a timestamp; fails alone too, since 2026-11-26. The ring variant (rtgi-live-torch-ring) measures the same budget and passes." },
+  { text = "GPU no timestamp", label = "an active frame without a timestamp" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the house falls back to the stock light" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (torch)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the lane's work (torch)" },
+  { text = "GPU validation error", label = "a validation error with the lane's work (torch)" },
+]
+
+[[scenario]]
+name = "rtgi-frame-gpu"
+source = "[design, #3009] 8L's cost comparison, the control arm: with the entry's switch on and live updates on but no transient lane, Doc Mitchell's house from a start, the real Pip-Boy light switched on 6 s after the visit is shown lit and off at 14 s (test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH, which switches it with the lane off too), and a whole-frame GPU interval of every real frame from 1 s to 31 s after the visit is shown lit (test aid NVF_PLAY_DEBUG_RTGI_FRAME_GPU): every frame of the window has one, and the Pip-Boy light starts no live work"
+note = "needs NVF_SMOKE_DEV_AIDS and a GPU with ray queries and timestamps; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. The intervals' numbers are said, not judged; what an interval does not hold is said in its first line. A round the game's scripts start would fail the zero-work expectation: that is the control not idle."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume/entry/live*", "engine/nvforever/src/rtgi_volume/entry/live/**", "engine/nvforever/src/rtgi_volume/gpu.rs", "engine/nvforever/src/flashlight.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_LIVE_TORCH = "6:14", NVF_PLAY_DEBUG_RTGI_FRAME_GPU = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 60
+order = [[
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', label = "the live room ready (the control is the lane-on arm without the lane)" },
+  { text = "rtgi frame gpu: each interval opens with a submit of its own", label = "the measure begins after the room is ready" },
+], [
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the house lit at its entry" },
+  { text = "rtgi frame gpu: each interval opens with a submit of its own", label = "what an interval holds, said" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light on \d', label = "the Pip-Boy light on" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light off \d', label = "the Pip-Boy light off" },
+  { re = 'rtgi frame gpu: window frames \d+\.\.\d+: (\d+) frames expected, \1 with an interval, 0 without a timestamp, ', label = "the window fully covered: every frame Update met in it with an interval" },
+]]
+expect = [
+  { re = 'rtgi frame gpu: window frames ', count = 1, label = "one window's summary" },
+  { re = 'rtgi live: in this run 0 lights accepted, 0 rounds, 0 batches, ', count = 1, label = "the control did no live work in the run" },
+]
+forbid = [
+  { re = 'rtgi live: [0-9A-F]{8} visit \d+: light \d+ accepted', label = "a light accepted in the control" },
+  { text = "rtgi frame gpu: no intervals", label = "no timestamps to be had" },
+  { text = "rtgi frame gpu: INCOMPLETE", label = "the visit changed in the window" },
+  { re = 'rtgi frame gpu: frame \d+: (without a timestamp|no timestamp)', label = "a frame without an interval" },
+  { re = 'rtgi live: .*refused', label = "live updates refused (frame gpu)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the intervals' passes" },
+  { text = "GPU validation error", label = "a validation error with the intervals' passes" },
+]
+
+[[scenario]]
+name = "rtgi-live-torch-ring"
+source = "[design, #3009] 8L full lane: with the entry's switch on and the full transient lane on (test aid NVF_PLAY_DEBUG_RTGI_LIVE_TRANSIENT=full, the near ring at its default of 4 batches), Doc Mitchell's house from a start, the real Pip-Boy light switched on 6 s after the visit is shown lit and off at 14 s (test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH): the light accepted at once and its first near batch within 3 real frames; the ring read back (test aid NVF_PLAY_DEBUG_RTGI_LIVE_CHECK) with every ring point written, the kernel's words as the books say and near points changed; the light off accepted at once, the closing sweep's coverage check every touched point solved again and the entry's volume again; every active frame's batch within 1.0 ms of GPU with a timestamp each (the gate line); no batch in the fixed 20 s after the closing sweep; the final verdict after all of them"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switches) and a GPU with ray queries and timestamps; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. A run whose verdict is INCONCLUSIVE (some active frame without a plausible measure, none over 1.0 ms: a batch first in its frame may run beside the frame before's last work) is recorded as FAIL-by-timing: read its verdict line. Each frame's GPU time is said in its own line; the verdict line is printed only after the closing check's verdict is back, the gate's timestamps are drained and the 20 s window is over."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_collect/capture.rs", "engine/nvforever/src/rtgi_collect/assemble.rs", "engine/nvf-rtgi-live/src/**",
+  "engine/nvforever/src/flashlight.rs", "engine/nvf-play/src/flashlight.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_LIVE_CHECK = "1", NVF_PLAY_DEBUG_RTGI_LIVE_LINES = "1", NVF_PLAY_DEBUG_RTGI_LIVE_TRANSIENT = "full", NVF_PLAY_DEBUG_RTGI_LIVE_TORCH = "6:14", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 60
+order = [[
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', label = "the points made (ring)" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light on \d', label = "the Pip-Boy light on after the points are made (ring)" },
+], [
+  "rtgi live: the device: admitted",
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the house lit at its entry (ring)" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light on \d', label = "the Pip-Boy light on (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: light 1 accepted in frame \d+: the Pip-Boy light came, \d+ lamps$', label = "light 1, accepted at once (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: episode begins with light 1: ring [1-9]\d* ids, far set \d+ points', label = "the episode begins with a ring (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: light 1 \(accepted in frame \d+\) first batch in frame \d+, [0-3] frames after: [1-9]\d* ring points, \d+ far points; ring [1-9]\d* ids, far set \d+ points$', label = "its first batch within 3 real frames, near points in it (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: ring of light 1 done in frame \d+', label = "the ring whole (ring)" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light off \d', label = "the Pip-Boy light off (ring)" },
+  { re = "rtgi live: [0-9A-F]{8} visit 0: light 2 accepted in frame \\d+: the Pip-Boy light went, \\d+ lamps, the entry's light again$", label = "light 2, the entry's light again, at once (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: closing sweep begins: [1-9]\d* touched points, light 2$', label = "the closing sweep of what was touched (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: closing sweep done in frame \d+: [1-9]\d* points in [1-9]\d* frames$', label = "the closing sweep done (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: the 20 s after the closing sweep \(light \d+\): 0 batches$', label = "no batch in the fixed 20 s after the closing sweep (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient verdict: PASS: ring check PASS, closing check PASS, budget PASS \(0 of [1-9]\d* without a measure, 0 over 1\.0 ms, max [\d.]+ ms\), quiet 0 batches \(light \d+\)$', label = "the verdict, after the checks, the drain and the window (ring)" },
+], [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: ring of light 1 done in frame \d+', label = "the ring whole (before its check) (ring)" },
+  { re = 'rtgi live: check: [0-9A-F]{8} visit 0 ring \(light 1\): PASS: ', label = "the ring read back (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient verdict: ', label = "the verdict after the ring's check (ring)" },
+], [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: closing sweep done in frame \d+', label = "the closing sweep done (before its check and the gate) (ring)" },
+  { re = 'rtgi live: check: [0-9A-F]{8} visit 0 closing \(light 2\): PASS: ', label = "the closing read back (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient verdict: ', label = "the verdict after the closing's check (ring)" },
+], [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: closing sweep done in frame \d+', label = "the closing sweep done (before the gate) (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: ', label = "the gate line (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient verdict: ', label = "the verdict after the gate (ring)" },
+]]
+expect = [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', count = 1, label = "the points made beside the texture, once (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: light \d+ accepted', count = 2, label = "two lights accepted, no other (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: light 1 \(accepted in frame \d+\) first batch in frame \d+, (?P<n>\d+) frames after: ', range = [0, 3], label = "light 1's first batch within 3 real frames of its acceptance (ring)" },
+  { re = 'rtgi live: check: ', count = 2, label = "two checks, no other (ring)" },
+  { re = 'rtgi live: check: [0-9A-F]{8} visit 0 ring \(light 1\): PASS: ring [1-9]\d* ids, \d+ written, 0 missed, 0 mismatched, 0 skipped, 0 stray texels, 0 fixed channels wrong, 0 not finite; near changed (?P<n>\d+) \(', range = [1, 65536], label = "every ring point written as the books say, near points changed (ring)" },
+  { re = "rtgi live: check: [0-9A-F]{8} visit 0 closing \\(light 2\\): PASS: coverage [1-9]\\d* touched, \\d+ written, 0 missed, 0 mismatched; \\d+ points, 0 skipped, 0 stray texels, 0 fixed channels wrong, 0 not finite; .*; the entry's light: within 1 % at p95 and 5 % at most: yes$", count = 1, label = "every touched point solved again, the entry's volume again (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: ', count = 1, label = "one gate line (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: PASS: [1-9]\d* active frames, GPU max [\d.]+ ms, p95 [\d.]+ ms, 0 without a timestamp, 0 over 1\.0 ms$', count = 1, label = "every active frame measured, none over 1.0 ms (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: PASS: \d+ active frames, GPU max (?P<n>[\d.]+) ms', range = [0.0, 1.0], label = "the most GPU of a measured active frame (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: frame \d+: a batch of \d+ points \(light \d+: \d+ ring, \d+ far, \d+ closing\), GPU [\d.]+ ms', min = 2, label = "each active frame's line (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient verdict: ', count = 1, label = "one verdict (ring)" },
+  { re = 'rtgi live: in this run 2 lights accepted, 0 rounds, [1-9]\d* batches, 2 readbacks;', count = 1, label = "the exit's line: two lights, no 8a2 round, both checks read back, in the whole run (ring)" },
+]
+forbid = [
+  { re = 'rtgi live: check: .*(FAIL|INCOMPLETE)', label = "a check failed or not read back (ring)" },
+  { re = 'rtgi live: (?!.*order upload refused).*refused', label = "live updates or the transient lane refused (a refused order upload is tried again, and the gates judge the retry) (ring)" },
+  { text = "transient gate: INCOMPLETE", label = "the visit let go before its closing (ring)" },
+  { re = 'transient verdict: (FAIL|INCONCLUSIVE)', label = "the verdict failed, or its timing was not wholly measured (ring)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit \d+: round \d+ begins', label = "an 8a2 round in the lane's episode (ring)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the house falls back to the stock light (ring)" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (torch ring)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the lane's work (torch ring)" },
+  { text = "GPU validation error", label = "a validation error with the lane's work (torch ring)" },
+]
+
+[[scenario]]
+name = "rtgi-live-torch-sweep"
+source = "[design, #3009] 8L full lane, paced: as rtgi-live-torch-ring with a near ring of one batch (test aid NVF_PLAY_DEBUG_RTGI_LIVE_RING=1, which leaves Doc Mitchell's house a far set), a batch every 0.5 s (test aid NVF_PLAY_DEBUG_RTGI_LIVE_PACE) and the player turned 90 deg/s for 1 s from the frame the far sweep is said unfinished after the ring (test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH_TURN), the Pip-Boy light on at 6 s and off at 20 s: the far set nonempty; a turn accepted while far points are left, counted before the turn was applied; the sweep keeping its place across it, serving far points after it and finishing while the light is still on; then the closing, its check, the gate, the quiet window and the verdict as there"
+note = "needs NVF_SMOKE_DEV_AIDS and a GPU with ray queries and timestamps; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. The turn's lights are many (one about every other frame while it turns): the counts of lights are not judged, the sweep's own line says how many turns it took and the far points served after the first. A run whose verdict is INCONCLUSIVE (some active frame without a plausible measure, none over 1.0 ms) is recorded as FAIL-by-timing: read its verdict line."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume.rs", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_volume/entry/**", "engine/nvforever/src/rtgi_volume/gpu.rs",
+  "engine/nvforever/src/rtgi_volume/admit.rs", "engine/nvforever/src/rtgi_collect/capture.rs", "engine/nvforever/src/rtgi_collect/assemble.rs", "engine/nvf-rtgi-live/src/**",
+  "engine/nvforever/src/flashlight.rs", "engine/nvf-play/src/flashlight.rs", "engine/nvf-play/src/player.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_DEBUG_RTGI_LIVE_CHECK = "1", NVF_PLAY_DEBUG_RTGI_LIVE_LINES = "1", NVF_PLAY_DEBUG_RTGI_LIVE_TRANSIENT = "full", NVF_PLAY_DEBUG_RTGI_LIVE_RING = "1", NVF_PLAY_DEBUG_RTGI_LIVE_PACE = "0.5", NVF_PLAY_DEBUG_RTGI_LIVE_TORCH = "6:20", NVF_PLAY_DEBUG_RTGI_LIVE_TORCH_TURN = "90", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 70
+order = [[
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', label = "the points made (sweep)" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light on \d', label = "the Pip-Boy light on after the points are made (sweep)" },
+], [
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the house lit at its entry (sweep)" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light on \d', label = "the Pip-Boy light on (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: light 1 accepted in frame \d+: the Pip-Boy light came, \d+ lamps', label = "light 1, accepted at once (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: light 1 \(accepted in frame \d+\) first batch in frame \d+, [0-3] frames after: [1-9]\d* ring points, \d+ far points; ring [1-9]\d* ids, far set [1-9]\d* points$', label = "its first batch within 3 real frames, the far set nonempty (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: ring of light 1 done in frame \d+; the far sweep unfinished: [1-9]\d* far points left, cursor \d+ of \d+$', label = "the ring whole, the far sweep unfinished (sweep)" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH_TURN: [0-9A-F]{8} visit 0: the far sweep unfinished after the ring: [1-9]\d* far points left', label = "the turn begins on the unfinished sweep (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: light \d+ accepted in frame \d+: the Pip-Boy light turned, ', label = "a turn accepted (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: light \d+ \(the Pip-Boy light turned\) during the sweep: [1-9]\d* far points left, cursor \d+ of \d+, pass \d+; the ring starts again', label = "the turn taken while far points were left (counted before it was applied) (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: sweep done in frame \d+: every point at light \d+, \d+ frames, \d+ passes, [1-9]\d* lights during it of which [1-9]\d* turned, [1-9]\d* far points served after the first turn$', label = "the same sweep finished, far points served after the turn (sweep)" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH: [0-9A-F]{8} visit 0: the Pip-Boy light off \d', label = "the Pip-Boy light off, after the sweep is done (sweep)" },
+  { re = "rtgi live: [0-9A-F]{8} visit 0: light \\d+ accepted in frame \\d+: the Pip-Boy light went, \\d+ lamps, the entry's light again$", label = "the light off, the entry's light again, at once (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: closing sweep begins: [1-9]\d* touched points, light \d+$', label = "the closing sweep of what was touched (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: closing sweep done in frame \d+: [1-9]\d* points in [1-9]\d* frames$', label = "the closing sweep done (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: the 20 s after the closing sweep \(light \d+\): 0 batches$', label = "no batch in the fixed 20 s after the closing sweep (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient verdict: PASS: ring check PASS, closing check PASS, budget PASS \(0 of [1-9]\d* without a measure, 0 over 1\.0 ms, max [\d.]+ ms\), quiet 0 batches \(light \d+\)$', label = "the verdict, after the checks, the drain and the window (sweep)" },
+], [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: closing sweep done in frame \d+', label = "the closing sweep done (before its check) (sweep)" },
+  { re = "rtgi live: check: [0-9A-F]{8} visit 0 closing \\(light \\d+\\): PASS: coverage [1-9]\\d* touched, \\d+ written, 0 missed, 0 mismatched; .*the entry's light: within 1 % at p95 and 5 % at most: yes$", label = "every touched point solved again, the entry's volume again (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient verdict: ', label = "the verdict after the closing's check (sweep)" },
+]]
+expect = [
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: ready', count = 1, label = "the points made beside the texture, once (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: light 1 \(accepted in frame \d+\) first batch in frame \d+, (?P<n>\d+) frames after: ', range = [0, 3], label = "light 1's first batch within 3 real frames of its acceptance (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: light 1 \(accepted in frame \d+\) first batch .*; ring \d+ ids, far set (?P<n>\d+) points$', range = [1, 1000000], label = "the far set nonempty at the ring of one batch (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: episode begins', count = 1, label = "one episode (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient: closing sweep begins', count = 1, label = "one closing attempt (sweep)" },
+  { re = 'rtgi live: test aid NVF_PLAY_DEBUG_RTGI_LIVE_TORCH_TURN: [0-9A-F]{8} visit 0: the far sweep unfinished after the ring', count = 1, label = "the turn begun once (sweep)" },
+  { re = 'rtgi live: check: ', count = 2, label = "two checks, no other (sweep)" },
+  { re = 'rtgi live: check: [0-9A-F]{8} visit 0 ring \(light 1\): PASS: ring [1-9]\d* ids, \d+ written, 0 missed, 0 mismatched, 0 skipped, 0 stray texels, 0 fixed channels wrong, 0 not finite; near changed (?P<n>\d+) \(', range = [1, 65536], label = "every ring point written as the books say, near points changed (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: ', count = 1, label = "one gate line (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: PASS: [1-9]\d* active frames, GPU max [\d.]+ ms, p95 [\d.]+ ms, 0 without a timestamp, 0 over 1\.0 ms$', count = 1, label = "every active frame measured, none over 1.0 ms (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient gate: PASS: \d+ active frames, GPU max (?P<n>[\d.]+) ms', range = [0.0, 1.0], label = "the most GPU of a measured active frame (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit 0: transient verdict: ', count = 1, label = "one verdict (sweep)" },
+  { re = 'rtgi live: in this run \d+ lights accepted, 0 rounds, [1-9]\d* batches, 2 readbacks;', count = 1, label = "the exit's line: no 8a2 round, both checks read back (sweep)" },
+]
+forbid = [
+  { re = 'rtgi live: check: .*(FAIL|INCOMPLETE)', label = "a check failed or not read back (sweep)" },
+  { re = 'rtgi live: (?!.*order upload refused).*refused', label = "live updates or the transient lane refused (a refused order upload is tried again, and the gates judge the retry) (sweep)" },
+  { text = "transient gate: INCOMPLETE", label = "the visit let go before its closing (sweep)" },
+  { re = 'transient verdict: (FAIL|INCONCLUSIVE)', label = "the verdict failed, or its timing was not wholly measured (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit \d+: transient: the sweep begun at light \d+ left unfinished', label = "the sweep not finished before the light went off (sweep)" },
+  { re = 'rtgi live: [0-9A-F]{8} visit \d+: round \d+ begins', label = "an 8a2 round in the lane's episode (sweep)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the house falls back to the stock light (sweep)" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (torch sweep)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the lane's work (torch sweep)" },
+  { text = "GPU validation error", label = "a validation error with the lane's work (torch sweep)" },
 ]
 
 [[scenario]]
@@ -37726,6 +38412,35 @@ forbid = [
 ]
 
 [[scenario]]
+name = "rtgi-entry-lucky38"
+source = "[design, #3009 S6] docs/design/rtgi-entry.md: with the entry's switch on, the Lucky 38's casino floor (Lucky38CasinoFloor01, 773,974 triangles): the room's structures charged by the driver's sizes and the tables' upload never held beside the build's scratch, so the preparation fits the default ceiling of 512 MiB. Before S6 it was refused [observed: overnight 2026-11-27, 'refused, prepare: 493202320 bytes held plus 96796560 for table upload exceeds 536870912']; on S6's first run the budget admitted it and the visit ran out of the 1.5 s limit instead [observed: 2026-11-28, worker 1462 ms]; with late admission it is solved past the screen's hold and faded in (\"Late admission\"), or lit in time on a machine fast enough"
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries on Vulkan. A refusal past 'prepare' (reach, moments) with the charge line present is a measurement of the waves' bytes: report it rather than loosening this."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvf-rtgi-live/src/accel.rs", "engine/nvf-rtgi-live/src/budget.rs", "engine/nvf-rtgi-live/src/entry/gpu.rs", "engine/nvforever/src/rtgi_volume/budget.rs",
+]
+env = { NVF_PLAY_DEBUG_RTGI_ENTRY = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "Lucky38CasinoFloor01", "--play", "--no-voice", "--no-messages"]
+run_seconds = 14
+order = [[
+  { re = 'rtgi entry: the room.s structures charged by the driver.s sizes: \d+ bytes kept', label = "the casino floor's structures charged by the driver's sizes (rtgi-entry-lucky38)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', label = "the casino floor's visit judged after its charge (rtgi-entry-lucky38)" },
+]]
+expect = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', count = 1, label = "one line for the casino floor's visit (rtgi-entry-lucky38)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted( late, \d+ ms after the screen lifted|, bound before the screen lifts)', label = "the casino floor admitted, late or in time (rtgi-entry-lucky38)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: (faded in after|admitted, bound before the screen lifts)', label = "the casino floor at full share, faded in or lit in time (rtgi-entry-lucky38)" },
+]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused, prepare: ', label = "refused while its room is prepared (rtgi-entry-lucky38)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused, the give-up limit', label = "the casino floor given up (rtgi-entry-lucky38)" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (rtgi-entry-lucky38)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error (rtgi-entry-lucky38)" },
+  { text = "GPU validation error", label = "a validation error (rtgi-entry-lucky38)" },
+]
+
+[[scenario]]
 name = "crosshair-under-glance"
 source = "[observed: buckallobill, in game]: the crosshair still drew under the Pip-Boy glance, which opens without a pause, so the state stays Playing (`reticle::pipboy_hides_crosshair`)"
 note = "The glance's control ships unbound: the settings aid binds it to G on the Controls tab during a pause from 2 to 4 s (as sprint-run binds Sprint); the glance is raised with the real G key at 9 s and put down at 12 s"
@@ -37917,6 +38632,63 @@ expect = [
   { re = 'sky: 06:0\d  climate NVDefaultClimate  weather NVWastelandClear .*grade: saturation 1\.0[0-5]', label = "at 06:00 the grade is well on to the sunrise's (1.01 here; the old keys gave 1.09-1.10 at 06:02)" },
 ]
 forbid = ["Caught rendering error"]
+
+[[scenario]]
+name = "rt-bounce-light-row"
+source = "[design, #3009] engine/nvforever/src/rt_settings.rs, docs/design/rtgi-entry.md: the Ray-traced bounce light row from the command line (--graphics-only rt-bounce-light), no developer aid: in the Prospector Saloon the run's choice says the bounce light on, the entry and its live updates are on with the Pip-Boy light's full lane from the row, the device admits the entry, and the visit is admitted and bound before the loading screen lifts"
+note = "needs a GPU with ray queries. No developer aid: it runs on a build with or without --features dev-aids. The line's times are said, not judged."
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rt_settings.rs", "engine/nvforever/src/graphics.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/rtgi_volume/entry.rs", "engine/nvforever/src/rtgi_volume/entry/**",
+  "crates/nvf-settings-layout/src/lib.rs",
+]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "rt-bounce-light"]
+run_seconds = 16
+order = [[
+  "rtgi entry: on, each interior lit under its loading screen",
+  "rtgi entry: the device: admitted",
+  { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the saloon lit under the screen, from the row (rt-bounce-light-row)" },
+  "loading screen down after",
+]]
+expect = [
+  { re = 'ray-traced lighting: bounce light on$', count = 1, label = "the run's choice from the command line (rt-bounce-light-row)" },
+  { re = 'graphics: .*ray-traced bounce light', label = "the graphics line names it (rt-bounce-light-row)" },
+  { text = "rtgi live: the Ray-traced bounce light row: the full transient lane on", count = 1, label = "the Pip-Boy light's full lane from the row (rt-bounce-light-row)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', count = 1, label = "one line for the visit (rt-bounce-light-row)" },
+]
+forbid = [
+  { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the saloon falls back to the stock light (rt-bounce-light-row)" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (rt-bounce-light-row)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (rt-bounce-light-row)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error (rt-bounce-light-row)" },
+  { text = "GPU validation error", label = "a validation error (rt-bounce-light-row)" },
+]
+
+[[scenario]]
+name = "rt-bounce-light-physical"
+source = "[design, #3009] engine/nvforever/src/rtgi_volume/entry.rs `wanted_of`, crates/nvf-settings-layout/src/lib.rs `NEEDS_CHOICE`: the Ray-traced bounce light row with Physical lighting from the command line (--graphics-only physical-pbr,rt-bounce-light), no developer aid: the bounce light's hook is not made in the physical light loop, so the entry is not made either and says why once; the row's choice is kept for the next start without Physical lighting"
+note = "No developer aid and no ray tracing needed: nothing of the bounce light runs."
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rt_settings.rs", "engine/nvforever/src/rtgi_volume/entry.rs", "engine/nvforever/src/lights.rs", "crates/nvf-settings-layout/src/lib.rs",
+]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,rt-bounce-light"]
+run_seconds = 12
+expect = [
+  { text = "ray-traced lighting: bounce light on, held back under Physical lighting", count = 1, label = "the row's choice from the command line, held back (rt-bounce-light-physical)" },
+  { text = "RTGI volume: not under physical PBR yet", label = "no bounce light hook in the physical light loop (rt-bounce-light-physical)" },
+  { text = "rtgi entry: not under Physical lighting yet", count = 1, label = "the entry not made, said once (rt-bounce-light-physical)" },
+  "loading screen down after",
+]
+forbid = [
+  { text = "rtgi entry: on", label = "the entry made under Physical lighting (rt-bounce-light-physical)" },
+  { re = 'rtgi entry: [0-9A-F]{8} visit', label = "a visit of the entry (rt-bounce-light-physical)" },
+  { text = "rtgi live:", label = "live updates under Physical lighting (rt-bounce-light-physical)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error (rt-bounce-light-physical)" },
+  { text = "GPU validation error", label = "a validation error (rt-bounce-light-physical)" },
+]
 
 [[scenario]]
 name = "coop-online-local-duo-browse"

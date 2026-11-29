@@ -276,6 +276,9 @@ pub struct Graphics {
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
+    /// The ray-traced bounce light (rt_settings.rs; off in every preset, fixed at the start)
+    /// [design, #3009].
+    pub rt_bounce_light: bool,
 }
 
 /// The settings key of the Authored materials row (#2981).
@@ -287,7 +290,7 @@ pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
 /// order of [`Graphics::describe`].
-pub const KEYS: [&str; 33] = [
+pub const KEYS: [&str; 34] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -321,6 +324,7 @@ pub const KEYS: [&str; 33] = [
     "night-sky-detail",
     "physical-pbr",
     "distant-lights",
+    "rt-bounce-light",
 ];
 
 impl Graphics {
@@ -404,6 +408,8 @@ impl Graphics {
             physical_pbr: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
+            // Off in every preset: additions of our own that need ray tracing [design, #3009].
+            rt_bounce_light: false,
         }
     }
 
@@ -438,6 +444,7 @@ impl Graphics {
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
+            crate::rt_settings::BOUNCE_KEY => &mut self.rt_bounce_light,
             _ => return None,
         })
     }
@@ -521,6 +528,7 @@ impl Graphics {
             (self.night_sky_detail, "night sky detail"),
             (self.physical_pbr, "physical PBR lighting"),
             (self.distant_lights, "distant lights"),
+            (self.rt_bounce_light, if self.physical_pbr { "ray-traced bounce light (held back under physical PBR)" } else { "ray-traced bounce light" }),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         if self.fsr().is_some() {

@@ -191,6 +191,53 @@ pub struct NvfRtgiVolumeBindings {
 pub static NVF_VIEW_BIND_GROUPS: AtomicU64 = AtomicU64::new(0);
 pub static NVF_RTGI_VIEW_BIND_GROUPS: AtomicU64 = AtomicU64::new(0);
 
+/// NVForever RTGI volume: the pipelines to watch, and the volume texture of the view bind group
+/// bound at the last draw through one of them that was issued ([`NvfRtgiDrawn`]). nvforever's
+/// bounce light on entry inserts it once and fills `readers` only while a volume waits for its
+/// first draw; without it, or with no pipelines in it, nothing is watched.
+#[derive(Resource, Default)]
+pub struct NvfRtgiDrawWatch {
+    pub readers: bevy_platform::collections::HashSet<CachedRenderPipelineId>,
+    pub drawn: bevy_platform::sync::Mutex<Option<TextureViewId>>,
+}
+
+impl NvfRtgiDrawWatch {
+    /// An issued draw through `pipeline` with a view bind group made with the volume texture
+    /// `bound` (none: made without the volume's entries): noted where the pipeline is watched.
+    pub fn note(&self, pipeline: CachedRenderPipelineId, bound: Option<TextureViewId>) {
+        if let Some(bound) = bound.filter(|_| self.readers.contains(&pipeline)) {
+            *self.drawn.lock().unwrap_or_else(bevy_platform::sync::PoisonError::into_inner) = Some(bound);
+        }
+    }
+}
+
+/// NVForever RTGI volume: the last command of `DrawMaterial` (material.rs). A tuple of render
+/// commands stops at the first that skips or fails, so this runs only once the others, the
+/// pipeline, the bind groups and `DrawMesh`'s draw, were issued: a watched pipeline's draw leaves
+/// the volume texture its view bind group was made with ([`MeshViewBindGroup::nvf_rtgi_texture`],
+/// what `SetMeshViewBindGroup` bound) in [`NvfRtgiDrawWatch::drawn`].
+pub struct NvfRtgiDrawn;
+
+impl<P: bevy_render::render_phase::CachedRenderPipelinePhaseItem> bevy_render::render_phase::RenderCommand<P> for NvfRtgiDrawn {
+    type Param = Option<bevy_ecs::system::lifetimeless::SRes<NvfRtgiDrawWatch>>;
+    type ViewQuery = Option<bevy_ecs::system::lifetimeless::Read<MeshViewBindGroup>>;
+    type ItemQuery = ();
+
+    #[inline]
+    fn render<'w>(
+        item: &P,
+        group: bevy_ecs::query::ROQueryItem<'w, '_, Self::ViewQuery>,
+        _entity: Option<()>,
+        watch: bevy_ecs::system::SystemParamItem<'w, '_, Self::Param>,
+        _pass: &mut bevy_render::render_phase::TrackedRenderPass<'w>,
+    ) -> bevy_render::render_phase::RenderCommandResult {
+        if let Some(watch) = watch {
+            watch.note(item.cached_pipeline(), group.and_then(|g| g.nvf_rtgi_texture));
+        }
+        bevy_render::render_phase::RenderCommandResult::Success
+    }
+}
+
 impl MeshPipelineViewLayoutKey {
     /// Builds a unique label for each layout based on the flags
     pub fn label(&self) -> String {
@@ -815,6 +862,8 @@ pub struct MeshViewBindGroup {
     pub main_offsets: ArrayVec<u32, 7>,
     pub binding_array: BindGroup,
     pub empty: BindGroup,
+    /// NVForever RTGI volume: the volume texture `main` was made with ([`NvfRtgiDrawn`]).
+    pub nvf_rtgi_texture: Option<TextureViewId>,
 }
 
 pub fn prepare_mesh_view_bind_groups(
@@ -1155,6 +1204,7 @@ pub fn prepare_mesh_view_bind_groups(
             // NVForever RTGI volume: present exactly when `check_views_need_specialization`
             // gave the view's pipelines `MeshPipelineKey::NVF_RTGI_VOLUME`.
             NVF_VIEW_BIND_GROUPS.fetch_add(1, Ordering::Relaxed);
+            let nvf_rtgi_texture = nvf_rtgi_volume.map(|v| v.texture.id());
             if let Some(volume) = nvf_rtgi_volume {
                 NVF_RTGI_VIEW_BIND_GROUPS.fetch_add(1, Ordering::Relaxed);
                 layout_key |= MeshPipelineViewLayoutKey::NVF_RTGI_VOLUME;
@@ -1269,6 +1319,7 @@ pub fn prepare_mesh_view_bind_groups(
 
             let layout = mesh_pipeline.get_view_layout(layout_key);
             commands.entity(entity).insert((MeshViewBindGroup {
+                nvf_rtgi_texture,
                 main_offsets: offsets,
                 main: render_device.create_bind_group(
                     "mesh_view_bind_group",

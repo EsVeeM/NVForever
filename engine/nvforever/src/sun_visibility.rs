@@ -1026,6 +1026,7 @@ struct GpuParts {
 /// one texel, two layers of the levels' format, zero (no depth). The shader samples a level only
 /// with its presence above 0, which the CPU sets only for a level it binds.
 fn light_fallback(device: &RenderDevice, queue: &RenderQueue) -> TextureView {
+    crate::rtgi_volume::outside_frame_gpu();
     let texture = device.create_texture_with_data(
         queue,
         &TextureDescriptor {
@@ -1054,6 +1055,7 @@ pub const TERRAIN_FORMAT: TextureFormat = TextureFormat::Rgba32Float;
 /// requested map, [`usable_uniform`] clears the uniform's terrain bit, so the shader returns
 /// T = 1 before any load; the texel only matters if something reads it anyway.
 fn terrain_fallback(device: &RenderDevice, queue: &RenderQueue) -> TextureView {
+    crate::rtgi_volume::outside_frame_gpu();
     let texel = [crate::terrain_shadows::NO_SHADOW, 0.0, 0.0, 0.0];
     let bytes: Vec<u8> = texel.iter().flat_map(|v| v.to_le_bytes()).collect();
     let texture = device.create_texture_with_data(
@@ -1150,6 +1152,7 @@ fn extract_sun_visibility(
         let mut buffer = UniformBuffer::from(uniform);
         buffer.set_label(Some("nvf_sun_visibility"));
         buffer.write_buffer(&device, &queue);
+        crate::rtgi_volume::outside_frame_gpu();
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("nvf_sun_visibility"),
             address_mode_u: AddressMode::Repeat,
@@ -1274,6 +1277,7 @@ fn prepare_sun_visibility(
     if parts.written != Some(uniform) {
         parts.buffer.set(uniform);
         parts.buffer.write_buffer(&device, &queue);
+        crate::rtgi_volume::outside_frame_gpu();
         parts.written = Some(uniform);
     }
     let cloud = uploaded(gpu.cloud).unwrap_or(&fallback.d2.texture_view);

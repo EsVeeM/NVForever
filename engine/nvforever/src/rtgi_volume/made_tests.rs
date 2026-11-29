@@ -73,6 +73,37 @@ fn light(u: &RtgiVolumeUniform, ambient: Vec3, sum: Vec3, occlusion: Vec3, (e, v
     light
 }
 
+/// `nvf_rtgi_view`, of the colour and what the light took (B, k): 0 the colour, 1 B, 2 k shown.
+fn view(u: &RtgiVolumeUniform, color: Vec4, (bounce, k): (Vec3, f32), lit: bool) -> Vec4 {
+    let shown = |x: f32| {
+        let c = x.clamp(0.0, 1.0);
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    if u.light.w < 0.5 || !lit {
+        color
+    } else if u.light.w < 1.5 {
+        bounce.extend(color.w)
+    } else {
+        Vec3::splat(shown(k)).extend(color.w)
+    }
+}
+
+/// F8's views on the CPU: the light's own leaves the colour as it is; the bounce view is B alone,
+/// k's the grey of k; a fragment the light never ran for keeps its colour.
+#[test]
+fn the_views() {
+    let v = made(LOWS[1]);
+    let color = Vec4::new(0.3, 0.2, 0.1, 0.8);
+    let taken = (Vec3::new(0.05, 0.1, 0.0), 0.5);
+    let at = |view: f32| RtgiVolumeUniform::new(&v, FIT, 1.0).viewed(view);
+    assert_eq!(view(&at(0.0), color, taken, true), color, "the light: the colour as it is");
+    assert_eq!(view(&at(1.0), color, taken, true), Vec4::new(0.05, 0.1, 0.0, 0.8), "the bounce alone");
+    let k = view(&at(2.0), color, taken, true);
+    assert!((k.x - 0.214).abs() < 1e-3 && k.x == k.y && k.y == k.z && k.w == 0.8, "k as a grey: {k}");
+    assert_eq!(view(&at(1.0), color, taken, false), color, "not lit: as it is");
+    assert_eq!(RtgiVolumeUniform::new(&v, FIT, 1.0), at(0.0), "the light's view is the uniform as it was");
+}
+
 /// The volume is what its notes say: the sides (rows of 40 bytes), every point with values of its
 /// own, the bands of either sign, what does not count and what is black; the CPU's reader takes it.
 #[test]

@@ -30,8 +30,10 @@ use std::sync::{Arc, Mutex};
 const SHADER: Handle<Shader> = uuid_handle!("f5b7a1c3-2e64-4d0e-9a38-61c0f7d25b12");
 
 pub(super) fn wanted() -> bool {
-    crate::dev_aids::var("NVF_PLAY_DEBUG_RTGI_MADE").as_deref() == Some("1")
+    crate::dev_aids::var(AID).as_deref() == Some("1")
 }
+
+const AID: &str = "NVF_PLAY_DEBUG_RTGI_MADE";
 
 // ---------------------------------------------------------------------------------------
 // The volume.

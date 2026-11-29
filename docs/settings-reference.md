@@ -1398,6 +1398,23 @@ below cover them all.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 
+### `rt-bounce-light`: Ray-traced bounce light
+
+- On the page: On: lamp and Pip-Boy light bounce around rooms. Needs ray tracing. Not with
+  Physical lighting yet. Takes effect at the next start.
+- In full: Indoors, each room's bounce light is solved on the GPU by ray tracing under its
+  loading screen (the screen waits for it up to 1.5 s, else the visit keeps the stock
+  light), and a lamp switched, moved or recoloured, or the Pip-Boy light, lights the room
+  again in play. Needs a GPU and driver
+  with ray queries; on one without them, or short of a limit, the run keeps the stock light
+  and the row says the reason for the rest of the run (nothing is saved of it): while on it
+  can still be turned off, and once off it is greyed, so it cannot be turned on again on that
+  GPU. Greyed while Physical lighting is on: its light loop has no hook of the bounce light's
+  yet, so the bounce light is not made there. Read at the start. Off by default and in every preset; the original has no bounce light.
+- Command-line switches: `--graphics-only` (`rt-bounce-light`)
+- More: docs/design/rtgi-entry.md, docs/design/rtgi-live.md, docs/design/rtgi-volume.md
+- Registered in `engine/nvforever/src/rt_settings.rs`
+
 ### `tonemap-preset`: Tonemapping preset
 
 - On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is

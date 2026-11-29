@@ -97,7 +97,7 @@ use bevy::render::RenderApp;
 use bevy::shader::nvf_composed::ComposedStore;
 use bevy::tasks::IoTaskPool;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -114,6 +114,17 @@ const MAX_DRIVER_BYTES: usize = 128 << 20;
 /// little-endian).
 const TRAILER_MAGIC: &[u8; 8] = b"NVFPCH01";
 const TRAILER_LEN: usize = TRAILER_MAGIC.len() + 8;
+/// Pipelines made through the driver cache outside Bevy's pipeline cache (the bounce light's
+/// kernels, `rtgi_volume/entry/device.rs`): counted with Bevy's asked
+/// pipelines, so that a save comes after them too ([`outside_pipelines_made`]).
+static OUTSIDE: AtomicU32 = AtomicU32::new(0);
+
+/// A pipeline was made through the driver cache outside Bevy's pipeline cache: the next quiet
+/// moment saves the cache with it, as for a pipeline Bevy was asked for.
+pub(crate) fn outside_pipelines_made() {
+    OUTSIDE.fetch_add(1, Relaxed);
+}
+
 /// The composed shaders' file in the cache folder.
 const COMPOSED_FILE: &str = "composed-shaders.bin";
 /// The pipeline list's file in the cache folder.
@@ -455,7 +466,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     }
     let quiet_since = *disk.quiet_since.get_or_insert(now);
     let since_save = disk.last_save.map(|t| now.duration_since(t).as_secs_f64());
-    let asked = gate.asked();
+    let asked = gate.asked().saturating_add(OUTSIDE.load(Relaxed));
     if disk.writing.load(Relaxed) || !due(asked, disk.saved_asked, Some(now.duration_since(quiet_since).as_secs_f64()), since_save) {
         return;
     }

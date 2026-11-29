@@ -177,6 +177,10 @@ fn the_light_is_the_approved_one() {
         "let was = nvf_rtgi_linear(sum);",
         "light += nvf_rtgi.fit.w * (nvf_rtgi_luminance(light) * was / before - light);",
         "if nvf_rtgi.light.z < 1.0 {\n        light = was + nvf_rtgi.light.z * (light - was);\n    }\n    return light;\n",
+        // F8's views (a developer's): the light's own (0) the colour as it is.
+        "if nvf_rtgi.light.w < 0.5 || !nvf_rtgi_lit {\n        return color;\n    }",
+        "if nvf_rtgi.light.w < 1.5 {\n        return vec4(nvf_rtgi_taken.rgb, color.a);\n    }",
+        "return vec4(vec3(nvf_rtgi_shown(nvf_rtgi_taken.a)), color.a);",
     ] {
         assert_eq!(wesl.matches(line).count(), 1, "{line}");
         let at = wesl.find(line).unwrap();
@@ -213,7 +217,7 @@ pub(super) fn bindings_on(device: &RenderDevice) -> NvfRtgiVolumeBindings {
         view_formats: &[],
     });
     NvfRtgiVolumeBindings {
-        uniform: device.create_buffer(&BufferDescriptor { label: None, size: 80, usage: BufferUsages::UNIFORM, mapped_at_creation: false }),
+        uniform: device.create_buffer(&BufferDescriptor { label: None, size: RtgiVolumeUniform::min_size().get(), usage: BufferUsages::UNIFORM, mapped_at_creation: false }),
         texture: texture.create_view(&TextureViewDescriptor::default()),
         sampler: device.create_sampler(&SamplerDescriptor::default()),
     }
@@ -391,6 +395,11 @@ fn the_hook_undone_is_the_input_and_each_variant_resolves() {
             assert_eq!(lighting.matches("nvf_ambient_visibility(").count(), usize::from(ao), "the texels are still read once");
             let at = |s: &str| lighting.find(s).unwrap_or_else(|| panic!("{s}"));
             assert!(at("let nvf_sum = ") < at("let nvf_rtgi_occlusion = ") && at("let nvf_rtgi_occlusion = ") < at("nvf_rtgi_light("));
+            // F8's views: at the very end of the colour, before the alpha is premultiplied.
+            let post = block_after(&on, "fn main_pass_post_lighting_processing(");
+            assert_eq!(post.matches("output_color = nvf_rtgi_view(output_color);").count(), 1, "ao {ao} sun {sun}: one view");
+            let at = |s: &str| post.find(s).unwrap_or_else(|| panic!("{s}"));
+            assert!(at("output_color = nvf_rtgi_view(output_color);") < at("output_color = premultiply_alpha("));
         }
     }
 }
@@ -528,7 +537,7 @@ fn with_the_def_the_nif_fragment_reads_the_volume() {
         let module = naga::front::wgsl::parse_str(&on).unwrap();
         let uniform = module.global_variables.iter().find(|(_, g)| g.binding.as_ref().is_some_and(|b| (b.group, b.binding) == OURS[0])).expect("the uniform").1;
         let naga::TypeInner::Struct { members, span } = &module.types[uniform.ty].inner else { panic!("a struct") };
-        assert_eq!(*span, 80);
+        assert_eq!(u64::from(*span), RtgiVolumeUniform::min_size().get());
         assert_eq!(members.iter().map(|m| (m.name.as_deref().unwrap_or(""), m.offset)).collect::<Vec<_>>(), [("origin", 0), ("dimensions", 16), ("atlas", 32), ("fit", 48), ("light", 64)]);
     };
     let coverage: [&[&'static str]; 4] = [&[], &["MAY_DISCARD"], &["MAY_DISCARD", "SOFT_EDGES", "DEPTH_PREPASS"], &["MAY_DISCARD", "PREPASS_COVERAGE", "DEPTH_PREPASS"]];
@@ -558,4 +567,52 @@ fn with_the_def_the_nif_fragment_reads_the_volume() {
         &["STANDARD_MATERIAL_NORMAL_MAP", "FACEGEN_TINT"],
     ];
     others.iter().for_each(|extra| reads(extra));
+}
+
+// ---------------------------------------------------------------------------------------
+// The premade texture (entry.rs `solve`, `RtgiRequest::premade`).
+
+/// A premade texture's last holder lets it go under the device's gate, on whichever thread that is
+/// (the main world's request dropped, or the worker's result nobody took): the read side is held
+/// while the value goes, so DLSS frame generation's switch (the write side) never meets it. An
+/// earlier holder lets nothing go.
+#[test]
+fn a_premade_texture_is_let_go_under_the_gate() {
+    use super::gpu::Gated;
+    use bevy::render::render_resource::RENDER_DEVICE_API_GATE;
+    use std::sync::Mutex;
+    struct Probe(Arc<Mutex<Option<bool>>>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap() = Some(RENDER_DEVICE_API_GATE.try_write().is_err());
+        }
+    }
+    let seen = Arc::new(Mutex::new(None));
+    let first = Arc::new(Gated::new(Probe(seen.clone())));
+    let last = first.clone();
+    drop(first);
+    assert_eq!(*seen.lock().unwrap(), None, "not the last holder: nothing let go");
+    std::thread::spawn(move || drop(last)).join().unwrap();
+    assert_eq!(*seen.lock().unwrap(), Some(true), "let go on another thread with the gate's read side held");
+}
+
+/// A texture the device cannot have is refused before anything is made (the bind's admission's
+/// side and bytes, against the device's limits: admit.rs `texture`), never a validation error at
+/// its creation: one side past `max_texture_dimension_3d` (a tall interior's atlas, 4 (nz + 2)
+/// high), and one past the 32 MiB allowed. One it can have is made and filled, its live usages too.
+#[test]
+fn a_premade_texture_the_device_cannot_have_is_refused_before_it_is_made() {
+    let (device, _, queue) = noop();
+    let (device, queue) = (device.wgpu_device(), &*queue);
+    let side = device.limits().max_texture_dimension_3d;
+    let why = super::gpu::premake(device, queue, ([3, 3, side + 1], &[]), false).map(drop).unwrap_err();
+    assert_eq!(why, format!("a texture of [3, 3, {}] has a side of {}, the device allows {side}", side + 1, side + 1));
+    let wide = [1024, 1024, 5];
+    assert!(wide.iter().all(|s| *s <= side), "a side the device allows");
+    let why = super::gpu::premake(device, queue, (wide, &[]), true).map(drop).unwrap_err();
+    assert!(why.contains("bytes, 33554432 are allowed"), "{why}");
+    let bytes = vec![0u8; 8 * (EMPTY[0] * EMPTY[1] * EMPTY[2]) as usize];
+    for live in [false, true] {
+        assert!(super::gpu::premake(device, queue, (EMPTY, &bytes), live).is_ok(), "live {live}");
+    }
 }

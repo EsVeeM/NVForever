@@ -38,14 +38,33 @@ const OWN_ROWS: &str = "the tab's own rows";
 /// of kind `kind` (`None`: built in, by the value).
 pub(crate) fn rule_holds(rule: &menu::Rule, kind: Option<&menu::Kind>, value: &str, name: &str) -> bool {
     if !rule.choices.is_empty() {
-        return rule.choices.iter().any(|c| c.eq_ignore_ascii_case(name));
+        if rule.choices.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+            return true;
+        }
+        // A switch's choices are "On" and "Off", as the game names them (its
+        // `Settings::disabled_status`): a switch by its kind, or built in by its value as the
+        // game reads a switch (`nvf_settings_layout::parse_switch`: `1`, `true`, `on`, ...; #3009,
+        // the ray-traced rows that need Physical lighting off).
+        let switch = match kind {
+            Some(menu::Kind::Switch) => true,
+            None => nvf_settings_layout::parse_switch(value).is_some(),
+            _ => false,
+        };
+        return switch && rule.choices.iter().any(|c| c.eq_ignore_ascii_case(if switched_on(value) { "On" } else { "Off" }));
     }
     match kind {
         Some(menu::Kind::List { choices }) => choices.first().is_none_or(|c| c.name != name),
         Some(menu::Kind::Slider { .. }) => value.parse::<f32>().is_ok_and(|v| v >= 0.5),
-        // A switch, or a row with no kind (built in): off as `0`, a list's Off, or no value.
-        _ => !(value.is_empty() || value == "0" || value.eq_ignore_ascii_case("off")),
+        // A switch, or a row with no kind (built in): off as the game reads a switch off (`0`,
+        // `false`, `off`, `no`: a list's Off too), or no value.
+        _ => switched_on(value),
     }
+}
+
+/// Whether a switch's (or a built-in row's) INI value `value` is on: by the game's switch parser
+/// (`nvf_settings_layout::parse_switch`), else any value but none.
+fn switched_on(value: &str) -> bool {
+    nvf_settings_layout::parse_switch(value).unwrap_or(!value.trim().is_empty())
 }
 
 pub(crate) fn with_edits(mut text: String, changes: &std::collections::BTreeMap<String, String>) -> String {

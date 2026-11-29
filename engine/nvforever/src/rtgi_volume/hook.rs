@@ -7,7 +7,7 @@ pub const IMPORT_LINE: &str = "import bevy_render::maths::{E, powsafe};\n";
 /// The same with the import after it.
 pub const IMPORT_LINE_HOOKED: &str = "import bevy_render::maths::{E, powsafe};
 // NVForever RTGI volume (nvforever rtgi_volume.rs).
-@if(NVF_RTGI_VOLUME) import nvforever::rtgi_volume::nvf_rtgi_light;
+@if(NVF_RTGI_VOLUME) import nvforever::rtgi_volume::{nvf_rtgi_light, nvf_rtgi_view};
 ";
 
 /// The diffuse light of the display-value sum (lights/display_shader.rs `DISPLAY_EDITS`).
@@ -32,6 +32,20 @@ pub const DIFFUSE_LINE_HOOKED: &str = "        @if(!NVF_RTGI_VOLUME)
         direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * pow(max(nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion, in.world_position.xyz, in.N, in.V), vec3(0.0)), vec3(1.0 / 2.2)), vec3(1.0))) / view_bindings::view.exposure;
 ";
 
+/// The end of `main_pass_post_lighting_processing` (ssao_lighting/hook.rs `DEBUG_ANCHOR`, whose
+/// own text goes before it and leaves it whole).
+pub const VIEW_LINE: &str = "    @if(PREMULTIPLY_ALPHA)\n    output_color = premultiply_alpha(pbr_input.material.flags, output_color);\n";
+
+/// The same with F8's views before it (a developer's, rtgi_volume.wesl `nvf_rtgi_view`): the
+/// colour as it is in the light's own view, the bounce alone or k in the others.
+pub const VIEW_LINE_HOOKED: &str = "    // NVForever RTGI volume (nvforever rtgi_volume.rs): F8's bounce and k views, after
+    // everything else.
+    @if(NVF_RTGI_VOLUME)
+    output_color = nvf_rtgi_view(output_color);
+    @if(PREMULTIPLY_ALPHA)
+    output_color = premultiply_alpha(pbr_input.material.flags, output_color);
+";
+
 /// What must be in the source already: the ambient occlusion's hook, whose names the hooked
 /// line uses.
 const BEFORE: &str = "@if(NVF_AMBIENT_OCCLUSION) import ";
@@ -41,7 +55,7 @@ const BEFORE: &str = "@if(NVF_AMBIENT_OCCLUSION) import ";
 /// `DISPLAY_EDITS`, sun_visibility.rs `HOOK_EDITS` and ssao_lighting/hook.rs `HOOK_EDITS`
 /// made]. Every statement it adds is under `@if(NVF_RTGI_VOLUME)`, and the line it replaces is
 /// kept word for word under `@if(!NVF_RTGI_VOLUME)`.
-pub const HOOK_EDITS: [(&str, &str); 2] = [(IMPORT_LINE, IMPORT_LINE_HOOKED), (DIFFUSE_LINE, DIFFUSE_LINE_HOOKED)];
+pub const HOOK_EDITS: [(&str, &str); 3] = [(IMPORT_LINE, IMPORT_LINE_HOOKED), (DIFFUSE_LINE, DIFFUSE_LINE_HOOKED), (VIEW_LINE, VIEW_LINE_HOOKED)];
 
 /// `source` (lights.rs's patches up to the ambient occlusion's made) with [`HOOK_EDITS`];
 /// `None` when the ambient occlusion's hook or a line is missing, or when a line is there

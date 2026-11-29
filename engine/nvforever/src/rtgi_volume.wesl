@@ -22,7 +22,8 @@ struct NvfRtgiVolume {
     atlas: vec4<f32>,
     // pay, least, thin (the support taken as all there is), pull.
     fit: vec4<f32>,
-    // b, g, share (0 the stock light, 1 all of the new one), 0.
+    // b, g, share (0 the stock light, 1 all of the new one), the view (F8, a developer's: 0
+    // the light, 1 the bounce alone, 2 k).
     light: vec4<f32>,
 }
 
@@ -32,6 +33,10 @@ struct NvfRtgiVolume {
 
 // The triangle's normal, of either side and any length (`nvf_rtgi_face`).
 var<private> nvf_rtgi_face_normal: vec3<f32>;
+
+// What the light took last (the linear bounce B, and k), for the views (`nvf_rtgi_view`).
+var<private> nvf_rtgi_taken: vec4<f32>;
+var<private> nvf_rtgi_lit: bool = false;
 
 // Keeps the triangle's normal from the world position's derivatives: called by the fragment
 // shader before anything is discarded.
@@ -84,6 +89,8 @@ fn nvf_rtgi_light(ambient: vec3<f32>, sum: vec3<f32>, occlusion: vec3<f32>, p: v
     let read = nvf_rtgi_read(p, g, n);
     let k = nvf_rtgi.fit.y + (1.0 - nvf_rtgi.fit.y) * min(nvf_rtgi.fit.x * read.v, 1.0);
     let bounce = nvf_rtgi.light.y * read.e * occlusion;
+    nvf_rtgi_taken = vec4(bounce, k);
+    nvf_rtgi_lit = true;
     var light = nvf_rtgi_linear(sum - (1.0 - nvf_rtgi.light.x) * k * ambient) + bounce;
     let was = nvf_rtgi_linear(sum);
     let before = nvf_rtgi_luminance(was);
@@ -96,4 +103,24 @@ fn nvf_rtgi_light(ambient: vec3<f32>, sum: vec3<f32>, occlusion: vec3<f32>, p: v
         light = was + nvf_rtgi.light.z * (light - was);
     }
     return light;
+}
+
+// A value in 0..1 as the screen should show it (the inverse of the sRGB encoding).
+fn nvf_rtgi_shown(x: f32) -> f32 {
+    let c = clamp(x, 0.0, 1.0);
+    return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
+}
+
+// `color`, or in its place the view F8 asks for (a developer's): 1 the linear bounce B alone,
+// before the retint, the albedo and the clip (all the volume adds, the Pip-Boy light's too where
+// the transient lane wrote it); 2 k, the part of the ambient taken away, as a grey (shown as 255 k).
+// The light (0) is the colour as it is.
+fn nvf_rtgi_view(color: vec4<f32>) -> vec4<f32> {
+    if nvf_rtgi.light.w < 0.5 || !nvf_rtgi_lit {
+        return color;
+    }
+    if nvf_rtgi.light.w < 1.5 {
+        return vec4(nvf_rtgi_taken.rgb, color.a);
+    }
+    return vec4(vec3(nvf_rtgi_shown(nvf_rtgi_taken.a)), color.a);
 }
