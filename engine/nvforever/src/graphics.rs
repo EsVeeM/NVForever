@@ -273,6 +273,9 @@ pub struct Graphics {
     /// Physical PBR lighting (graphics-enhanced.md §3.25; off in both presets, fixed at the
     /// start: nvf_assets `authored::set_physical_pbr`) [design, #3827].
     pub physical_pbr: bool,
+    /// Skin, eyes, hair and foliage scattering (graphics-enhanced.md §3.26; needs
+    /// `physical_pbr`; fixed at the start: nvf_assets `authored::set_sss_enabled`) [design, #1503].
+    pub subsurface_scattering: bool,
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
@@ -294,7 +297,7 @@ pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level and bounce-look choices that are not
 /// vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 37] = [
+pub const KEYS: [&str; 38] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -327,6 +330,7 @@ pub const KEYS: [&str; 37] = [
     "aerial-perspective",
     "night-sky-detail",
     "physical-pbr",
+    "subsurface-scattering",
     "distant-lights",
     "rt-bounce-light",
     "rt-bounce-look-softer",
@@ -413,6 +417,7 @@ impl Graphics {
             // Off in every preset: an addition of our own [design, #2995].
             night_sky_detail: false,
             physical_pbr: false,
+            subsurface_scattering: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
             // Off in every preset: additions of our own that need ray tracing [design, #3009].
@@ -449,6 +454,7 @@ impl Graphics {
             "aerial-perspective" => &mut self.aerial_perspective,
             "night-sky-detail" => &mut self.night_sky_detail,
             "physical-pbr" => &mut self.physical_pbr,
+            "subsurface-scattering" => &mut self.subsurface_scattering,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
@@ -539,6 +545,7 @@ impl Graphics {
             (self.aerial_perspective, "aerial perspective"),
             (self.night_sky_detail, "night sky detail"),
             (self.physical_pbr, "physical PBR lighting"),
+            (self.subsurface_scattering, "subsurface scattering"),
             (self.distant_lights, "distant lights"),
             (self.rt_bounce_light, "ray-traced bounce light"),
             // The look and the lamp shadows need the bounce light (rt_settings.rs `Choice::any`).

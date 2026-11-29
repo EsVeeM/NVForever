@@ -227,4 +227,3 @@ impl Targets {
         Targets { size, half_contact, visibility, visibility_view, _distances: distances, distances_view }
     }
 }
-

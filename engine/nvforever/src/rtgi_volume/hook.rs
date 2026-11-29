@@ -177,7 +177,23 @@ fn each_once(source: &str, edits: &[(&str, &str)]) -> Option<String> {
     if edits.iter().any(|(line, _)| source.matches(line).count() != 1) {
         return None;
     }
-    Some(edits.iter().fold(source.to_string(), |text, (line, hooked)| text.replacen(line, hooked, 1)))
+    let mut text = edits.iter().fold(source.to_string(), |text, (line, hooked)| text.replacen(line, hooked, 1));
+    // The skin hook guards the stock cube line and accounts for skin diffuse separately so
+    // the diffusion blur leaves specular light alone. Keep both RT alternatives inside that
+    // guard, then use the same skin diffuse value for the lighting sum and the split.
+    let guarded = format!("    @if(!NVF_SKIN_SSS)\n{PHYSICAL_DIFFUSE_LINE_HOOKED}");
+    if text.contains(&guarded) {
+        text = text.replacen(&guarded, &format!("    @if(!NVF_SKIN_SSS) {{\n{PHYSICAL_DIFFUSE_LINE_HOOKED}    }}\n"), 1);
+        const DIFFUSE: &str = "environment_light.diffuse * nvf_skin_sky_light.diffuse_scale * nvf_ibl_diff_ao";
+        const SUM: &str = "    @if(NVF_SKIN_SSS)\n    indirect_light += nvf_rtgi_skin_diffuse";
+        if text.matches(DIFFUSE).count() != 2 {
+            return None;
+        }
+        text = text.replace(DIFFUSE, "nvf_rtgi_skin_diffuse");
+        let at = text.find(SUM)?;
+        text.insert_str(at, &format!("    @if(NVF_SKIN_SSS && !NVF_RTGI_VOLUME)\n    let nvf_rtgi_skin_diffuse = {DIFFUSE};\n    @if(NVF_SKIN_SSS && NVF_RTGI_VOLUME)\n    let nvf_rtgi_skin_diffuse = nvf_rtgi_physical(environment_light.diffuse * nvf_skin_sky_light.diffuse_scale, diffuse_color, nvf_ibl_diff_ao, view_bindings::view.exposure, in.world_position.xyz, in.N, in.V);\n"));
+    }
+    Some(text)
 }
 
 /// `source` (lights.rs's physical patches up to the sun visibility's made) with

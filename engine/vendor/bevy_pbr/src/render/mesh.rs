@@ -393,6 +393,8 @@ pub fn check_views_need_specialization(
             Has<NvfAmbientOcclusionBindings>,
             // NVForever RTGI volume.
             Has<NvfRtgiVolumeBindings>,
+            // NVForever skin colour.
+            Has<NvfSkinAlbedoBindings>,
             // NVForever RT effects.
             Has<NvfRtEffectsBindings>,
         ),
@@ -422,6 +424,7 @@ pub fn check_views_need_specialization(
             nvf_sun_visibility,
             nvf_ambient_occlusion,
             nvf_rtgi_volume,
+            nvf_skin_albedo,
             nvf_rt_effects,
         ),
     ) in views.iter_mut()
@@ -499,6 +502,10 @@ pub fn check_views_need_specialization(
         // NVForever RTGI volume: as the two above. No shader def follows from the bit.
         if nvf_rtgi_volume {
             view_key |= MeshPipelineKey::NVF_RTGI_VOLUME;
+        }
+        // NVForever skin colour: likewise.
+        if nvf_skin_albedo {
+            view_key |= MeshPipelineKey::NVF_SKIN_ALBEDO;
         }
 
         // NVForever RT effects: as the three above. No shader def follows from the bit.
@@ -3191,6 +3198,9 @@ bitflags::bitflags! {
         // `NvfRtgiVolumeBindings` (bindings 47-49). Sets no shader def: a material that reads
         // them pushes its own.
         const NVF_RTGI_VOLUME                   = 1 << 30;
+        // NVForever skin colour (engine/vendor/README.md): the view has
+        // `NvfSkinAlbedoBindings` (bindings 51-52).
+        const NVF_SKIN_ALBEDO                   = 1 << 31;
         // NVForever RT effects (engine/vendor/README.md): the view has
         // `NvfRtEffectsBindings` (bindings 53-56). Sets no shader def: a material that
         // traces pushes its own.
@@ -3812,6 +3822,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
         // occlusion there); the layout keeps bindings 43-44 either way.
         if key.contains(MeshPipelineKey::NVF_AMBIENT_OCCLUSION) && depth_write_enabled {
             shader_defs.push("NVF_AMBIENT_OCCLUSION".into());
+        }
+
+        // NVForever skin colour (engine/vendor/README.md): bindings 51-52 are in the layout.
+        if key.contains(MeshPipelineKey::NVF_SKIN_ALBEDO) {
+            shader_defs.push("NVF_SKIN_ALBEDO".into());
         }
 
         if self.binding_arrays_are_usable {

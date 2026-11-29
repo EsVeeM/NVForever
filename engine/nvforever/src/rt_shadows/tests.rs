@@ -386,6 +386,10 @@ fn only_the_world_camera_passes_the_extractions_filter() {
 fn the_rt_bit_is_the_last_flag_and_the_packed_fields_hold() {
     assert_eq!(MeshPipelineKey::NVF_RT_EFFECTS.bits(), 1 << 32);
     assert_eq!(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS.bits(), 1 << 22);
+    let skin = MeshPipelineViewLayoutKey::from(MeshPipelineKey::NVF_SKIN_ALBEDO);
+    assert_eq!(MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO.bits(), 1 << 21);
+    assert!(skin.contains(MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO));
+    assert!(!skin.contains(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS));
     assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_RT_EFFECTS);
     assert_eq!(MeshPipelineKey::NVF_RTGI_VOLUME.bits(), 1 << 30);
     assert_eq!(((MeshPipelineKey::NVF_RT_EFFECTS.bits() << 1) - 1) & MeshPipelineKey::ALL_RESERVED_BITS.bits(), 0, "flags below the fields");

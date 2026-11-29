@@ -320,6 +320,22 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
             (patched, false)
         }
     };
+    // Subsurface scattering (part 6 of #3828's split, sss.rs): skin, eyes, hair and outfits,
+    // before the bounce light's hook; it acts only under its shader defs.
+    let patched = if nvf_assets::authored::sss_enabled() {
+        match crate::sss::hook_patched(&patched, physical) {
+            Some(hooked) => {
+                info!("lights: subsurface scattering hook installed");
+                hooked
+            }
+            None => {
+                error!("{PBR_FUNCTIONS}: subsurface scattering hook's anchors not found (Bevy changed?); skin keeps the physical lighting alone");
+                patched
+            }
+        }
+    } else {
+        patched
+    };
     // The bounce light's hook goes in after the ambient occlusion's, whose names it uses; it
     // too acts only under its shader def (rtgi_volume.rs).
     // Under physical PBR its own hook goes into the lines that add the room's ambient diffuse

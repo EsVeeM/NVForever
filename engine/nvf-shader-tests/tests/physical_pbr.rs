@@ -218,6 +218,17 @@ fn the_gated_physical_light_loop_compiles_with_and_without_the_opt_in() {
     }
 }
 
+#[test]
+fn split_skin_and_bounce_share_the_physical_light_loop() {
+    let mut compiler = Compiler::with_sss(true);
+    let defs = ["NVF_PHYSICAL_PBR", "ENVIRONMENT_MAP", "NVF_SKIN_SSS", "NVF_SKIN_SPLIT", "NVF_SKIN_ALBEDO", "DEPTH_PREPASS", "NVF_RTGI_VOLUME"];
+    let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
+    assert!(has_fn(&compiled, "nvf_rtgi_physical") && has_fn(&compiled, "nvf_skin_post_scatter"));
+    for binding in [47, 48, 49, 51, 52] {
+        assert!(binds(&compiled, binding), "binding {binding}");
+    }
+}
+
 /// Physical lighting without authored reflections, with the bounce light's physical hook
 /// (nvforever rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS`): a NIF material compiles with the
 /// volume's def, with and without an environment map in the view; where the view has a cube its
