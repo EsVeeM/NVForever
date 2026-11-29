@@ -1235,7 +1235,7 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 
 /// Start the engine from the desktop command line.
 ///
-/// The process ends through [`exit_now`] (the `nvforever` bin), not with this value: on unix
+/// The process ends through [`exit_now`] (the `nvforever` bin), not with this value: on Linux
 /// the C runtime's exit path is the driver's teardown, which faults (#3065, #1825).
 pub fn run() -> AppExit {
     // Started as this run's exit watcher (exit_watch.rs): wait for the game's process, no game.

@@ -883,15 +883,16 @@ pub fn report_exit(mut exit: MessageReader<AppExit>) {
     }
 }
 
-/// Ends the process without the C runtime's exit path on unix (#1825): the NVIDIA driver's
+/// Ends the process without the C runtime's exit path on Linux (#1825): the NVIDIA driver's
 /// own exit handlers fault at shutdown (SIGSEGV in `libnvidia-glcore`, after every summary
 /// has been written), and on a handoff that is the old run's window left up, with its audio
 /// stream, while the player sees two windows and the sound stops (#3065) [hypothesis: the
 /// fault is in the driver's `atexit`/teardown, which `_exit(2)` skips; the module, fault
 /// address and frame offsets in #3065's and #1825's logs are the same]. Nothing is lost by
 /// skipping it: the kernel frees the process's memory, fds and GPU objects at once, and the
-/// summaries are on disk before this runs. Windows keeps the normal exit: its driver,
-/// Streamline (dlss) and the exit watcher all tear down there.
+/// summaries are on disk before this runs. Every other target keeps the normal exit:
+/// Windows, where its driver, Streamline (dlss) and the exit watcher all tear down there,
+/// and Android and macOS, where `libc` is not a dependency.
 pub fn exit_now(exit: AppExit) -> ! {
     let code = match exit {
         AppExit::Success => 0,
@@ -907,11 +908,13 @@ pub fn exit_now(exit: AppExit) -> ! {
             let _ = f.flush();
         }
     }
-    #[cfg(unix)]
+    // `libc` is a Linux-only dependency (`engine/nvforever/Cargo.toml`), so this branch is
+    // gated on Linux, not on `unix`: Android and macOS are unix too and would fail to build.
+    #[cfg(target_os = "linux")]
     unsafe {
         libc::_exit(code)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     std::process::exit(code)
 }
 
