@@ -648,7 +648,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let late = |stage: &str| if cancel() { format!("{stage}: cancelled") } else { format!("the give-up limit passed in {stage}") };
     let floor = Progress::stage(progress, "navmeshes", || disk.floor(here.cell))?;
     // The RT effects' parts (their aid's hard arm alone): records asked and boxes found only then.
-    let limits = Limits { parts: crate::rt_shadows::wants_parts(), ..Limits::default() };
+    let limits = Limits { deadline: Some(deadline), parts: crate::rt_shadows::wants_parts(), ..Limits::default() };
     let collected = Progress::stage(progress, "assembly", || assemble(observed, floor, disk, &limits, &stop)).map_err(|e| match e {
         Stop::Refused(why) => format!("the room: {why}"),
         Stop::Cancelled => late("the room"),

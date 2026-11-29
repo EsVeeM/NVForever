@@ -8,8 +8,9 @@ use bevy::math::{Mat3, Vec3};
 use nvf_rtgi::{
     Cancel, Cull, EmissionSample, Lookup, MAX_EMISSION_SAMPLES, Material, Mesh, Sampler, V3,
 };
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::time::Instant;
 
 const MAX_SHAPES: usize = 256;
 const MAX_TRIANGLES: usize = 256 * 1024;
@@ -20,6 +21,45 @@ const MAX_TEXTURE_BYTES: usize = 8 << 20;
 /// The integration candidates are finer than the final samples sent to the solver.
 const STRATA_PER_SHAPE: usize = 32;
 const SAMPLES_PER_SIMPLE_REF: usize = 8;
+
+/// Only keep ordinary-pass file bytes that a blended shape can ask for again. A recorded
+/// miss (including a full cache) omits the optional source instead of reopening the file.
+pub(super) struct Shared<'a, F> {
+    wanted: BTreeSet<&'a str>,
+    files: BTreeMap<&'a str, Option<F>>,
+    remaining: usize,
+}
+
+impl<'a, F: AsRef<[u8]>> Shared<'a, F> {
+    pub(super) fn new(seen: &'a Observed) -> Self {
+        let mut wanted = BTreeSet::new();
+        for s in &seen.emissive_blends {
+            if let Some(MeshSeen::Block { source, .. }) = seen.meshes.get(s.mesh) {
+                wanted.insert(source.path.as_str());
+            }
+            if let Some(m) = seen.materials.get(s.material) {
+                for id in m.texture.into_iter().chain(m.glow) {
+                    if let Some(TextureSeen::File(source, _)) = seen.textures.get(id) {
+                        wanted.insert(source.path.as_str());
+                    }
+                }
+            }
+        }
+        Self { wanted, files: BTreeMap::new(), remaining: MAX_MESH_BYTES + MAX_TEXTURE_BYTES }
+    }
+
+    pub(super) fn keep(&mut self, path: &'a str, file: Option<F>) {
+        if self.wanted.remove(path) {
+            let keep = file.filter(|f| f.as_ref().len() <= self.remaining);
+            self.remaining -= keep.as_ref().map_or(0, |f| f.as_ref().len());
+            self.files.insert(path, keep);
+        }
+    }
+
+    fn take(&mut self, path: &str, read: impl FnOnce() -> Option<F>) -> Option<F> {
+        self.files.remove(path).unwrap_or_else(read)
+    }
+}
 
 fn still(cancel: Cancel) -> Result<(), Stop> {
     if cancel() {
@@ -182,10 +222,11 @@ fn candidates(seen: &Observed) -> Vec<Seen> {
 
 /// Read each selected NIF once. A bad or unavailable emissive source is omitted without changing
 /// the normal scene's input. The separate byte limits include allocations from new file reads.
-fn source_meshes<'a>(
+fn source_meshes<'a, D: Files>(
     seen: &'a Observed,
     shapes: &[Seen],
-    files: &impl Files,
+    files: &D,
+    shared: &mut Shared<'_, D::File>,
     cancel: Cancel,
 ) -> Result<BTreeMap<(&'a str, u32), Mesh>, Stop> {
     let mut by_file = BTreeMap::<_, BTreeMap<_, _>>::new();
@@ -209,7 +250,15 @@ fn source_meshes<'a>(
             .into_iter()
             .map(|(block, (name, bounds))| (block, name, bounds))
             .collect();
-        let Ok(arrays) = files.meshes(path, &wanted) else {
+        let remaining = MAX_MESH_BYTES - bytes;
+        let Some(file) = shared.take(path, || files.model_file(path, remaining).ok()) else {
+            continue;
+        };
+        if file.as_ref().len() > remaining {
+            continue;
+        }
+        still(cancel)?;
+        let Ok(arrays) = files.meshes(&file, &wanted) else {
             continue;
         };
         if arrays.len() != wanted.len() {
@@ -226,42 +275,62 @@ fn source_meshes<'a>(
     Ok(meshes)
 }
 
-fn source_textures(
+fn level_bytes(drawn: &super::Drawn) -> Option<usize> {
+    if !(1..=32).contains(&drawn.mips) {
+        return None;
+    }
+    let sides: Vec<_> = (0..drawn.mips)
+        .map(|m| [drawn.width, drawn.height].map(|n| (n >> m).max(1) as usize))
+        .collect();
+    nvf_rtgi::levels_read(&sides, true).into_iter().try_fold(0usize, |sum, i| {
+        let [w, h] = sides[i];
+        sum.checked_add(w.checked_mul(h)?.checked_mul(4)?)
+    })
+}
+
+fn source_textures<D: Files>(
     seen: &Observed,
     shapes: &[Seen],
-    files: &impl Files,
+    files: &D,
+    shared: &mut Shared<'_, D::File>,
     cancel: Cancel,
-) -> Result<BTreeMap<usize, Option<Sampler>>, Stop> {
-    let mut bytes = 0usize;
-    let mut textures = BTreeMap::new();
+) -> Result<BTreeMap<usize, Rc<Sampler>>, Stop> {
+    let mut by_file = BTreeMap::<_, Vec<_>>::new();
+    let mut ids = BTreeSet::new();
     for s in shapes {
         let m = &seen.materials[s.material];
         for id in m.texture.into_iter().chain(m.glow) {
-            let Entry::Vacant(entry) = textures.entry(id) else {
-                continue;
-            };
+            let Some(TextureSeen::File(source, drawn)) = seen.textures.get(id) else { continue };
+            if ids.insert(id) {
+                by_file.entry(source.path.as_str()).or_default().push((id, source, drawn));
+            }
+        }
+    }
+    let mut remaining = MAX_TEXTURE_BYTES;
+    let mut textures = BTreeMap::new();
+    for (path, views) in by_file {
+        let mut file = None;
+        let mut decoded = Vec::new();
+        for (id, source, drawn) in views {
             still(cancel)?;
-            let texture = if bytes < MAX_TEXTURE_BYTES {
-                match seen.textures.get(id) {
-                    // Read the alpha level as well as the colour level. Missing alpha or glow
-                    // cannot safely stand in for a source that would then emit across its quad.
-                    Some(TextureSeen::File(source, drawn)) => {
-                        files.texture(source, drawn, true).ok()
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let sampler = texture.and_then(|t| {
-                let size = texture_bytes(&t);
-                if bytes.saturating_add(size) > MAX_TEXTURE_BYTES {
-                    return None;
-                }
-                bytes += size;
-                Sampler::new(t)
-            });
-            entry.insert(sampler);
+            if let Some((_, _, sampler)) = decoded.iter().find(|(usage, view, _)| *usage == source.usage && *view == drawn) {
+                textures.insert(id, Rc::clone(sampler));
+                continue;
+            }
+            if level_bytes(drawn).is_none_or(|size| size > remaining) {
+                continue;
+            }
+            let Some(bytes) = file.get_or_insert_with(|| shared.take(path, || files.texture_file(path).ok())).as_ref() else { continue };
+            still(cancel)?;
+            let Ok(texture) = files.texture(bytes, source, drawn, true) else { continue };
+            let size = texture_bytes(&texture);
+            if size <= remaining {
+                let Some(sampler) = Sampler::new(texture) else { continue };
+                remaining -= size;
+                let sampler = Rc::new(sampler);
+                textures.insert(id, Rc::clone(&sampler));
+                decoded.push((source.usage, drawn, sampler));
+            }
         }
     }
     Ok(textures)
@@ -274,9 +343,9 @@ struct Surface<'a> {
 }
 
 impl<'a> Surface<'a> {
-    fn new(material: &'a Material, cache: &'a BTreeMap<usize, Option<Sampler>>) -> Option<Self> {
+    fn new(material: &'a Material, cache: &'a BTreeMap<usize, Rc<Sampler>>) -> Option<Self> {
         let fetch = |i: Option<usize>| match i {
-            Some(id) => cache.get(&id)?.as_ref().map(Some),
+            Some(id) => Some(Some(cache.get(&id)?.as_ref())),
             None => Some(None),
         };
         if !material
@@ -463,17 +532,23 @@ fn power(s: &EmissionSample) -> f64 {
     f64::from(s.area) * (0.2126 * r + 0.7152 * g + 0.0722 * b)
 }
 
+fn octant(s: &EmissionSample) -> usize {
+    let [x, y, z] = s.normal.0;
+    usize::from(x < 0.0) + 2 * usize::from(y < 0.0) + 4 * usize::from(z < 0.0)
+}
+
 /// Collapse equal-flux strata to representative surface points while preserving integrated RGB
 /// energy per stratum. Picking a real midpoint sample keeps its position, side and normal.
-fn compact(samples: &[EmissionSample], count: usize, output: &mut Vec<EmissionSample>) {
+fn compact(samples: &[EmissionSample], count: usize, output: &mut Vec<EmissionSample>) -> usize {
     if samples.len() <= count {
         output.extend_from_slice(samples);
-        return;
+        return 0;
     }
     let total: f64 = samples.iter().map(power).sum();
     let stride = total / count as f64;
     let mut i = 0;
     let mut begin = 0.0;
+    let mut omitted = 0;
     for n in 0..count {
         let lower = n as f64 * stride;
         let upper = (n + 1) as f64 * stride;
@@ -501,16 +576,20 @@ fn compact(samples: &[EmissionSample], count: usize, output: &mut Vec<EmissionSa
             i += 1;
             begin = end;
         }
-        if area > 0.0 {
+        let stored_area = area as f32;
+        if stored_area > 0.0 {
             output.push(EmissionSample {
                 position: representative.position,
                 normal: representative.normal,
-                area: area as f32,
+                area: stored_area,
                 radiance: V3(rgb.map(|v| (v / area) as f32)),
                 two_sided: representative.two_sided,
             });
+        } else {
+            omitted += 1;
         }
     }
+    omitted
 }
 
 struct Group {
@@ -530,9 +609,7 @@ impl<'a> ShapeRows<'a> {
         let rows = samples.len();
         let mut octants = [const { Vec::new() }; 8];
         for sample in samples {
-            let [x, y, z] = sample.normal.0;
-            let octant = usize::from(x < 0.0) + 2 * usize::from(y < 0.0) + 4 * usize::from(z < 0.0);
-            octants[octant].push(sample);
+            octants[octant(&sample)].push(sample);
         }
         let mut groups: Vec<_> = octants
             .into_iter()
@@ -600,35 +677,35 @@ fn allocate(placed: &[PlacedRows<'_>], limit: usize) -> Vec<usize> {
     let mut quotas = vec![1; placed.len()];
     // Each reference starts with one point. Then cover new shapes before orientations, and
     // orientations before refining. Higher flux wins ties within the same kind of contribution.
-    for _ in placed.len()..limit {
-        let chosen = placed
-            .iter()
-            .zip(&quotas)
-            .enumerate()
-            .filter_map(|(n, (source, &quota))| {
-                source
-                    .next(quota)
-                    .map(|(kind, flux)| (n, kind, flux, source.id))
-            })
-            .max_by(|a, b| {
-                a.1.cmp(&b.1)
-                    .then_with(|| a.2.total_cmp(&b.2))
-                    .then_with(|| b.3.cmp(&a.3))
-            });
-        let Some((n, ..)) = chosen else { break };
-        quotas[n] += 1;
+    let mut spare = limit - placed.len();
+    while spare > 0 {
+        let bids: Vec<_> = placed.iter().zip(&quotas).map(|(p, &n)| p.next(n)).collect();
+        let Some(best) = bids.iter().flatten().max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))) else { break };
+        let tied = bids.iter().filter(|b| b.as_ref() == Some(best)).count();
+        // A partial refinement would give identical bulbs different normals and near-field caps
+        // solely by ID. Leave the last lanes spare. Whole new shapes still have first claim.
+        if tied > spare && best.0 < 2 {
+            break;
+        }
+        for (bid, quota) in bids.iter().zip(&mut quotas) {
+            if spare > 0 && bid.as_ref() == Some(best) {
+                *quota += 1;
+                spare -= 1;
+            }
+        }
     }
     quotas
 }
 
 /// Every retained block gets an actual representative before a block receives a second one.
-/// Then cover additional orientations by decreasing flux. Within one orientation bucket, all
-/// normals face the same octant, so a representative cannot inherit an opposite face's energy.
+/// Cover additional orientations by decreasing flux. When a shape cannot cover each octant,
+/// partition all its strata by flux so every retained shape still contributes its full RGB.
 fn emit_shapes(
     id: u32,
     shapes: &[ShapeRows<'_>],
     count: usize,
     output: &mut Vec<EmissionSample>,
+    tally: &mut Tally,
 ) -> usize {
     let kept = shapes.len().min(count);
     let shapes = &shapes[..kept];
@@ -657,11 +734,28 @@ fn emit_shapes(
         let Some((_, _, assigned)) = slot else { break };
         *assigned += 1;
     }
+    let mut emitted = 0;
     for (i, shape) in shapes.iter().enumerate() {
         let start = output.len();
-        for &(_, group, assigned) in slots.iter().filter(|slot| slot.0 == i) {
-            compact(&group.rows, assigned, output);
+        let assigned = slots.iter().filter(|slot| slot.0 == i);
+        let covered = assigned.clone().count();
+        if covered < shape.groups.len() {
+            // Every covered group has one lane here: refinement starts after all octants fit.
+            let rows: Vec<_> = shape.groups.iter().flat_map(|g| g.rows.iter().copied()).collect();
+            tally.translucent_zero_area += compact(&rows, covered, output);
+            let mut represented = [false; 8];
+            for s in &output[start..] {
+                represented[octant(s)] = true;
+                // Maximum distance for the GPU's area * facing_cosine > 2πr².
+                tally.translucent_clamp_radius = tally.translucent_clamp_radius.max((s.area / std::f32::consts::TAU).sqrt());
+            }
+            tally.translucent_folded += shape.groups.len() - represented.into_iter().filter(|&v| v).count();
+        } else {
+            for &(_, group, assigned) in assigned {
+                tally.translucent_zero_area += compact(&group.rows, assigned, output);
+            }
         }
+        emitted += usize::from(output.len() > start);
         let (path, block, name) = shape.mesh;
         bevy::log::trace!(
             "rtgi translucent: placed source {id:08X}, block {block} {name:?} in {path:?}, {} samples, area {:.3}, flux {:.3}",
@@ -673,28 +767,49 @@ fn emit_shapes(
             output[start..].iter().map(power).sum::<f64>(),
         );
     }
-    kept
+    emitted
 }
 
-pub(super) fn sample(
+pub(super) fn sample<D: Files>(
     seen: &Observed,
-    files: &impl Files,
+    files: &D,
+    mut shared: Shared<'_, D::File>,
     tally: &mut Tally,
+    deadline: Option<Instant>,
     cancel: Cancel,
 ) -> Result<Vec<EmissionSample>, Stop> {
     if seen.emissive_blends.is_empty() {
         return Ok(Vec::new());
     }
+    let start = Instant::now();
+    let until = deadline.map(|end| start + end.saturating_duration_since(start) / 8);
+    let expired = || until.is_some_and(|end| Instant::now() >= end);
+    let mut sampled = *tally;
+    let result = collect(seen, files, &mut shared, &mut sampled, &|| cancel() || expired());
+    // Check after the last uninterruptible file read or allocation as well. Visit cancellation
+    // takes precedence even when both deadlines expired during that operation.
+    still(cancel)?;
+    if expired() {
+        tally.translucent_timed_out = true;
+        tally.translucent_dropped = seen.emissive_blends.len();
+        return Ok(Vec::new());
+    }
+    *tally = sampled;
+    result
+}
+
+fn collect<D: Files>(seen: &Observed, files: &D, shared: &mut Shared<'_, D::File>, tally: &mut Tally, cancel: Cancel) -> Result<Vec<EmissionSample>, Stop> {
     still(cancel)?;
     let mut actors = BTreeMap::new();
-    let mut shapes = candidates(seen);
-    shapes.retain(|s| {
-        !*actors
-            .entry(s.reference)
-            .or_insert_with(|| files.actor(s.reference))
-    });
-    let meshes = source_meshes(seen, &shapes, files, cancel)?;
-    let textures = source_textures(seen, &shapes, files, cancel)?;
+    let mut shapes = Vec::new();
+    for s in candidates(seen) {
+        still(cancel)?;
+        if !*actors.entry(s.reference).or_insert_with(|| files.actor(s.reference)) {
+            shapes.push(s);
+        }
+    }
+    let meshes = source_meshes(seen, &shapes, files, shared, cancel)?;
+    let textures = source_textures(seen, &shapes, files, shared, cancel)?;
     let mut remaining_triangles = MAX_TRIANGLES;
     let mut by_ref = BTreeMap::<u32, Vec<ShapeRows<'_>>>::new();
     for shape in shapes {
@@ -724,7 +839,6 @@ pub(super) fn sample(
     // With more contributing references than lanes, omit the faintest complete sources.
     // Energy stays at its placement and cannot move between rooms or unrelated objects.
     ranked.truncate(MAX_EMISSION_SAMPLES);
-    tally.translucent_sources = ranked.len();
     let mut output = Vec::with_capacity(MAX_EMISSION_SAMPLES);
     let quota = allocate(&ranked, MAX_EMISSION_SAMPLES);
     let mut kept_shapes = 0;
@@ -735,8 +849,10 @@ pub(super) fn sample(
         u32::from_str_radix(hex.trim_start_matches("0x"), 16).ok()
     });
     for (PlacedRows { id, shapes, .. }, assigned) in ranked.into_iter().zip(quota) {
+        still(cancel)?;
         let start = output.len();
-        kept_shapes += emit_shapes(id, &shapes, assigned, &mut output);
+        kept_shapes += emit_shapes(id, &shapes, assigned, &mut output, tally);
+        tally.translucent_sources += usize::from(output.len() > start);
         bevy::log::debug!(
             "rtgi translucent: placed source {id:08X}, {} samples, area {:.3}, flux {:.3}, RGB energy {:?}",
             output.len() - start,
@@ -766,28 +882,64 @@ pub(super) fn sample(
 mod tests {
     use super::*;
 
+    fn bulb() -> ShapeRows<'static> {
+        let rows = (0..8).map(|octant| {
+            let normal = [1, 2, 4].map(|bit| if octant & bit == 0 { 1.0 } else { -1.0 });
+            let normal = V3(Vec3::from_array(normal).normalize().to_array());
+            EmissionSample { position: normal, normal, area: 1.0, radiance: V3([1.0, octant as f32 / 8.0, 0.25]), two_sided: false }
+        }).collect();
+        ShapeRows::new(rows, ("bulb.nif", 1, "glass"))
+    }
+
+    fn check_bulb_flux(samples: &[EmissionSample]) {
+        for (channel, expected) in [8.0, 3.5, 2.0].into_iter().enumerate() {
+            let energy: f32 = samples.iter().map(|s| s.area * s.radiance.0[channel]).sum();
+            assert!((energy - expected).abs() < 1e-5);
+        }
+        assert!(samples.iter().all(|s| s.position == s.normal && !s.two_sided));
+    }
+
     #[test]
-    fn a_representative_never_carries_an_opposite_normal_groups_energy() {
-        let positive = EmissionSample {
-            position: V3::ZERO,
-            normal: V3([0.0, 1.0, 0.0]),
-            area: 4.0,
-            radiance: V3([1.0, 0.0, 0.0]),
-            two_sided: false,
-        };
-        let negative = EmissionSample {
-            normal: V3([0.0, -1.0, 0.0]),
-            area: 1.0,
-            radiance: V3([0.0, 0.0, 1.0]),
-            ..positive
-        };
-        let shape = ShapeRows::new(vec![positive, negative], ("", 0, ""));
+    fn eight_octants_keep_rgb_flux_at_one_two_and_eight_lanes() {
+        for count in [1, 2, 8] {
+            let mut result = Vec::new();
+            let mut tally = Tally::default();
+            emit_shapes(1, &[bulb()], count, &mut result, &mut tally);
+            assert_eq!(result.len(), count);
+            check_bulb_flux(&result);
+            assert_eq!(tally.translucent_folded, 8 - count);
+            if count < 8 {
+                let largest = result.iter().map(|s| s.area).fold(0.0, f32::max);
+                assert!((std::f32::consts::TAU * tally.translucent_clamp_radius.powi(2) - largest).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn identical_bulbs_keep_equal_flux_when_ids_break_lane_ties() {
+        let mut placed: Vec<_> = (0..24).map(|id| PlacedRows::new(id, vec![bulb()])).collect();
+        for _ in 0..2 {
+            let quotas = allocate(&placed, MAX_EMISSION_SAMPLES);
+            assert!(quotas.iter().all(|n| *n == 2));
+            for (p, n) in placed.iter().zip(quotas) {
+                let mut result = Vec::new();
+                emit_shapes(p.id, &p.shapes, n, &mut result, &mut Tally::default());
+                check_bulb_flux(&result);
+            }
+            placed.reverse();
+        }
+    }
+
+    #[test]
+    fn an_area_that_rounds_to_zero_is_counted_and_omitted() {
+        let bright = EmissionSample { area: f32::from_bits(1), radiance: V3([1.0; 3]), ..bulb().groups[0].rows[0] };
+        let dim = EmissionSample { radiance: V3([0.000001; 3]), ..bright };
         let mut result = Vec::new();
-        emit_shapes(5, &[shape], 1, &mut result);
+        let mut tally = Tally::default();
+        emit_shapes(1, &[ShapeRows::new(vec![bright, dim, dim, dim], ("", 0, ""))], 3, &mut result, &mut tally);
+        assert_eq!(tally.translucent_zero_area, 2);
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].normal, positive.normal);
-        assert_eq!(result[0].radiance, positive.radiance);
-        assert_eq!(result[0].area, positive.area);
+        assert!(result[0].area > 0.0);
     }
 
     #[test]
@@ -816,7 +968,7 @@ mod tests {
         assert!((12..=63).contains(&quota[0]));
         assert!((1..=SAMPLES_PER_SIMPLE_REF).contains(&quota[1]));
         let mut result = Vec::new();
-        assert_eq!(emit_shapes(1, &placed[0].shapes, quota[0], &mut result), 12);
+        assert_eq!(emit_shapes(1, &placed[0].shapes, quota[0], &mut result, &mut Tally::default()), 12);
         for block in 0u32..12 {
             let mut rows = result.iter().filter(|s| s.position.0[0] == block as f32);
             let total_area: f32 = rows.clone().map(|s| s.area).sum();

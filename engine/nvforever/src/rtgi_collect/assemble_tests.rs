@@ -50,17 +50,34 @@ struct Made {
     /// References whose records the parts asked for.
     asked: RefCell<Vec<u32>>,
     files: RefCell<Vec<String>>,
+    texture_files: RefCell<Vec<String>>,
+    cancel_on_model: Option<String>,
+    cancelled: std::sync::atomic::AtomicBool,
     tested: RefCell<Vec<(String, bool)>>,
 }
 
 impl Files for Made {
-    fn meshes(&self, path: &str, wanted: &[(u32, &str, Option<Aabb3d>)]) -> Result<Vec<Mesh>, String> {
+    type File = String;
+
+    fn model_file(&self, path: &str, _: usize) -> Result<String, String> {
+        if self.cancel_on_model.as_deref() == Some(path) {
+            self.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.files.borrow_mut().push(path.into());
+        Ok(path.into())
+    }
+
+    fn meshes(&self, path: &String, wanted: &[(u32, &str, Option<Aabb3d>)]) -> Result<Vec<Mesh>, String> {
         assert!(wanted.windows(2).all(|w| w[0].0 < w[1].0), "the blocks of a file in order, each once");
         wanted.iter().map(|(b, name, _)| self.meshes.get(&(path.to_string(), *b)).filter(|_| *name == format!("Shape:{b}")).cloned().ok_or_else(|| format!("block {b}: no shape"))).collect()
     }
 
-    fn texture(&self, from: &ImageSource, drawn: &Drawn, tested: bool) -> Result<Texture, Lost> {
+    fn texture_file(&self, path: &str) -> Result<String, Lost> {
+        self.texture_files.borrow_mut().push(path.into());
+        Ok(path.into())
+    }
+
+    fn texture(&self, _: &String, from: &ImageSource, drawn: &Drawn, tested: bool) -> Result<Texture, Lost> {
         self.tested.borrow_mut().push((from.path.clone(), tested));
         self.textures.get(&from.path).cloned().unwrap_or(Err(Lost::Missing))?;
         // The alpha's level as well as the colour's where it is tested.
@@ -510,10 +527,75 @@ fn coincident_blend_copies_share_energy_while_distinct_blocks_keep_their_colour(
     let shifted_green = Seen { world_from_local: at(112.0), ..green };
     seen.emissive_blends.extend([red, red_alias, green, shifted_green]);
     let sampled = assemble(seen, floor(), &files, &Limits::default(), NEVER).unwrap();
+    assert_eq!(files.files.borrow().iter().filter(|path| *path == r"meshes\b.nif").count(), 1);
     assert_eq!(sampled.tally.translucent_sources, 1);
     assert_eq!(sampled.tally.translucent_dropped, 1);
     let energy = |channel| sampled.emission_samples.iter().map(|s| s.area * s.radiance.0[channel]).sum::<f32>();
     assert!((energy(0) - 4.0).abs() < 1e-5, "duplicate copies do not add power");
     assert!((energy(1) - 2.0).abs() < 1e-5, "the distinct block and its shifted copy both contribute");
     assert!(sampled.emission_samples.iter().any(|s| s.position.0[0] >= 112.0));
+}
+
+#[test]
+fn the_sampler_timeout_logs_one_omission_and_keeps_the_room_but_a_cancelled_visit_stops() {
+    use bevy::log::{tracing, tracing_subscriber};
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl Write for Log {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().write(buf) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish();
+    let mut files = made();
+    let mut seen = room();
+    let ordinary = assemble(seen.clone(), floor(), &files, &Limits::default(), NEVER).unwrap();
+    let path = "bulb.nif";
+    files.meshes.insert((path.into(), 0), quad(1.0, 0.0));
+    seen.emissive_blends.push(Seen { mesh: seen.meshes.len(), material: seen.materials.len(), reference: 0xaa, world_from_local: at(2.0), part: PartSeen::default() });
+    seen.meshes.push(block(path, 0));
+    seen.materials.push(Material { emission: [1.0; 3], ..Material::default() });
+    let limits = Limits { deadline: Some(std::time::Instant::now()), ..Limits::default() };
+    let kept = tracing::subscriber::with_default(subscriber, || assemble(seen.clone(), floor(), &files, &limits, NEVER)).unwrap();
+    assert_eq!(printed(&kept), printed(&ordinary));
+    assert!(kept.emission_samples.is_empty());
+    let bytes = log.0.lock().unwrap();
+    let lines: Vec<_> = std::str::from_utf8(&bytes).unwrap().lines().filter(|l| l.contains("rtgi translucent:")).collect();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("sampler budget exhausted, 0 samples from 0 placed sources, 1 shapes omitted"));
+    assert!(!files.files.borrow().iter().any(|p| p == path));
+
+    files.cancel_on_model = Some(path.into());
+    let cancel = || files.cancelled.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(assemble(seen, floor(), &files, &Limits::default(), &cancel).unwrap_err(), Stop::Cancelled);
+}
+
+#[test]
+fn blended_texture_views_share_one_read_and_skip_over_budget_levels_before_decode() {
+    let mut files = made();
+    let mut seen = room();
+    let mesh = seen.meshes.len();
+    let mut surface = quad(2.0, 0.0);
+    surface.uv0 = vec![[0.5; 2]; 4];
+    seen.meshes.push(MeshSeen::Live(surface));
+    let wall = r"textures\wall.dds";
+    let too_large = "over.dds";
+    files.textures.insert(too_large.into(), Ok(()));
+    for (path, side, wrap) in [(wall, 4, Wrap::Repeat), (wall, 4, Wrap::Clamp), (too_large, 2048, Wrap::Repeat)] {
+        let texture = seen.textures.len();
+        let source = ImageSource { path: path.into(), usage: TextureUsage::Color, clamped: wrap == Wrap::Clamp };
+        let view = Drawn { width: side, height: side, ..drawn(TextureFormat::Bc1RgbaUnormSrgb, wrap) };
+        seen.textures.push(TextureSeen::File(source, view));
+        seen.emissive_blends.push(Seen { mesh, material: seen.materials.len(), reference: texture as u32, world_from_local: at(0.0), part: PartSeen::default() });
+        seen.materials.push(Material { texture: Some(texture), emission: [1.0; 3], ..Material::default() });
+    }
+    let room = assemble(seen, floor(), &files, &Limits::default(), NEVER).unwrap();
+    assert_eq!(room.tally.translucent_sources, 2);
+    assert_eq!(room.tally.translucent_dropped, 1);
+    assert_eq!(files.texture_files.borrow().iter().filter(|p| *p == wall).count(), 1);
+    assert!(!files.tested.borrow().iter().any(|(p, _)| p == too_large));
 }

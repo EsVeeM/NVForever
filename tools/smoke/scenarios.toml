@@ -1465,7 +1465,7 @@ forbid = [
 [[scenario]]
 name = "rtgi-entry-translucent"
 source = "[design, #3009] docs/design/rtgi-solver.md, Glowing surfaces: with the entry's switch on, the Prospector Saloon's assembly (rtgi_collect/assemble.rs, the translucent sampler) takes its translucent emitting surfaces, the glass wall bulb by the clock (placed reference 0010A400) among them, as emission samples of the entry's ray scene, and the room is still bound"
-note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries. The line is the interior entry's own assembly's (the same assemble() the worker runs for every visit). Not run yet: the expectation was written from the code and a measured run of the bulb's contribution, not from a log of this scenario."
+note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switch) and a GPU with ray queries. The line is the interior entry's own assembly's (the same assemble() the worker runs for every visit). Passed on 2026-11-29 on an RTX 5070 Ti in the pull request's full pass."
 requires = ["NVF_SMOKE_DEV_AIDS"]
 areas = ["renderer", "graphics"]
 paths = ["engine/nvf-rtgi/src/**", "engine/nvf-rtgi-live/src/**", "engine/nvforever/src/rtgi_volume/entry*", "engine/nvforever/src/rtgi_collect/**"]

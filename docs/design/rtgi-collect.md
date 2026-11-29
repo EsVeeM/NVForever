@@ -62,7 +62,8 @@ propagated. Nothing is listed over frames before it and nothing of an earlier fr
   does not show; what has no reference above it (particles); the full-detail ring's draw-only copies
   and what is under another cell than the interior's (what is under no cell, made by scripts, is
   in); added, multiplied, plainly blended and refracting materials. In: opaque, alpha-tested,
-  decals, and blended shapes with a cut that write no depth.
+  decals, and blended shapes with a cut that write no depth. [design] A source-over blend with
+  authored emission also has a separate capture path for light samples. Rays pass through it.
 - **For the RT effects alone** (docs/design/rt-shadows.md "S2"): each shape's entity, whether it is
   a light fixture's (light_shadows.rs `LightFixture`) and what may move it (a door's rig, another
   posed rig, physics, a reference made while the game runs; an item and a DOOR by its record, on the
@@ -164,6 +165,29 @@ the game, made files in the tests) and is pure otherwise. [design] All of it:
   [documented: docs/spec-notes/navmesh.md §2]; `Floor::new` sorts its own copy.
 
 ## Limits
+
+[design] The translucent sampler integrates 32 equal-area strata per shape, at most 256 shapes,
+256K triangles and 64 output samples per room. It retains up to 12 MiB of file mesh arrays and
+8 MiB of decoded texture levels. Capture allows 2 MiB of live arrays for blends. NIF blocks
+and texture views are requested by path. A room can hold up to 20 MiB of shared input files
+from the ordinary pass for reuse. A shared file that cannot be held is omitted from sampling.
+The NIF file length is checked against the remaining mesh budget before geometry decoding and
+the extracted arrays are charged by actual size. The drawn mip dimensions give the combined
+RGBA8 size of the selected colour and alpha levels before decoding.
+
+[design] When some normal octants of a retained shape have no lane, all its strata are compacted
+together in descending octant flux order. Each equal-flux interval keeps its midpoint stratum's
+position, normal and sidedness. Its summed area and area-weighted RGB preserve the shape's
+integrated emission. Equal refinement bids share a round or stop together. The log counts whole
+shapes omitted, folded octants and zero-area output samples separately. It gives the maximum
+distance at which a folded sample could hit the solver's per-probe half-sphere cap.
+
+[hypothesis] Budget one eighth of the time left after assembling the floor and ordinary scene
+for this optional pass, reserving the other seven eighths for preparing and solving the room.
+[design] The worker checks the sampler clock between reads and during triangle traversal. If it
+expires, the worker logs zero samples and the full omitted shape count and continues the solve.
+Discarding partial samples keeps file timing from choosing which fixtures light the room. The
+visit's cancel flag and give-up deadline take precedence.
 
 [design] Ours, each looked at before the work it bounds.
 
