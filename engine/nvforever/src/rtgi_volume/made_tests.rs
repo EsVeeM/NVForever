@@ -49,7 +49,29 @@ fn read(v: &SolvedVolume, u: &RtgiVolumeUniform, c: &Check, filter: fn(f32) -> f
     let [c0, cx, cy, cz] = [0.0, 1.0, 2.0, 3.0].map(|s| sample(v, (t + s * slab) * u.atlas.truncate(), filter));
     let w = 1.0 / c0.w.max(u.fit.z);
     let e = (w * (c0.truncate() + cx.truncate() * n.x + cy.truncate() * n.y + cz.truncate() * n.z)).max(Vec3::ZERO);
+    let e = if u.direction > 0.0 { directional_spill(e, (w * c0.truncate()).max(Vec3::ZERO), u.direction) } else { e };
     (e, w * cx.w)
+}
+
+/// CPU mirror of the optional branch in nvf_rtgi_read, after clamping irradiance.
+fn directional_spill(e: Vec3, mean: Vec3, strength: f32) -> Vec3 {
+    let y = |x: Vec3| x.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let delta = y(e - mean) / y(mean).max(1e-4);
+    e * (1.0 + strength * delta.clamp(-0.5, 0.5))
+}
+
+#[test]
+fn directional_spill_preserves_isotropic_color_and_bounds_the_gain() {
+    let warm = Vec3::new(0.4, 0.2, 0.05);
+    for scale in [0.0, 1e-8, 1.0, 100.0] {
+        let isotropic = scale * warm;
+        assert_eq!(directional_spill(isotropic, isotropic, 1.0), isotropic);
+    }
+    assert_eq!(directional_spill(warm, Vec3::ZERO, 0.0), warm);
+    assert_eq!(directional_spill(warm, 10.0 * warm, 0.5), 0.75 * warm);
+    assert_eq!(directional_spill(warm, 0.1 * warm, 1.0), 1.5 * warm);
+    let dim = 1e-8 * warm;
+    assert!((directional_spill(dim, Vec3::ZERO, 1.0) - dim).length() < 1e-12);
 }
 
 fn linear(x: Vec3) -> Vec3 {
@@ -168,7 +190,7 @@ fn the_made_volume_is_packed_and_described() {
     let turned: Vec<u8> = (0..24 * 20).flat_map(|i| texel(i / 20 * 20 + (i % 4) * 5 + i % 20 / 4)).collect();
     assert!(!packed_right(&turned));
 
-    let u = RtgiVolumeUniform::new(&v, Fit { b: 0.3, g: 1.25, pay: 0.8, least: 0.2, pull: 0.4 }, 0.7);
+    let u = RtgiVolumeUniform::new(&v, Fit { b: 0.3, g: 1.25, pay: 0.8, least: 0.2, pull: 0.4, direction: 0.0 }, 0.7);
     assert_eq!(u.origin, Vec4::new(-64.0, 192.0, -128.0, 1.0 / 64.0));
     assert_eq!(u.dimensions, Vec4::new(3.0, 2.0, 4.0, 24.0));
     assert_eq!(u.atlas, Vec4::new(1.0 / 5.0, 1.0 / 4.0, 1.0 / 24.0, 6.0));
@@ -369,5 +391,5 @@ fn the_readback_shader_composes() {
     let laid: BTreeSet<_> = layouts.iter().enumerate().flat_map(|(g, l)| l.entries.iter().map(move |e| (g as u32, e.binding))).collect();
     assert_eq!(laid, declared);
     assert!(layouts.iter().flat_map(|l| &l.entries).all(|e| e.visibility == wgpu::ShaderStages::COMPUTE));
-    assert_eq!(RtgiVolumeUniform::min_size().get(), 80);
+    assert_eq!(RtgiVolumeUniform::min_size().get(), 112);
 }

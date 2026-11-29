@@ -422,11 +422,10 @@ screen, behind a developer aid: [rtgi-entry](rtgi-entry.md).
 
 [design, #3009] Under the Physical lighting row the light loop is another text (rtgi-volume.md "Under
 Physical lighting"): there is no display-value sum, the lamps fall off by a windowed inverse square and
-their colours are decoded. A light state of `Source::Physical` (nvf-rtgi light.rs) makes each lit
-surface's light the way that loop draws it, so that a hook putting the volume's light on the albedo
-in place of the environment cube's diffuse light would take it at a gain of 1. The game does not use
-it yet: it makes no bounce light under Physical lighting (rtgi-volume.md), and its light states are
-of `Source::Display` (rtgi_collect/assemble.rs `light_of`). Derived from the
+their colours are decoded, and the physical hook puts the volume's light on the albedo in place of the
+environment cube's diffuse light. A light state of `Source::Physical` (nvf-rtgi light.rs; nvforever
+rtgi_volume.rs `light_source`, set wherever `nvf_assets::authored::physical_pbr()` is) makes each lit
+surface's light the way that loop draws it, so that the hook's gain is 1 by construction. Derived from the
 loop's text; each constant is mirrored in nvf-rtgi light.rs and held against the loop's own text by
 nvforever lights.rs `the_rtgi_physical_source_mirrors_the_physical_loop`, and the kernel's copies against
 nvf-rtgi's by live.rs `the_kernel_parses_validates_and_becomes_spirv`.
@@ -500,7 +499,7 @@ decode would see `s X / e` where the source decoded `s`; the linear part of that
 **Left out** [design]: the loop's diffuse is energy-conserving Oren-Nayar times a dielectric coupling
 (display_shader.rs:106-144); at roughness 0 and without the coupling it is a / pi, which the source takes
 for every surface. The coupling `T_d` takes a few per cent off; roughness changes the view dependence.
-Ambient occlusion and the first-person flashlight scale are not in it either.
+Ambient occlusion, the RT lamp shadows and the first-person flashlight scale are not in it either.
 
 **The fit.** A light of `Source::Physical` is not fitted (fit.rs `PHYSICAL_FITTED`: b 1, g 1, pay, least
 and pull 0): the room is refused only where no place is reached, no ray of the fit meets a lit surface, or

@@ -63,6 +63,12 @@ propagated. Nothing is listed over frames before it and nothing of an earlier fr
   and what is under another cell than the interior's (what is under no cell, made by scripts, is
   in); added, multiplied, plainly blended and refracting materials. In: opaque, alpha-tested,
   decals, and blended shapes with a cut that write no depth.
+- **For the RT effects alone** (docs/design/rt-shadows.md "S2"): each shape's entity, whether it is
+  a light fixture's (light_shadows.rs `LightFixture`) and what may move it (a door's rig, another
+  posed rig, physics, a reference made while the game runs; an item and a DOOR by its record, on the
+  worker), kept beside the instances in the scene's order (`Collected::parts`). The records are asked
+  and the meshes' boxes found only with the RT shadows' hard arm (`Limits::parts`); else the parts are
+  empty. None of it is in the scene, its order or its numbers.
 - **Never `ViewVisibility`**: under the loading screen every mesh is drawn unculled
   (`pipeline_prewarm` puts `NoFrustumCulling` on it), and the room is the whole cell whatever the
   camera sees.

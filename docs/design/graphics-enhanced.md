@@ -4629,7 +4629,9 @@ physical light loop (lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`), and every
 surface takes the light loop's flat physical ambient in place of the sky's image-based light
 (physical_ibl.rs makes none in such a run). Without a pack the sky's light reaches every
 surface. Two cubes at once (the sky's for all, the room's for authored materials) are a
-follow-up.
+follow-up. The ray-traced bounce light acts in both cases, in the place of the cube's diffuse
+light and of the flat ambient, the reflections left as they are (rtgi-volume.md "Under
+Physical lighting").
 
 [design, #3827] An addition of NVForever's own for the enhanced look: not a fact about the
 original game, never a parity item, and never to be used to explain a difference from the

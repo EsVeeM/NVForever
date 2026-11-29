@@ -492,6 +492,113 @@ fn rtgi_volume_opt_in(descriptor: &mut RenderPipelineDescriptor, surface: &NifSu
     }
 }
 
+/// The shader def of the RT effects' pipeline-cache spike (nvforever `rt_shadows`, slice S1a of
+/// the RT lamp shadows, docs/design/rt-shadows.md): nif_material.wesl then enables ray queries,
+/// declares the view's top level structure (group 0, binding 51) and draws, instead of the
+/// surface, the colour of a ray's answer against a one-triangle structure: [`RT_SPIKE_HIT`]
+/// where the ray is aimed at the triangle, [`RT_SPIKE_MISS`] where away from it, by 64-pixel
+/// squares of the screen. Behind the developer aid alone; every RT def begins with bevy_render's
+/// `RAY_QUERY_DEF_PREFIX`, so the pipeline list holds such recipes back where rays are off.
+pub const RT_SPIKE_DEF: &str = "NVF_RT_SPIKE";
+/// The spike's colours, before the frame's post-processing (pure green, pure magenta).
+pub const RT_SPIKE_HIT: [f32; 3] = [0.0, 1.0, 0.0];
+pub const RT_SPIKE_MISS: [f32; 3] = [1.0, 0.0, 1.0];
+
+/// The run's RT spike switch ([`set_rt_spike`]).
+static RT_SPIKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Fix the run's RT spike switch before the first NIF pipeline is specialized (nvforever
+/// `rt_shadows`, from its aid's `spike` arm on a device with ray queries). Once a run.
+pub fn set_rt_spike(on: bool) {
+    let _ = RT_SPIKE.set(on);
+}
+
+/// Whether NIF main-pass pipelines of views with the RT effects' bindings get [`RT_SPIKE_DEF`].
+pub fn rt_spike() -> bool {
+    *RT_SPIKE.get_or_init(|| false)
+}
+
+/// The shader def of the RT lamp shadows (nvforever `rt_shadows`, slice S1b, its aid's `hard`
+/// arm): bevy_pbr's lamp loop, as nvforever rt_shadows/hook.rs patches it, takes the
+/// visibility of the view's slotted lamps from the view's RT pass (bindings 52-54).
+pub const RT_SHADOWS_DEF: &str = "NVF_RT_SHADOWS";
+const RT_BOUNCE_CONTACT_DEF: &str = "NVF_RT_BOUNCE_CONTACT";
+const RT_HALF_CONTACT_DEF: &str = "NVF_RT_HALF_CONTACT";
+static RT_BOUNCE_CONTACT: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+
+/// Enable the pronounced-look contact rays in eligible world pipelines for this run.
+pub fn set_rt_bounce_contact(on: bool, half: bool) {
+    let _ = RT_BOUNCE_CONTACT.set((on, half));
+}
+
+/// The run's RT lamp shadows switch ([`set_rt_shadows`]).
+static RT_SHADOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Fix the run's RT lamp shadows switch before the first NIF pipeline is specialized (nvforever
+/// `rt_shadows`, its aid's `hard` arm). Once a run.
+pub fn set_rt_shadows(on: bool) {
+    let _ = RT_SHADOWS.set(on);
+}
+
+/// Whether NIF main-pass pipelines of views with the RT effects' bindings get [`RT_SHADOWS_DEF`].
+pub fn rt_shadows() -> bool {
+    *RT_SHADOWS.get_or_init(|| false)
+}
+
+/// Whether the main-pass pipeline of a NIF surface may trace in a view with the RT effects'
+/// bindings ([`MeshPipelineKey::NVF_RT_EFFECTS`]): the surfaces that read the bounce volume
+/// ([`reads_rtgi_volume`]'s rule without its bit: opaque or alpha-tested world shapes, not
+/// blended, added, refracting, first-person, Pip-Boy or landscape ones).
+pub fn traces_rt_effects(surface: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
+    let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
+    mesh_key.contains(MeshPipelineKey::NVF_RT_EFFECTS)
+        && (blend == MeshPipelineKey::BLEND_OPAQUE || blend == MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE)
+        && !(surface.refract || surface.first_person || surface.pipboy_screen || surface.add_linear || surface.depth_write || surface.terrain_layer)
+}
+
+/// The RT defs a NIF pipeline gets where [`traces_rt_effects`], in the main pass only (never a
+/// prepass or a shadow pass, whose views have no such bindings and whose layouts are not the
+/// mesh view's): [`RT_SPIKE_DEF`] where `spike`, else [`RT_SHADOWS_DEF`] where `shadows`.
+pub fn rt_defs(surface: &NifSurfaceKey, mesh_key: MeshPipelineKey, prepass: bool, spike: bool, shadows: bool) -> &'static [&'static str] {
+    if prepass || !traces_rt_effects(surface, mesh_key) {
+        &[]
+    } else if spike {
+        &[RT_SPIKE_DEF]
+    } else if shadows {
+        &[RT_SHADOWS_DEF]
+    } else {
+        &[]
+    }
+}
+
+/// Give a pipeline its RT defs ([`rt_defs`]); none while the spike and the shadows are off
+/// ([`rt_spike`], [`rt_shadows`]).
+fn rt_effects_opt_in(descriptor: &mut RenderPipelineDescriptor, surface: &NifSurfaceKey, mesh_key: MeshPipelineKey) {
+    let prepass = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
+    let defs = rt_defs(surface, mesh_key, prepass, rt_spike(), rt_shadows());
+    if let (false, Some(fragment)) = (defs.is_empty(), descriptor.fragment.as_mut()) {
+        fragment.shader_defs.extend(defs.iter().map(|d| ShaderDefVal::from(*d)));
+        // Not under Physical lighting: the contact terms live in the display hook's light
+        // (nvforever rtgi_volume.wesl `nvf_rtgi_light`), which the physical light loop does not call.
+        if defs.contains(&RT_SHADOWS_DEF) && reads_rtgi_volume(surface, mesh_key) && !crate::authored::physical_pbr() {
+            if let Some((true, half)) = RT_BOUNCE_CONTACT.get().copied() {
+                fragment.shader_defs.push(RT_BOUNCE_CONTACT_DEF.into());
+                if half {
+                    fragment.shader_defs.push(RT_HALF_CONTACT_DEF.into());
+                }
+            }
+        }
+    }
+}
+
+/// Take the RT defs ([`rt_defs`]) from a pipeline again (the mesh terrain blend's, as
+/// [`rtgi_volume_opt_out`]).
+pub(crate) fn rt_effects_opt_out(descriptor: &mut RenderPipelineDescriptor) {
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.retain(|d| *d != ShaderDefVal::from(RT_SPIKE_DEF) && *d != ShaderDefVal::from(RT_SHADOWS_DEF) && *d != ShaderDefVal::from(RT_BOUNCE_CONTACT_DEF) && *d != ShaderDefVal::from(RT_HALF_CONTACT_DEF));
+    }
+}
+
 /// Take [`RTGI_VOLUME_DEF`] from a pipeline again (the mesh terrain blend's, whose surface is
 /// partly the landscape's: nif_surface_blend.rs).
 pub(crate) fn rtgi_volume_opt_out(descriptor: &mut RenderPipelineDescriptor) {
@@ -937,6 +1044,7 @@ impl MaterialExtension for NifSurface {
             ambient_occlusion_opt_in(descriptor, key.mesh_key);
         }
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
+        rt_effects_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor);
         } else if key.bind_group_data.depth_write && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
@@ -1540,6 +1648,48 @@ mod tests {
 
     const UPSTREAM_DEPTH: (Option<bool>, Option<CompareFunction>) = (Some(true), Some(CompareFunction::GreaterEqual));
     const EQUAL_DEPTH: (Option<bool>, Option<CompareFunction>) = (Some(false), Some(CompareFunction::Equal));
+
+    /// #3009 RT look: the RT effects' defs go to the fragment of a main-pass pipeline of a view
+    /// with their bindings, on the surfaces that trace, the spike's before the shadows'; the
+    /// blend's opt-out takes them away again.
+    #[test]
+    fn the_rt_spike_def_is_the_main_pass_fragments_alone_and_only_with_the_spike() {
+        let key = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        let bound = MeshPipelineKey::NVF_RT_EFFECTS;
+        let opaque = bound | MeshPipelineKey::BLEND_OPAQUE;
+        assert_eq!(rt_defs(&key, opaque, false, true, false), &[RT_SPIKE_DEF]);
+        assert!(rt_defs(&key, opaque, false, false, false).is_empty(), "the spike off: no def, the shader text as before");
+        assert!(rt_defs(&key, opaque, true, true, false).is_empty(), "never a prepass or a shadow pass");
+        assert!(rt_defs(&key, MeshPipelineKey::BLEND_OPAQUE, false, true, false).is_empty(), "a view without the bindings");
+        assert!(rt_defs(&key, MeshPipelineKey::NVF_RTGI_VOLUME, false, true, false).is_empty(), "the bounce volume's bit is not the RT bit");
+        assert!(rt_defs(&key, bound | MeshPipelineKey::BLEND_ALPHA, false, true, false).is_empty(), "a blended shape");
+        assert_eq!(rt_defs(&key, bound | MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE, false, true, false), &[RT_SPIKE_DEF], "an alpha-tested one");
+        for odd in [
+            NifSurfaceKey { refract: true, ..key },
+            NifSurfaceKey { first_person: true, ..key },
+            NifSurfaceKey { pipboy_screen: true, ..key },
+            NifSurfaceKey { terrain_layer: true, ..key },
+            NifSurfaceKey { depth_write: true, ..key },
+        ] {
+            assert!(rt_defs(&odd, opaque, false, true, false).is_empty(), "{odd:?}");
+        }
+        // Every RT def is held back by the pipeline list where rays are off.
+        assert!(RT_SPIKE_DEF.starts_with(bevy::render::render_resource::RAY_QUERY_DEF_PREFIX));
+        assert!(RT_SHADOWS_DEF.starts_with(bevy::render::render_resource::RAY_QUERY_DEF_PREFIX));
+        // The shadows' def: the same surfaces and passes; the spike wins where both are asked.
+        assert_eq!(rt_defs(&key, opaque, false, false, true), &[RT_SHADOWS_DEF]);
+        assert_eq!(rt_defs(&key, opaque, false, true, true), &[RT_SPIKE_DEF]);
+        assert!(rt_defs(&key, opaque, true, false, true).is_empty(), "never a prepass or a shadow pass");
+        assert!(rt_defs(&key, MeshPipelineKey::BLEND_OPAQUE, false, false, true).is_empty(), "a view without the bindings");
+        assert!(rt_defs(&NifSurfaceKey { first_person: true, ..key }, opaque, false, false, true).is_empty());
+        // The opt-out takes it away again.
+        let mut d = main_pipeline(1, None);
+        let main = d.clone();
+        d.fragment.as_mut().unwrap().shader_defs.push(RT_SPIKE_DEF.into());
+        d.fragment.as_mut().unwrap().shader_defs.push(RT_SHADOWS_DEF.into());
+        rt_effects_opt_out(&mut d);
+        assert_eq!(d, main);
+    }
 
     /// #3009: the bounce light's def goes to the fragment of a main-pass pipeline that reads the
     /// volume, once, and to nothing else; the blend's opt-out leaves the descriptor as it was.

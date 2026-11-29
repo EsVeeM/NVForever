@@ -186,10 +186,12 @@ after `resolution`: a list, so before the switch `borderless`), #3783's `occlusi
 (Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3843's
 `localized-dt-dr` (Gameplay › Combat), `physical-pbr` (Lighting and Effects, after
 `night-sky-detail`; read at the next start), #4690's `tonemap-preset` (after
-`physical-pbr`, a list of the presets found at the start), and #3009's ray-traced row
-`rt-bounce-light`
+`physical-pbr`, a list of the presets found at the start), and #3009's ray-traced rows
+`rt-bounce-light`, `rt-bounce-look` and `rt-lamp-shadows`
 (after `physical-pbr`, before `tonemap-preset`; off in every preset, read at the next start;
-greyed while Physical lighting is on, a rule on a switch's choice `Off`; greyed with a short reason
+the last two greyed while the bounce light is off, the lamp shadows
+while Physical lighting is on, a rule on a switch's choice `Off` (the look acts in both lightings: under Physical
+lighting it sets the bounce's gain); each greyed with a short reason
 while it is off and the device refused its feature in this run (on, it stays live so it can be
 turned off, the reason in its note), `engine/nvforever/src/rt_settings.rs`), split screen's `split-layout`
 (Display › Screen, after `borderless`; greyed while Co-op is off), and the Pip-Boy glance's

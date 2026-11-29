@@ -59,7 +59,8 @@ const LAYOUT_BIT: MeshPipelineViewLayoutKey = MeshPipelineViewLayoutKey::NVF_RTG
 #[test]
 fn the_bit_is_the_last_flag_and_the_packed_fields_hold() {
     assert_eq!((BIT.bits(), LAYOUT_BIT.bits()), (1 << 30, 1 << 20));
-    assert_eq!(MeshPipelineKey::LAST_FLAG, BIT);
+    // The RT effects' bit (rt_shadows.rs, #3009 RT look S1a) came after it and is the last flag since.
+    assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_RT_EFFECTS);
     assert_eq!(((BIT.bits() << 1) - 1) & MeshPipelineKey::ALL_RESERVED_BITS.bits(), 0, "flags below the fields");
     assert_eq!((BIT | MeshPipelineKey::ALL_RESERVED_BITS).bits() & BaseMeshPipelineKey::all().bits(), 0, "the mesh's own bits");
     assert_eq!(MeshPipelineKey::all().bits() & BaseMeshPipelineKey::all().bits(), MeshPipelineKey::MORPH_TARGETS.bits());
@@ -155,7 +156,12 @@ fn the_bit_adds_three_bindings_and_nothing_else() {
 /// the share over all of it. The module is valid by itself, with four reads.
 #[test]
 fn the_light_is_the_approved_one() {
-    let wesl = unix_lines(include_str!("../rtgi_volume.wesl"));
+    let source = unix_lines(include_str!("../rtgi_volume.wesl"));
+    let contact = resolve_known(&source, &[("NVF_RT_BOUNCE_CONTACT", true)]);
+    let guard = contact.find("&& any(bounce > vec3(0.0)) {").unwrap();
+    let sample = contact.find("bounce *= nvf_overhead_visibility(p, g);").unwrap();
+    assert!(contact.find("var bounce = nvf_rtgi.light.y * read.e * occlusion;").unwrap() < guard && guard < sample);
+    let wesl = resolve_known(&source, &[("NVF_RT_BOUNCE_CONTACT", false)]);
     let module = naga::front::wgsl::parse_str(&wesl).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&wesl)));
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(wesl.matches("textureSampleLevel(").count(), 4);
@@ -167,6 +173,11 @@ fn the_light_is_the_approved_one() {
         "let slab = vec3(0.0, 0.0, nvf_rtgi.atlas.w);",
         "let w = 1.0 / max(c0.a, nvf_rtgi.fit.z);",
         "let e = max(w * (c0.rgb + cx.rgb * n.x + cy.rgb * n.y + cz.rgb * n.z), vec3(0.0));",
+        "if nvf_rtgi.direction > 0.0 {",
+        "let mean = max(w * c0.rgb, vec3(0.0));",
+        "let delta = nvf_rtgi_luminance(e - mean) / max(nvf_rtgi_luminance(mean), 1e-4);",
+        "let gain = 1.0 + nvf_rtgi.direction * clamp(delta, -0.5, 0.5);",
+        "return NvfRtgiRead(e * gain, w * cx.a);",
         "return NvfRtgiRead(e, w * cx.a);",
         "return pow(max(x, vec3(0.0)), vec3(2.2));",
         "dot(x, vec3(0.2126, 0.7152, 0.0722));",
@@ -187,6 +198,37 @@ fn the_light_is_the_approved_one() {
         assert!(at > last, "in this order: {line}");
         last = at;
     }
+}
+
+/// The light under Physical lighting as designed (docs/design/rtgi-volume.md "Under Physical
+/// lighting"), statement by statement: the cube's light as the stock, the volume's support up to
+/// the thin support times the share, the bounce with the gain alone, the cube's light exactly at
+/// share 0, else the floor and the bounce on the albedo in the light before the exposure.
+#[test]
+fn the_physical_light_is_the_designed_one() {
+    let source = unix_lines(include_str!("../rtgi_volume.wesl"));
+    let wesl = resolve_known(&source, &[("NVF_RT_BOUNCE_CONTACT", false)]);
+    let body = block_after(&wesl, "fn nvf_rtgi_physical(");
+    let mut last = 0;
+    for line in [
+        "let stock = cube * occlusion;",
+        "let read = nvf_rtgi_at(p, n, to_view);",
+        "let here = min(nvf_rtgi_support / nvf_rtgi.fit.z, 1.0) * nvf_rtgi.light.z;",
+        "let bounce = nvf_rtgi.physical.y * read.e * occlusion;",
+        "if !(here > 0.0) {
+        return stock;
+    }",
+        "return mix(stock, nvf_rtgi.physical.x * stock + albedo * bounce / max(exposure, 1e-6), here);",
+    ] {
+        assert_eq!(body.matches(line).count(), 1, "{line}");
+        let at = body.find(line).unwrap();
+        assert!(at >= last, "in this order: {line}");
+        last = at;
+    }
+    assert!(!body.contains("nvf_rtgi.light.x") && !body.contains("nvf_rtgi.light.y") && !body.contains("nvf_rtgi.fit.x") && !body.contains("nvf_rtgi.fit.y") && !body.contains("nvf_rtgi.fit.w"), "none of the display fit's constants");
+    let read = block_after(&wesl, "fn nvf_rtgi_read(");
+    assert!(read.find("nvf_rtgi_support = 0.0;").unwrap() < read.find("if !(all(q > vec3(-1.0))").unwrap(), "no support outside the shell");
+    assert_eq!(read.matches("nvf_rtgi_support = c0.a;").count(), 1);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -380,8 +422,16 @@ fn the_hook_undone_is_the_input_and_each_variant_resolves() {
             let with = |rtgi: bool| {
                 let mut all = known.to_vec();
                 all.push((RTGI_VOLUME_DEF, rtgi));
+                all.push(("NVF_RT_BOUNCE_CONTACT", false));
                 resolve_known(&hooked, &all)
             };
+            let mut contact_defs = known.to_vec();
+            contact_defs.extend([(RTGI_VOLUME_DEF, true), ("NVF_RT_BOUNCE_CONTACT", true)]);
+            let contact = resolve_known(&hooked, &contact_defs);
+            let local = block_after(&contact, "fn nvf_apply_pbr_lighting(");
+            assert_eq!(local.matches("direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * ").count(), 1);
+            assert!(!local.contains("nvf_overhead_visibility("), "bounce contact is evaluated inside the volume read's lighting function");
+            assert!(local.contains("nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion,"));
             let off = with(false);
             assert_eq!(code_lines(&off), code_lines(&resolve_known(&input, &known)), "ao {ao} sun {sun}");
             assert!(!code(&off).contains("nvf_rtgi"));
@@ -415,6 +465,189 @@ fn a_missing_or_doubled_line_leaves_the_source_alone() {
     assert!(hook_patched(&vendored("pbr_functions.wesl")).is_none(), "not without the display-value sum");
     let display = crate::lights::display_patched(&vendored("pbr_functions.wesl")).unwrap();
     assert!(hook_patched(&crate::sun_visibility::hook_patched(&display).unwrap()).is_none(), "nor without the ambient occlusion's hook");
+}
+
+/// `pbr_functions` as lights.rs has it under Physical lighting before the physical hook (the
+/// physical light loop, then the sun visibility's hook; no ambient occlusion's), and after it.
+fn physically_hooked() -> (String, String) {
+    let physical = crate::lights::physical_patched(&vendored("pbr_functions.wesl")).expect("physical patch applies");
+    let sun = crate::sun_visibility::hook_patched(&physical).expect("sun hook applies after the physical patch");
+    let hooked = physical_hook_patched(&sun).expect("the physical RTGI volume hook applies");
+    (sun, hooked)
+}
+
+/// Under Physical lighting without the reflection gate: the chain applies without the ambient
+/// occlusion's hook, each line it adds is there once, the cube's diffuse line and the flat
+/// ambient's are kept word for word without the def and replaced with it, the flat ambient of a
+/// view whose environment map has no cube is left alone (the cube's line runs before it there),
+/// F8's views come at the end, and the reflection gate still applies after it.
+#[test]
+fn the_physical_hook_applies_and_each_variant_resolves() {
+    let (input, hooked) = physically_hooked();
+    assert_ne!(input, hooked);
+    assert!(!input.contains("@if(NVF_AMBIENT_OCCLUSION) import "), "no ambient occlusion's hook under Physical lighting");
+    let back = PHYSICAL_HOOK_EDITS.iter().fold(hooked.clone(), |text, (line, hooked)| text.replacen(hooked, line, 1));
+    assert_eq!(back, input);
+    assert!(PHYSICAL_DIFFUSE_LINE_HOOKED.starts_with(&format!("    @if(!NVF_RTGI_VOLUME)
+{PHYSICAL_DIFFUSE_LINE}")), "the line kept word for word");
+    assert!(PHYSICAL_FLAT_LINE_HOOKED.starts_with(&format!("            @if(!NVF_RTGI_VOLUME)
+{PHYSICAL_FLAT_LINE}")), "the flat ambient's line kept word for word");
+    for (_, added) in PHYSICAL_HOOK_EDITS {
+        assert_eq!(hooked.matches(added).count(), 1, "{added:?}");
+    }
+    assert_eq!(hooked.matches("nvf_rtgi_physical(environment_light.diffuse, diffuse_color, nvf_ibl_diff_ao, view_bindings::view.exposure, in.world_position.xyz, in.N, in.V)").count(), 1);
+    assert_eq!(hooked.matches("nvf_rtgi_physical(diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6), diffuse_color * (diffuse_occlusion * nvf_w.x), vec3(1.0),").count(), 1);
+    assert_eq!(hooked.matches(PHYSICAL_CUBELESS_LINE).count(), 1, "the cubeless view's flat ambient is not taken without the gate");
+    assert!(!hooked.contains("nvf_rtgi_physical(diffuse_color * nvf_env_fallback_lin"));
+    assert_eq!(hooked.matches("environment_light.specular * nvf_ibl_spec_ao;").count(), 1, "the specular line is not touched");
+    assert!(!hooked.contains("nvf_rtgi_light(") && !hooked.contains("nvf_ao_"), "no display-value or ambient occlusion names");
+    for sun in [false, true] {
+        let known = [("NVF_SUN_VISIBILITY", sun)];
+        let with = |rtgi: bool| resolve_known(&hooked, &[known[0], (RTGI_VOLUME_DEF, rtgi)]);
+        let off = with(false);
+        assert_eq!(code_lines(&off), code_lines(&resolve_known(&input, &known)), "sun {sun}: the stock text without the def");
+        assert!(!code(&off).contains("nvf_rtgi"));
+        let on = with(true);
+        assert!(balanced(&on));
+        let lighting = block_after(&on, "fn nvf_apply_pbr_lighting(");
+        assert_eq!(lighting.matches("indirect_light += environment_light.diffuse * nvf_ibl_diff_ao;").count(), 0, "sun {sun}: the cube's line replaced");
+        assert_eq!(lighting.matches(PHYSICAL_FLAT_LINE.trim()).count(), 0, "sun {sun}: the flat ambient's line replaced");
+        assert_eq!(lighting.matches(PHYSICAL_CUBELESS_LINE.trim()).count(), 1, "sun {sun}: the cubeless view's line kept");
+        assert_eq!(lighting.matches("indirect_light += nvf_rtgi_physical(").count(), 1, "sun {sun}: one bounce line on the cube");
+        assert_eq!(lighting.matches("nvf_rtgi_physical(").count(), 2, "sun {sun}: and one on the flat ambient");
+        let at = |s: &str| lighting.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("let nvf_ambient_lin = ") < at("nvf_rtgi_physical(diffuse_color * nvf_ambient_lin"), "sun {sun}");
+        let at = |s: &str| lighting.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("let nvf_ibl_diff_ao = ") < at("nvf_rtgi_physical(") && at("nvf_rtgi_physical(") < at("environment_light.specular * nvf_ibl_spec_ao"));
+        let post = block_after(&on, "fn main_pass_post_lighting_processing(");
+        assert_eq!(post.matches("output_color = nvf_rtgi_view(output_color);").count(), 1, "sun {sun}: one view");
+        let at = |s: &str| post.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("output_color = nvf_rtgi_view(output_color);") < at("output_color = premultiply_alpha("));
+    }
+    // lights.rs does not make both (with the gate it makes `PHYSICAL_GATED_HOOK_EDITS`), but the
+    // gate's anchors are untouched by the hook.
+    let gated = crate::lights::reflection_gate::gate_patched(&hooked).expect("the reflection gate applies after the physical hook");
+    assert_eq!(gated.matches("nvf_rtgi_physical(").count(), 2);
+}
+
+#[test]
+fn a_missing_or_doubled_physical_line_leaves_the_source_alone() {
+    let (input, _) = physically_hooked();
+    for (line, _) in PHYSICAL_HOOK_EDITS {
+        assert_eq!(input.matches(line).count(), 1, "{line:?}");
+        assert!(physical_hook_patched(&input.replacen(line, "", 1)).is_none(), "missing {line:?}");
+        assert!(physical_hook_patched(&format!("{input}{line}")).is_none(), "twice {line:?}");
+    }
+    assert!(physical_hook_patched(&vendored("pbr_functions.wesl")).is_none(), "not without the physical light loop");
+    let (display, _) = hooked();
+    assert!(physical_hook_patched(&display).is_none(), "not on the display-value sum");
+    assert!(hook_patched(&input).is_none(), "nor the display hook on the physical loop");
+}
+
+/// `pbr_functions` as lights.rs has it under Physical lighting with the reflection gate before
+/// the gated physical hook (the physical light loop, the sun visibility's hook), after it, and
+/// after the gate (what the game stores).
+fn physically_gated_hooked() -> (String, String, String) {
+    let physical = crate::lights::physical_patched(&vendored("pbr_functions.wesl")).expect("physical patch applies");
+    let sun = crate::sun_visibility::hook_patched(&physical).expect("sun hook applies after the physical patch");
+    let hooked = physical_gated_hook_patched(&sun).expect("the gated physical RTGI volume hook applies");
+    let gated = crate::lights::reflection_gate::gate_patched(&hooked).expect("the reflection gate applies after the gated physical hook");
+    (sun, hooked, gated)
+}
+
+/// Under Physical lighting with the reflection gate (authored reflections on, the default):
+/// undone, the hook gives back its input; each line it replaces (the cube's diffuse, the flat
+/// ambient of a view whose environment map has no cube, the flat ambient without an environment
+/// map) is kept word for word without the def; the gate applies after it and gives the same text
+/// as the hook made after the gate; with the def off the composed text is the gated text without
+/// the hook; with it each of the three lines goes through `nvf_rtgi_physical` in the block its
+/// surfaces reach (the cube's on an opted-in fragment with a reflection weight, the cubeless one
+/// on an opted-in fragment, the flat one on any other); the specular line is untouched; F8's
+/// views come at the end.
+#[test]
+fn the_gated_physical_hook_applies_and_each_variant_resolves() {
+    use crate::lights::reflection_gate::{gate_patched, ungated_blocks};
+    let (input, hooked, gated) = physically_gated_hooked();
+    assert_ne!(input, hooked);
+    let back = PHYSICAL_GATED_HOOK_EDITS.iter().fold(hooked.clone(), |text, (line, hooked)| text.replacen(hooked, line, 1));
+    assert_eq!(back, input);
+    for (line, replaced) in [
+        (PHYSICAL_DIFFUSE_LINE, PHYSICAL_DIFFUSE_LINE_HOOKED),
+        (PHYSICAL_CUBELESS_LINE, PHYSICAL_CUBELESS_LINE_HOOKED),
+        (PHYSICAL_FLAT_LINE, PHYSICAL_FLAT_LINE_HOOKED),
+    ] {
+        let indent = &line[..line.len() - line.trim_start().len()];
+        assert!(replaced.starts_with(&format!("{indent}@if(!NVF_RTGI_VOLUME)\n{line}")), "kept word for word: {line:?}");
+        assert!(PHYSICAL_GATED_HOOK_EDITS.contains(&(line, replaced)), "{line:?}");
+    }
+    for (_, added) in PHYSICAL_GATED_HOOK_EDITS {
+        assert_eq!(hooked.matches(added).count(), 1, "{added:?}");
+        assert!(!added.contains("ENVIRONMENT_MAP"), "nothing under a condition the gate rewrites: {added:?}");
+    }
+    // The gate: every block behind the opt-in, its anchors untouched, the same text in either
+    // order, and undoing the hook on the stored text gives the gate's text without it.
+    let stock = gate_patched(&input).expect("the reflection gate applies without the hook");
+    assert!(ungated_blocks(&gated).is_empty());
+    assert_eq!(physical_gated_hook_patched(&stock).as_deref(), Some(gated.as_str()), "the hook made after the gate");
+    let undone = PHYSICAL_GATED_HOOK_EDITS.iter().fold(gated.clone(), |text, (line, hooked)| text.replacen(hooked, line, 1));
+    assert_eq!(undone, stock);
+    assert_eq!(gated.matches("indirect_light += environment_light.specular * nvf_ibl_spec_ao;").count(), 1, "the specular line is not touched");
+    assert!(!gated.contains("nvf_rtgi_light(") && !gated.contains("nvf_ao_"), "no display-value or ambient occlusion names");
+    for sun in [false, true] {
+        let known = [("NVF_SUN_VISIBILITY", sun)];
+        let with = |rtgi: bool| resolve_known(&gated, &[known[0], (RTGI_VOLUME_DEF, rtgi)]);
+        let off = with(false);
+        assert_eq!(code_lines(&off), code_lines(&resolve_known(&stock, &known)), "sun {sun}: the gated text without the def");
+        assert!(!code(&off).contains("nvf_rtgi"));
+        let on = with(true);
+        assert!(balanced(&on));
+        let lighting = block_after(&on, "fn nvf_apply_pbr_lighting(");
+        for line in [PHYSICAL_DIFFUSE_LINE, PHYSICAL_CUBELESS_LINE, PHYSICAL_FLAT_LINE] {
+            assert_eq!(lighting.matches(line.trim()).count(), 0, "sun {sun}: replaced {line:?}");
+        }
+        assert_eq!(lighting.matches("nvf_rtgi_physical(").count(), 3, "sun {sun}: three bounce lines");
+        // The cube's line: an opted-in fragment with a reflection weight.
+        let cube = block_after(lighting, "@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT) {\n    if specular_occlusion > 0.0 {");
+        assert_eq!(cube.matches("indirect_light += nvf_rtgi_physical(environment_light.diffuse, diffuse_color, nvf_ibl_diff_ao,").count(), 1, "sun {sun}");
+        assert_eq!(cube.matches("indirect_light += environment_light.specular * nvf_ibl_spec_ao;").count(), 1, "sun {sun}");
+        // The flat ambient's lines, in the world view's weights.
+        let world = block_after(lighting, "    if nvf_display {\n        let nvf_w = ");
+        let cubeless = block_after(world, "@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT) {");
+        assert!(cubeless.contains("if (view_bindings::light_probes.view_cubemap_index < 0) {"), "sun {sun}");
+        assert_eq!(cubeless.matches("indirect_light += nvf_rtgi_physical(diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6), diffuse_color * (diffuse_occlusion * nvf_w.x), vec3(1.0),").count(), 1, "sun {sun}");
+        let flat = block_after(world, "@if(!ENVIRONMENT_MAP || !NVF_PBR_REFLECT) {");
+        assert_eq!(flat.matches("indirect_light = indirect_light * nvf_w.x + nvf_rtgi_physical(diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6), diffuse_color * (diffuse_occlusion * nvf_w.x), vec3(1.0),").count(), 1, "sun {sun}");
+        let at = |s: &str| world.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("let nvf_env_fallback_lin = ") < at("nvf_rtgi_physical(diffuse_color * nvf_env_fallback_lin"));
+        assert!(at("let nvf_ambient_lin = ") < at("nvf_rtgi_physical(diffuse_color * nvf_ambient_lin"));
+        let post = block_after(&on, "fn main_pass_post_lighting_processing(");
+        assert_eq!(post.matches("output_color = nvf_rtgi_view(output_color);").count(), 1, "sun {sun}: one view");
+        let at = |s: &str| post.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("output_color = nvf_rtgi_view(output_color);") < at("output_color = premultiply_alpha("));
+    }
+    // What keeps the cube's line and the cubeless one apart behind the gate (hook.rs
+    // `PHYSICAL_GATED_HOOK_EDITS`): the NIF fragment's reflection weight is 0 in a view without a
+    // cube of its own, so the cube's block (`if specular_occlusion > 0.0`) is skipped wherever the
+    // cubeless line runs.
+    let nif = std::fs::read_to_string(format!("{}/../nvf-assets/src/nif_material.wesl", env!("CARGO_MANIFEST_DIR"))).expect("nif_material.wesl");
+    assert_eq!(
+        nif.matches("let reflect_weight = select(0.0, reflect_share * pbr_input.diffuse_occlusion.x, surface.emissive_rule.w > 0.5 && nvf_view_has_cube());").count(),
+        1,
+        "the reflection weight still needs the view's own cube"
+    );
+}
+
+#[test]
+fn a_missing_or_doubled_gated_physical_line_leaves_the_source_alone() {
+    let (input, _, _) = physically_gated_hooked();
+    for (line, _) in PHYSICAL_GATED_HOOK_EDITS {
+        assert_eq!(input.matches(line).count(), 1, "{line:?}");
+        assert!(physical_gated_hook_patched(&input.replacen(line, "", 1)).is_none(), "missing {line:?}");
+        assert!(physical_gated_hook_patched(&format!("{input}{line}")).is_none(), "twice {line:?}");
+    }
+    assert!(physical_gated_hook_patched(&vendored("pbr_functions.wesl")).is_none(), "not without the physical light loop");
+    let (display, _) = hooked();
+    assert!(physical_gated_hook_patched(&display).is_none(), "not on the display-value sum");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -538,7 +771,7 @@ fn with_the_def_the_nif_fragment_reads_the_volume() {
         let uniform = module.global_variables.iter().find(|(_, g)| g.binding.as_ref().is_some_and(|b| (b.group, b.binding) == OURS[0])).expect("the uniform").1;
         let naga::TypeInner::Struct { members, span } = &module.types[uniform.ty].inner else { panic!("a struct") };
         assert_eq!(u64::from(*span), RtgiVolumeUniform::min_size().get());
-        assert_eq!(members.iter().map(|m| (m.name.as_deref().unwrap_or(""), m.offset)).collect::<Vec<_>>(), [("origin", 0), ("dimensions", 16), ("atlas", 32), ("fit", 48), ("light", 64)]);
+        assert_eq!(members.iter().map(|m| (m.name.as_deref().unwrap_or(""), m.offset)).collect::<Vec<_>>(), [("origin", 0), ("dimensions", 16), ("atlas", 32), ("fit", 48), ("light", 64), ("direction", 80), ("physical", 96)]);
     };
     let coverage: [&[&'static str]; 4] = [&[], &["MAY_DISCARD"], &["MAY_DISCARD", "SOFT_EDGES", "DEPTH_PREPASS"], &["MAY_DISCARD", "PREPASS_COVERAGE", "DEPTH_PREPASS"]];
     for i in 0..8 {

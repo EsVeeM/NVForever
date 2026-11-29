@@ -17,7 +17,7 @@ mod translucent;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Observed {
     pub instances: Vec<Seen>,
-    /// Emissive blended shapes. These never become ray geometry.
+    /// Emissive blended shapes. These never become ray geometry or RT-effect parts.
     pub emissive_blends: Vec<Seen>,
     pub meshes: Vec<MeshSeen>,
     /// Their textures are indices into `textures`.
@@ -29,13 +29,80 @@ pub(crate) struct Observed {
     pub rooms: Vec<Room>,
 }
 
-/// A drawn shape: its reference, mesh, material and place.
+/// A drawn shape: its reference, mesh, material and place, and what the capture saw of it beside
+/// (its entity, whether it is a light's fixture, what may move it).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seen {
     pub reference: u32,
     pub mesh: usize,
     pub material: usize,
     pub world_from_local: [[f32; 4]; 3],
+    pub part: PartSeen,
+}
+
+/// What may move a drawn shape while the visit lasts, as the capture and the records tell; the RT
+/// effects take such shapes out of their static copy of the room and place them anew as they move
+/// (rt_shadows/split.rs) [design]. The bounce light's room takes every shape alike: none of this
+/// changes its scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Moves {
+    #[default]
+    No,
+    /// Under a door that opens in place (doors.rs `DoorRig`: a DOOR reference without XTEL whose
+    /// model has "Open" and "Close" sequences, posed whenever its state changes).
+    Door,
+    /// Under another rig whose nodes are posed while the game runs: an activator's sequences
+    /// (activators.rs), a swing trap (swing_traps.rs), a wreck's loose parts (wrecks.rs), a group a
+    /// script plays (object_anims.rs), an idle (nvf_assets `Playing`).
+    Rig,
+    /// The reference's collision is one dynamic body, which physics moves (nvf_play phys.rs: placed
+    /// clutter, `placed_dynamic`; a dropped item, `created` with a dynamic body).
+    Physics,
+    /// The reference's base is a record a reference can pick up (world.rs `is_item`): taken, it goes.
+    Item,
+}
+
+/// What the capture saw of a shape beside its surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PartSeen {
+    pub entity: bevy::prelude::Entity,
+    pub reference: u32,
+    /// A light fixture's shape (light_shadows.rs `LightFixture`: a lamp's model or a light's own).
+    pub fixture: bool,
+    pub moves: Moves,
+    /// The reference's base is a DOOR record (told on the worker).
+    pub door: bool,
+}
+
+impl Default for PartSeen {
+    fn default() -> PartSeen {
+        PartSeen { entity: bevy::prelude::Entity::PLACEHOLDER, reference: 0, fixture: false, moves: Moves::No, door: false }
+    }
+}
+
+/// What may move a shape, as the capture sees it: a rig above it first, then physics (one dynamic
+/// body), then a reference made while the game runs (its FormID from `fnv_sim::FormId::FIRST_DYNAMIC`,
+/// a dropped or placed item that has no placement record and may be taken; nvf_play dropped.rs).
+pub(crate) fn moves_of(rig: Moves, physics: bool, reference: u32) -> Moves {
+    if rig != Moves::No {
+        rig
+    } else if physics {
+        Moves::Physics
+    } else if reference >= fnv_sim::FormId::FIRST_DYNAMIC.0 {
+        Moves::Item
+    } else {
+        Moves::No
+    }
+}
+
+/// A shape of the room as the RT effects take it, one an instance of the scene, in its order: what
+/// the capture saw ([`PartSeen`]; an item by its record), where it was then, and its mesh's box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Part {
+    pub seen: PartSeen,
+    pub world_from_local: [[f32; 4]; 3],
+    /// The mesh's corners' box in its own space (none for a mesh without corners).
+    pub local_box: Option<([f32; 3], [f32; 3])>,
 }
 
 /// Where a drawn mesh's arrays are had from.
@@ -74,6 +141,15 @@ pub(crate) trait Files {
     fn texture(&self, from: &ImageSource, drawn: &Drawn, tested: bool) -> Result<Texture, Lost>;
     /// Whether a placed reference's base is an actor or a creature.
     fn actor(&self, reference: u32) -> bool;
+    /// Whether a placed reference's base is an item a reference can pick up (the RT effects' parts
+    /// alone; nothing of the bounce light's scene).
+    fn takeable(&self, _reference: u32) -> bool {
+        false
+    }
+    /// Whether a placed reference's base is a DOOR record (the RT effects' door check alone).
+    fn door(&self, _reference: u32) -> bool {
+        false
+    }
 }
 
 /// [design] The most of what is put together, each looked at before the work it bounds; the
@@ -89,11 +165,14 @@ pub(crate) struct Limits {
     pub triangles: usize,
     /// Arrays and texels.
     pub bytes: usize,
+    /// The RT effects' parts are made (their aid's hard arm): the records asked and the meshes'
+    /// boxes found; else `Collected::parts` is empty and none of that work is done.
+    pub parts: bool,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { instances: 20_000, files: 4096, textures: 4096, lamps: 4096, rooms: 1024, triangles: 1_000_000, bytes: 64 << 20 }
+        Limits { instances: 20_000, files: 4096, textures: 4096, lamps: 4096, rooms: 1024, triangles: 1_000_000, bytes: 64 << 20, parts: false }
     }
 }
 
@@ -152,6 +231,8 @@ pub(crate) struct Collected {
     pub rooms: Vec<Room>,
     pub seeds: Seeds,
     pub tally: Tally,
+    /// Of each of the scene's instances, in its order, the shape as the RT effects take it.
+    pub parts: Vec<Part>,
 }
 
 /// The shapes wanted of one file by block: name and drawn box.
@@ -378,17 +459,28 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
     let material_number = |m: usize| material_keys.binary_search_by(|(k, _)| k.cmp(&MaterialKey::of(&renumbered(m)))).expect("a key of its own");
     let materials: Vec<Material> = material_keys.iter().map(|(_, m)| renumbered(*m)).collect();
 
-    // Instances by reference, mesh, place and material; equal ones both stay.
-    let mut instances: Vec<(u32, Instance)> = Vec::with_capacity(kept.len());
+    // Instances by reference, mesh, place and material; equal ones both stay. Each keeps what the
+    // capture saw of its shape beside it, for the RT effects (an item by its record, each reference
+    // asked once); none of that is in the order or the scene.
+    let mut records: BTreeMap<u32, (bool, bool)> = BTreeMap::new();
+    let mut instances: Vec<(u32, Instance, PartSeen)> = Vec::with_capacity(kept.len());
     for (n, s) in kept.iter().enumerate() {
         go_on(n, cancel)?;
-        instances.push((s.reference, Instance { mesh: numbers[s.mesh].expect("used"), material: material_number(s.material), world_from_local: s.world_from_local }));
+        let mut part = s.part;
+        if limits.parts {
+            let (item, door) = *records.entry(s.reference).or_insert_with(|| (files.takeable(s.reference), files.door(s.reference)));
+            if part.moves == Moves::No && item {
+                part.moves = Moves::Item;
+            }
+            part.door = door;
+        }
+        instances.push((s.reference, Instance { mesh: numbers[s.mesh].expect("used"), material: material_number(s.material), world_from_local: s.world_from_local }, part));
     }
-    instances.sort_by_key(|(r, i)| (*r, i.mesh, all_bits(i.world_from_local.iter().flatten()), i.material));
+    instances.sort_by_key(|(r, i, _)| (*r, i.mesh, all_bits(i.world_from_local.iter().flatten()), i.material));
     tally.emitters = materials.iter().filter(|m| m.emits()).count();
     tally.with_glow = materials.iter().filter(|m| m.emits() && m.glow.is_some()).count();
-    tally.emitting_shapes = instances.iter().filter(|(_, i)| materials[i.material].emits()).count();
-    tally.triangles = instances.iter().map(|(_, i)| meshes[i.mesh].indices.len() / 3).sum();
+    tally.emitting_shapes = instances.iter().filter(|(_, i, _)| materials[i.material].emits()).count();
+    tally.triangles = instances.iter().map(|(_, i, _)| meshes[i.mesh].indices.len() / 3).sum();
     most("triangles", tally.triangles, limits.triangles)?;
 
     // The light and the rooms, each by all that the solver sees of it.
@@ -397,7 +489,8 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
     rooms.sort_by_key(|r| (all_bits(&r.center.0), all_bits(r.axes.iter().flat_map(|a| &a.0)), all_bits(&r.half)));
 
     let seeds = Seeds::of(Floor::new(&floor, &rooms, &FloorLimits::default(), cancel).map_err(stop)?);
-    let scene = SceneInput { meshes, instances: instances.into_iter().map(|(_, i)| i).collect(), materials, textures: texture_list };
+    let parts = if limits.parts { parts_of(&instances, &meshes, &seen.meshes, &numbers) } else { Vec::new() };
+    let scene = SceneInput { meshes, instances: instances.into_iter().map(|(_, i, _)| i).collect(), materials, textures: texture_list };
     let emission_samples = translucent::sample(&seen, files, &mut tally, cancel)?;
     if !emission_samples.is_empty() || tally.translucent_dropped > 0 {
         bevy::log::info!(
@@ -405,7 +498,43 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
             tally.translucent_samples, tally.translucent_sources, tally.translucent_dropped,
         );
     }
-    Ok(Collected { scene, emission_samples, light, lamps, floor, rooms, seeds, tally })
+    Ok(Collected { scene, emission_samples, light, lamps, floor, rooms, seeds, tally, parts })
+}
+
+/// A mesh's box in its own space: least and greatest corner.
+type LocalBox = ([f32; 3], [f32; 3]);
+
+/// Each instance's part (the RT effects'), with its mesh's box found once a mesh: a file's block's from
+/// its drawn box, which the read arrays match bit for bit (`Files::meshes` refuses one that does not),
+/// with no scan; a copied mesh's by one scan of its corners.
+fn parts_of(instances: &[(u32, Instance, PartSeen)], meshes: &[Mesh], seen: &[MeshSeen], numbers: &[Option<usize>]) -> Vec<Part> {
+    // Per mesh: not found yet (None), or found: its box, if it has one.
+    let mut boxes: Vec<Option<Option<LocalBox>>> = vec![None; meshes.len()];
+    for (m, s) in seen.iter().enumerate() {
+        if let (Some(n), MeshSeen::Block { drawn: Some(d), .. }) = (numbers[m], s) {
+            boxes[n].get_or_insert(Some((bevy::math::Vec3::from(d.min).to_array(), bevy::math::Vec3::from(d.max).to_array())));
+        }
+    }
+    instances
+        .iter()
+        .map(|(_, i, seen)| {
+            let local_box = *boxes[i.mesh].get_or_insert_with(|| local_box(&meshes[i.mesh]));
+            Part { seen: *seen, world_from_local: i.world_from_local, local_box }
+        })
+        .collect()
+}
+
+/// The box of a mesh's corners in its own space; none without corners or with one that is no number.
+pub(crate) fn local_box(m: &Mesh) -> Option<([f32; 3], [f32; 3])> {
+    let first = *m.positions.first()?;
+    let (mut lo, mut hi) = (first, first);
+    for p in &m.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    lo.iter().chain(&hi).all(|c| c.is_finite()).then_some((lo, hi))
 }
 
 /// The light as the solver takes it, in one order that does not depend on the order it was seen
@@ -419,7 +548,7 @@ pub(crate) fn light_of(ambient: [f32; 3], mut lamps: Vec<LampSeen>, mut directio
     });
     let lit = lamps.iter().map(|l| Lamp { position: V3(l.position), display: V3(l.display), range: l.range, cone: l.cone.map(|(d, inner, outer)| Cone::new(V3(d), inner, outer)) }).collect();
     directionals.sort_by_key(|d| (all_bits(&d.to_source.0), all_bits(&d.display.0)));
-    (LightState { ambient: V3(ambient), directionals, lamps: lit, source: nvf_rtgi::Source::Display }, lamps)
+    (LightState { ambient: V3(ambient), directionals, lamps: lit, source: crate::rtgi_volume::light_source() }, lamps)
 }
 
 /// A texture's order: its file, usage, colour space, both wrap axes and its levels.

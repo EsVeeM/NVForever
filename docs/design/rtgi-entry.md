@@ -5,9 +5,8 @@ loading screen, so that the room is lit on its first frame; a room not solved in
 faded in ([Late admission](#late-admission)). All of it is home-grown, an engineering
 choice, none of it a claim about the original game, which has no bounce light. **Off unless asked
 for**: the Graphics row Ray-traced bounce light (`rt-bounce-light`, off in every preset, read at
-the start; with it live updates and the Pip-Boy light's full transient lane:
-`engine/nvforever/src/rt_settings.rs`; not under Physical lighting, where the row is greyed and
-the entry not made, `entry.rs` `wanted_of`) turns it on, or in a build with the
+the start; with it live updates and the Pip-Boy light's full transient lane, and its look from the
+Bounce light look row: `engine/nvforever/src/rt_settings.rs`) turns it on, or in a build with the
 aids (`engine/nvforever/src/dev_aids.rs`) the developer aid `NVF_PLAY_DEBUG_RTGI_ENTRY=1`, which wins
 where it is set; the developer keys (F7, F8) and the debug line exist only with the aids. A refusal
 of the device's stage one greys the row for the run. With it off
@@ -139,8 +138,9 @@ on the machine Doc Mitchell's house ran out of it in two runs and the Prospector
   world binds it, and its first issued draw (the same word as in time, `NvfRtgiDrawn`) starts the fade:
   the request's share, the uniform's `light.z`, goes from 0 to 1 over 1.5 s (entry.rs `FADE`) on a
   smoothstep (`visit::ramp`, no jump as it starts or settles), set once a frame in the main world and
-  written by the extraction (80 bytes; nothing made or bound again). The hook scales the whole change
-  by it: `light = was + share (light - was)`. F8's modes multiply it (off stays 0). Lines: `... visit <n>: admitted late, N
+  written by the extraction (112 bytes; nothing made or bound again). Both hooks scale the whole change
+  by it: the display hook `light = was + share (light - was)`, the physical hook `mix(stock, ..,
+  support share)`. F8's modes multiply it (off stays 0). Lines: `... visit <n>: admitted late, N
   ms after the screen lifted; fading in over 1.50 s: <as the in-time line>`, and at the fade's end
   `... visit <n>: faded in after S s (F frames); the bounce light at full share`.
 - **Its first draw, within the give-up limit's length of its publication** (visit.rs
@@ -164,12 +164,14 @@ on the machine Doc Mitchell's house ran out of it in two runs and the Prospector
   visit (cell, travels, game) and the revision: a late volume is never bound into another visit.
 - **The budget.** A late solve holds what it holds in time, only longer and with the player in the
   room. Nothing else of the visit draws on the budget before it is bound: live updates take their room
-  after the binding (their kept room waits in the render world, `Handoffs`), so the order is the
-  in-time one, entry, then live updates, and the peak is the entry's own.
+  after the binding (their kept room waits in the render world, `Handoffs`) and the RT effects take
+  theirs from the live updates' (`RoomShare`), so the order is the in-time one, entry, then live
+  updates, then the effects, and the peak is the entry's own.
 - **Between the screen lifting and the late binding**, live updates do nothing for the visit (rounds
   are written only for a lit visit; its light was taken with the room and is held against play from
-  the first lit frame, so a lamp switched meanwhile lights the room again then); the Pip-Boy light's
-  lane likewise. Both start after the late binding as after an in-time one.
+  the first lit frame, so a lamp switched meanwhile lights the room again then); the RT effects have no
+  room (`the visibility pass waits`, its lamps lit as without it, ALC drawing their maps); the Pip-Boy
+  light's lane likewise. Both start after the late binding as after an in-time one.
 - **On the GPU in play.** The late solve's batches go on the render device's queue between frames,
   each its own submission, as live rounds do; the publication's texture is filled on the worker, so
   the render thread uploads nothing for it. [hypothesis] A large room's batches may lengthen some

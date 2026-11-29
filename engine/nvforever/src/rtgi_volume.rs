@@ -16,7 +16,7 @@
 //! of a volume solved on the GPU as a room is entered comes from [`entry`], behind its own aid.
 
 use bevy::asset::{load_internal_asset, uuid_handle};
-use bevy::pbr::{NVF_RTGI_VIEW_BIND_GROUPS, NVF_VIEW_BIND_GROUPS};
+use bevy::pbr::{NVF_RTGI_VIEW_BIND_GROUPS, NVF_RT_EFFECTS_VIEW_BIND_GROUPS, NVF_VIEW_BIND_GROUPS};
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::RenderApp;
@@ -32,11 +32,17 @@ mod gpu;
 pub mod hook;
 mod made;
 mod plan;
-pub(crate) use hook::hook_patched;
+pub(crate) use hook::{hook_patched, physical_gated_hook_patched, physical_hook_patched};
 
 /// rtgi_volume.wesl, imported by the patched `apply_pbr_lighting` and by nvf_assets
 /// nif_material.wesl as `nvforever::rtgi_volume`.
 const SHADER: Handle<Shader> = uuid_handle!("3c0a7e14-91d2-4d86-b2f5-07c6ea51d9b4");
+
+/// The fullest view key with a volume, the light volume's arrays bound (admit.rs `view_key`):
+/// the RT effects' admission adds its bindings to it (rt_shadows/admit.rs).
+pub(crate) fn admit_view_key() -> bevy::pbr::MeshPipelineViewLayoutKey {
+    admit::view_key(true)
+}
 
 /// Whether lights.rs has put the hook into `pbr_functions`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +91,19 @@ pub(crate) fn place(streamer: Option<&crate::world::Streamer>, script: Option<&n
     Some(Place { cell: streamer.interior?, travels: streamer.travels, game: game_of(script) })
 }
 
+/// How a room's bounce light is solved ([design], docs/design/rtgi-solver.md "The physical source"): under the
+/// Physical lighting row (`nvf_assets::authored::physical_pbr`, what lights.rs patches the light loop by) the lamps
+/// and the directional are lit as the physical light loop draws them, the light the physical hook
+/// (`nvf_rtgi_physical`) adds at gain 1; else the display-value sum's, which the display hook's fit scales. The
+/// entry's light and the live updates' take it alike (rtgi_collect/assemble.rs `light_of`).
+pub(crate) fn light_source() -> nvf_rtgi::Source {
+    if nvf_assets::authored::physical_pbr() {
+        nvf_rtgi::Source::Physical
+    } else {
+        nvf_rtgi::Source::Display
+    }
+}
+
 /// The light's constants, which no volume has in it (rtgi-volume.md "The light").
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Fit {
@@ -93,11 +112,13 @@ struct Fit {
     pay: f32,
     least: f32,
     pull: f32,
+    /// An optional display-only adjustment after the room gain was fitted.
+    direction: f32,
 }
 
 impl From<&nvf_rtgi::Fitted> for Fit {
     fn from(f: &nvf_rtgi::Fitted) -> Fit {
-        Fit { b: f.b, g: f.g, pay: f.pay, least: f.least, pull: f.pull }
+        Fit { b: f.b, g: f.g, pay: f.pay, least: f.least, pull: f.pull, direction: 0.0 }
     }
 }
 
@@ -139,6 +160,11 @@ pub(crate) struct RtgiRequest {
 const EMPTY: [u32; 3] = [3, 3, 12];
 
 impl RtgiRequest {
+    /// Whether this visit's diffuse bounce is visible in the current F8 mode.
+    pub(crate) fn shows_bounce(&self, current: Option<Place>) -> bool {
+        current == Some(self.place) && self.solved.as_ref().is_some_and(|s| s.share > 0.0 && s.view < 1.5 && s.fit.g > 0.0)
+    }
+
     /// The stock light through the bindings.
     fn empty(place: Place, revision: u64) -> Self {
         RtgiRequest { place, revision, solved: None }
@@ -211,6 +237,28 @@ struct RtgiVolumeUniform {
     atlas: Vec4,
     fit: Vec4,
     light: Vec4,
+    direction: f32,
+    /// Under Physical lighting, the last field (rtgi_volume.wesl `nvf_rtgi_physical`): floor, gain, 0, 0
+    /// ([`physical_look`]).
+    physical: Vec4,
+}
+
+/// The physical hook's constants [design], fixed once for the run: the floor, the part of the
+/// environment cube's diffuse light kept where the volume has support, and the gain on the
+/// volume's bounce, the Bounce light look's physical column (rt_settings.rs `LOOKS`: 0.1, and the
+/// gain 1, 2 or 4) or each one's developer aid where set (`NVF_PLAY_DEBUG_RTGI_PHYSICAL_FLOOR`
+/// 0..1, `NVF_PLAY_DEBUG_RTGI_PHYSICAL_GAIN` 0..8; rt_settings.rs `physical`). Only the physical
+/// light loop reads them (lights.rs, rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS` and `PHYSICAL_GATED_HOOK_EDITS`); under Physical
+/// lighting the run says them once (the entry's start asks first).
+fn physical_look() -> Vec4 {
+    static LOOK: std::sync::OnceLock<Vec4> = std::sync::OnceLock::new();
+    *LOOK.get_or_init(|| {
+        let p = crate::rt_settings::physical();
+        if light_source() == nvf_rtgi::Source::Physical {
+            info!("{}", crate::rt_settings::physical_line(p));
+        }
+        Vec4::new(p.floor, p.gain, 0.0, 0.0)
+    })
 }
 
 impl RtgiVolumeUniform {
@@ -221,6 +269,8 @@ impl RtgiVolumeUniform {
             atlas: UVec3::from(v.atlas).as_vec3().recip().extend((v.dimensions[2] + 2) as f32),
             fit: Vec4::new(fit.pay, fit.least, nvf_rtgi::THIN, fit.pull),
             light: Vec4::new(fit.b, fit.g, share, 0.0),
+            direction: fit.direction,
+            physical: physical_look(),
         }
     }
 
@@ -230,7 +280,8 @@ impl RtgiVolumeUniform {
         self
     }
 
-    /// The stock light's, whatever is read: b 1, g 0, pull 0, share 0.
+    /// The stock light's, whatever is read: b 1, g 0, pull 0, share 0 (and so, under Physical
+    /// lighting, the cube's light whatever the floor and gain).
     fn empty() -> Self {
         RtgiVolumeUniform {
             origin: Vec3::ZERO.extend(1.0),
@@ -238,6 +289,8 @@ impl RtgiVolumeUniform {
             atlas: UVec3::from(EMPTY).as_vec3().recip().extend(3.0),
             fit: Vec4::new(0.0, 0.0, nvf_rtgi::THIN, 0.0),
             light: Vec4::new(1.0, 0.0, 0.0, 0.0),
+            direction: 0.0,
+            physical: Vec4::ZERO,
         }
     }
 }
@@ -309,6 +362,8 @@ fn report(mut exit: MessageReader<AppExit>, counts: Res<RtgiCounts>) {
         NVF_VIEW_BIND_GROUPS.load(Ordering::Relaxed),
         NVF_RTGI_VIEW_BIND_GROUPS.load(Ordering::Relaxed)
     );
+    // The RT effects' bindings (rt_shadows.rs), on a line of their own: none without their aid.
+    info!("rt effects: view bind groups with RT entries {}", NVF_RT_EFFECTS_VIEW_BIND_GROUPS.load(Ordering::Relaxed));
 }
 
 #[cfg(test)]

@@ -116,21 +116,15 @@ pub(crate) const FADE: Duration = Duration::from_millis(1500);
 /// The destination's root in `Streamer::loaded`.
 pub(crate) const INTERIOR: (i32, i32) = (i32::MIN, i32::MIN);
 
-/// The aid where it is set, else the Ray-traced bounce light row (rt_settings.rs), not under
-/// Physical lighting ([`wanted_of`]).
+/// The aid where it is set, else the Ray-traced bounce light row (rt_settings.rs).
 pub(crate) fn wanted() -> bool {
-    wanted_of(crate::dev_aids::var(AID), crate::rt_settings::choice().bounce, nvf_assets::authored::physical_pbr())
+    crate::rt_settings::aid_or(crate::dev_aids::var(AID), "1", crate::rt_settings::choice().bounce)
 }
 
-/// [`wanted`] for the aid's value `aid` (`None`: not set), the row `bounce` and Physical lighting
-/// `physical`. Without the aid the entry is not made under Physical lighting [design]: the bounce
-/// light's hook goes only into the display-value light loop (lights.rs), so under the physical one
-/// there is nothing for the entry to light; the shared
-/// rule greys the row there (nvf_settings_layout `NEEDS_CHOICE`). The aid set to `1` still makes
-/// it; its device stage then refuses it (the lighting hook is not installed, device.rs) and nothing
-/// is taken.
-pub(crate) fn wanted_of(aid: Option<String>, bounce: bool, physical: bool) -> bool {
-    crate::rt_settings::aid_or(aid, "1", bounce && !physical)
+/// Whether the render world keeps each visit's room in this run (the entry's aid on, not beside
+/// the made volume's, live updates not off): the room the RT effects trace (rt_shadows.rs).
+pub(crate) fn keeps_rooms() -> bool {
+    wanted() && !super::made::wanted() && live::wanted()
 }
 
 /// A test aid's seconds, else `default`.
@@ -148,13 +142,14 @@ fn limits() -> visit::Limits {
 /// beside the made volume's aid, which asks for its own volume.
 pub(crate) fn add(app: &mut App) {
     if !wanted() {
-        if crate::dev_aids::var(AID).is_none() && crate::rt_settings::choice().bounce && nvf_assets::authored::physical_pbr() {
-            info!("rtgi entry: not under Physical lighting yet (its light loop has no hook of the bounce light's); the stock light");
-        }
         return;
     }
     if super::made::wanted() {
         return warn!("rtgi entry: not with NVF_PLAY_DEBUG_RTGI_MADE, which asks for a volume of its own; the stock light");
+    }
+    // Under Physical lighting the bounce's gain and floor, fixed and said at the start (the look's).
+    if super::light_source() == nvf_rtgi::Source::Physical {
+        super::physical_look();
     }
     let visits = Visits::new(limits());
     let limits = visits.limits();
@@ -461,7 +456,13 @@ fn debug_line(mut commands: Commands, entry: Res<Entry>, light: Option<Res<live:
     }
     *waited = 0.0;
     let room = entry.link.lock().shown.clone();
-    let words = debug_text(entry.mode, room.as_ref(), light.as_deref().map(live::LiveLight::bounce_shown));
+    let mut words = debug_text(entry.mode, room.as_ref(), light.as_deref().map(live::LiveLight::bounce_shown));
+    // The RT lamp shadows' mode, slots and rays a frame (rt_shadows.rs, their hard arm alone).
+    let rt = crate::rt_shadows::debug_words();
+    if !rt.is_empty() {
+        words += " | ";
+        words += &rt;
+    }
     if text.0 != words {
         text.0 = words;
     }
@@ -481,7 +482,8 @@ impl Entry {
     /// The room of this frame, and the worker on it.
     fn take(&mut self, here: Place, deadline: Instant, root: Entity, capture: &Capture, disk: Disk, live: Option<&mut live::LiveLight>) -> Result<(), String> {
         let start = Instant::now();
-        let taken = capture.take(root, here.cell, &CaptureLimits::default());
+        // What may move each shape is read only for the RT lamp shadows' own structure (their aid).
+        let taken = capture.take(root, here.cell, &CaptureLimits { parts: crate::rt_shadows::wants_parts(), ..CaptureLimits::default() });
         let capture_ms = ms(start.elapsed());
         self.taken = Some(Taken { capture_ms, ..default() });
         let (observed, census) = taken.map_err(|why| format!("the capture: {why}"))?;
@@ -645,14 +647,16 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let stop = || cancel() || Instant::now() >= deadline;
     let late = |stage: &str| if cancel() { format!("{stage}: cancelled") } else { format!("the give-up limit passed in {stage}") };
     let floor = Progress::stage(progress, "navmeshes", || disk.floor(here.cell))?;
-    let collected = Progress::stage(progress, "assembly", || assemble(observed, floor, disk, &Limits::default(), &stop)).map_err(|e| match e {
+    // The RT effects' parts (their aid's hard arm alone): records asked and boxes found only then.
+    let limits = Limits { parts: crate::rt_shadows::wants_parts(), ..Limits::default() };
+    let collected = Progress::stage(progress, "assembly", || assemble(observed, floor, disk, &limits, &stop)).map_err(|e| match e {
         Stop::Refused(why) => format!("the room: {why}"),
         Stop::Cancelled => late("the room"),
     })?;
     let threads = threads();
     let tally = &collected.tally;
     info!("rtgi entry: {:08X} visit {}: {} emitting materials ({} with a glow map) on {} shapes", here.cell, here.travels, tally.emitters, tally.with_glow, tally.emitting_shapes);
-    let (light, seeds) = (collected.light, collected.seeds);
+    let (light, seeds, parts) = (collected.light, collected.seeds, collected.parts);
     let mut scene = Progress::stage(progress, "scene", || nvf_rtgi::prepare(collected.scene, &SceneLimits::default(), threads, &stop)).map_err(|e| if stop() { late("the scene") } else { format!("the scene: {e}") })?;
     let mut samples = collected.emission_samples;
     samples.retain(|sample| Tables::supports_position(sample.position));
@@ -661,6 +665,24 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let mut config = EntryConfig::new(deadline);
     config.gather.threads = threads;
     config.gather.emission_gain = crate::dev_aids::rtgi_emission_gain();
+    // Look development: allow sheltered surfaces to lose more of the cell ambient
+    // and bounced light to keep its hue. Fit the gain to the same room-brightness target.
+    let mut direction = 0.0;
+    if let Some(look) = crate::rt_settings::tuning() {
+        let fit = nvf_rtgi::FitConfig {
+            share: look.share,
+            least: look.least,
+            pull: look.pull,
+            cap: 20.0,
+            emission: config.gather.emission,
+            offset: config.offset,
+            threads,
+            ..Default::default()
+        };
+        direction = look.direction;
+        info!("rtgi entry: pronounced light balance, share {:.3}, least {:.3}, pull {:.3}, directional spill {direction:.3}", fit.share, fit.least, fit.pull);
+        config.fit = Some(fit);
+    }
     // Live updates admitted: the room is kept on success (its reservations stay taken) and handed to
     // the render world alone.
     let live = link.lock().live == Some(Ok(()));
@@ -668,6 +690,11 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let waves = WgpuWaves::new(gpu.device, gpu.queue, reach, moments, Poll::External).map_err(|r| r.to_string())?;
     let mut waves = if live { waves.keeping() } else { waves }.with_gate(device::gate);
     let (mut entered, fit) = Progress::stage(progress, "entry", || enter_and_fit(&scene, &light, &seeds, &config, &mut waves, budget, cancel)).map_err(|r| r.to_string())?;
+    // Under Physical lighting (rtgi_volume.rs `light_source`): one line a visit that its light is the physical
+    // source's; its fit makes no constants (nvf_rtgi `PHYSICAL_FITTED`) and refuses only for no receivers or no bounce.
+    if light.source == nvf_rtgi::Source::Physical {
+        info!("rtgi entry: {:08X} visit {}: solved in physical mode: lamps and directional lit as the physical light loop draws them, no ambient, no display fit", here.cell, here.travels);
+    }
     let kept = std::mem::replace(&mut entered.kept, Err(String::new()));
     {
         let mut p = Progress::lock(progress);
@@ -684,7 +711,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
         }
     };
     let (points, atlas, peak) = (entered.volume.counts.reached, entered.volume.atlas, entered.peak_bytes);
-    let fit = Fit::from(&f);
+    let fit = Fit { direction, ..Fit::from(&f) };
     let (emission, rays) = (entered.volume.emission, config.gather.rays as u32);
     // A worker cancelled (its visit left) or past the give-up limit returns here, before its texture
     // is made and filled: the next visit's room waits for it (`Worker::busy`), and its result would
@@ -715,7 +742,15 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     // world, which gives it up as its visit ends.
     match kept {
         Ok(kept) => {
-            link.lock().kept.push(live::Owned::new(here, emission, rays, kept, queue));
+            let mut owned = live::Owned::new(here, emission, rays, kept, queue.clone());
+            // The RT lamp shadows' own structure (rt_shadows/split.rs, their aid alone): its inputs go
+            // with the kept room, moved, not copied (the scene's instance offsets taken out of it, the
+            // parts); the render world takes the room apart on a thread of its own once it took the room,
+            // after this result is handed on. The bounce light's tables and structure are not touched.
+            if limits.parts {
+                owned.effects = Some(crate::rt_shadows::split::PartsInputs { place: here, firsts: Arc::new(scene.take_instance_firsts()), parts: Arc::new(parts) });
+            }
+            link.lock().kept.push(owned);
         }
         Err(why) => {
             if live {

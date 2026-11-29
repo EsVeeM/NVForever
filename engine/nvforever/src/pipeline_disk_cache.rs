@@ -231,6 +231,9 @@ impl Plugin for PipelineDiskCachePlugin {
             (store, file)
         });
         let driver = kept.driver.then(|| driver_cache(world, &dir)).flatten();
+        // Recipes with ray queries (the RT effects' aid, rt_shadows.rs) are held at load and built
+        // ahead only once the device admitted the RT effects (`PipelineManifest::admit_ray_queries`,
+        // rt_shadows/render.rs); else kept in the file, never replayed.
         let list = kept.list.then(|| {
             let file = dir.join(LIST_FILE);
             let list = Arc::new(PipelineManifest::new());
@@ -247,6 +250,9 @@ impl Plugin for PipelineDiskCachePlugin {
                                 began.elapsed().as_secs_f64() * 1000.0,
                                 path.display()
                             );
+                            if reading.held_back() > 0 {
+                                info!("pipeline list: {} of them trace rays and are held back until the RT effects are admitted on this device; kept in the list", reading.held_back());
+                            }
                         }
                         Err(_) => {
                             reading.load(&[]);

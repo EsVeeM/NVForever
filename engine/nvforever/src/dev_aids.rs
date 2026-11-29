@@ -67,6 +67,7 @@ mod tests {
             ("rtgi_volume/entry.rs", include_str!("rtgi_volume/entry.rs")),
             ("rtgi_volume/made.rs", include_str!("rtgi_volume/made.rs")),
             ("rt_settings.rs", include_str!("rt_settings.rs")),
+            ("rt_shadows.rs", include_str!("rt_shadows.rs")),
             ("solid_cores.rs", include_str!("solid_cores.rs")),
             ("volumetric_clouds.rs", include_str!("volumetric_clouds.rs")),
             ("volumetric_clouds_light.rs", include_str!("volumetric_clouds_light.rs")),

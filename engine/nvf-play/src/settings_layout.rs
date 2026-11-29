@@ -501,6 +501,8 @@ mod shared_table_tests {
         ("night-sky-detail", "Graphics"),
         ("physical-pbr", "Graphics"),
         ("rt-bounce-light", "Graphics"),
+        ("rt-bounce-look", "Graphics"),
+        ("rt-lamp-shadows", "Graphics"),
         ("tonemap-preset", "Graphics"),
         ("distant-lights", "Graphics"),
         ("volumetric-light", "Graphics"),
@@ -827,9 +829,13 @@ mod shared_table_tests {
         // Sun shafts have no shared rule: whether Volumetric light replaces them depends on its
         // strength (nvforever settings.rs `shafts_status`, the game's page alone).
         assert_eq!(needs("light-shafts"), vec![]);
-        // #3009's ray-traced row: Physical lighting off.
+        // #3009's ray-traced rows: the last two need the bounce light; the lamp shadows need
+        // Physical lighting off as well, the look does not (it sets the bounce's gain there).
+        let bounce = Rule { parent: "rt-bounce-light", choices: &[], why: "Needs Ray-traced bounce light." };
         let not_physical = Rule { parent: "physical-pbr", choices: &["Off"], why: "Not with Physical lighting yet." };
-        assert_eq!(needs("rt-bounce-light"), vec![not_physical], "the entry is not made under Physical lighting");
+        assert_eq!(needs("rt-bounce-light"), vec![]);
+        assert_eq!(needs("rt-bounce-look"), vec![bounce], "the look acts under Physical lighting");
+        assert_eq!(needs("rt-lamp-shadows"), vec![bounce, not_physical]);
         assert_eq!(l.control_placement("bind:Jump").unwrap().path(), "Controls > Movement");
         assert_eq!(l.control_placement("bind:Sprint").unwrap().path(), "Controls > Movement", "beside the movement controls (#3000)");
         // Sprint is not greyed under the Global Toggle, as its Advanced Movement neighbours

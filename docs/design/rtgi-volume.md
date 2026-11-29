@@ -17,7 +17,7 @@ float 3D texture; 49, a filtering sampler. Its pipelines have the key bit
 (20). Both come from that one component, so they agree. No shader def follows from the bit: a
 material that reads the bindings pushes `NVF_RTGI_VOLUME` itself.
 
-The uniform is 80 bytes (`rtgi_volume.wesl` `NvfRtgiVolume`):
+The uniform is 112 bytes (`rtgi_volume.wesl` `NvfRtgiVolume`):
 
 | Row | xyz | w |
 |---|---|---|
@@ -26,6 +26,15 @@ The uniform is 80 bytes (`rtgi_volume.wesl` `NvfRtgiVolume`):
 | atlas | 1 / the texture's sides | D + 2, a slab's texels along z |
 | fit | pay, least, thin | pull |
 | light | b, g, share | F8 view |
+| direction | directional spill strength in x | remaining row padding |
+| physical | floor, gain (Physical lighting, `nvf_rtgi_physical`), 0 | 0 |
+
+The pronounced look experiment takes `NVF_PLAY_DEBUG_RTGI_DIRECTION` from 0 to 1 (default 0).
+[design] After fitting the room, this scales each surface's RGB bounce by its irradiance
+relative to the filtered constant RGB moment. At strength 1 the scale is bounded to
+0.5–1.5. An isotropic field keeps its irradiance exactly. This display adjustment can
+shift the sampled room's mean because the fit precedes it. Both the direct-light expression
+and the ambient-removal factor keep their fitted inputs.
 
 ## The texture
 
@@ -114,16 +123,101 @@ stored. When a line is missing or there twice, the source stays as it was and on
 ## Under Physical lighting
 
 [design] Under the Physical lighting row the light loop is another text
-(`lights/display_shader.rs` `PHYSICAL_EDITS`): there is no display-value sum, so the hook has no
-line to go into, and `lights.rs` does not make it there (`RTGI volume: not under physical PBR yet
-...`, `HookState::Failed`): no view gets a volume. The row does not make the entry either
-(`rtgi_volume/entry.rs` `wanted_of`, `rtgi entry: not under Physical lighting yet ...`), and the
-Ray-traced bounce light row is greyed there (`nvf_settings_layout::NEEDS_CHOICE`, its stored value
-kept for a start without Physical lighting). The developer aid `NVF_PLAY_DEBUG_RTGI_ENTRY=1` still
-makes the entry, but its device stage refuses it there (`rtgi entry: the device: refused, the
-lighting hook is not installed; stock light in every interior, nothing taken`), so no room is
-taken or solved; the refusal is not the device's and does not grey the row. The solver's physical
-source (rtgi-solver.md "The physical source") is not used by the game.
+(`lights/display_shader.rs` `PHYSICAL_EDITS`): there is no display-value sum, and the indirect
+diffuse light is the environment cube's (`physical_ibl.rs`, the sky's or the interior's) or,
+where the fragment does not read a cube, the loop's flat ambient. The physical hook
+(`rtgi_volume/hook.rs`) replaces each line that adds such a stand-in for the room's ambient,
+kept word for word without the def, with `nvf_rtgi_physical` (`rtgi_volume.wesl`). It needs no
+ambient occlusion's names; the cube's specular line, on which the reflection gate anchors, and
+the rest of the reflections (the room fill, the metal gain) are not touched. With cube C (Bevy's,
+the diffuse colour in it), its occlusion occ, the diffuse colour a, the view's exposure X and the
+read's filtered support s:
+
+```text
+stock  = C occ
+here   = min(s / thin, 1) share
+bounce = gain E occ
+light  = mix(stock, floor stock + a bounce / X, here)      (stock exactly where here = 0)
+```
+
+E is display-linear light (what the screen shows), so it is divided by the exposure Bevy
+multiplies the whole sum by; none of the display fit's constants (b, g, pay, least, pull) are used.
+floor and gain come with the uniform's `physical` field, from the Bounce light look row's physical
+column (`rt_settings.rs` `LOOKS`) [design]: floor 0.1 in every look; gain 1 for Faithful (the
+single bounce as solved), 2 for Softer (about what further bounces would add for surfaces that
+reflect 30-50 % of the light: the geometric series 1/(1-a) sums to 1.4-2 there, an estimate, not a
+measurement) and 4 for Pronounced (a style choice). Measured in three rooms on 2026-11-28
+[observed]: at gain 1 the bounce changes the picture by 0.5-1.1 steps of 255 on average, at 3 by
+1.4-3.6, at 8 by 4.1-8.5. The developer aids `NVF_PLAY_DEBUG_RTGI_PHYSICAL_FLOOR` (0..1) and
+`NVF_PLAY_DEBUG_RTGI_PHYSICAL_GAIN` (0..8) win where set. The run says the two once at the start
+(`rtgi: under Physical lighting the bounce's gain is 4.00 (look Pronounced), floor 0.10`). The
+look's display values (fit weights, directional spill, contact rays, the Pip-Boy light's own gain)
+do not apply under Physical lighting: the gain already scales the whole bounce, the Pip-Boy
+light's with it. F8's bounce view
+shows `gain E occ`, its k view `(1 - floor) here`.
+
+The flat ambient's lines go through the same function: their light (the occlusion and the world
+view's weight already in it) is passed whole as C with an occlusion of 1, so the stock light is
+exactly the line's; the occlusion and the weight ride in a instead, so the bounce on the surface
+is the same `a occ gain E / X` as on the cube's line. F8's bounce view shows `gain E` there.
+
+Which line adds a world view's indirect diffuse light (the loop's `nvf_display` branch; the
+display-value ambient's alpha marks every world view) [design, from the patched text,
+`display_shader.rs` and `reflection_gate.rs` `PHYSICAL_GATE_EDITS`]:
+
+| Run | Fragment | Its view | Line | Hooked |
+|---|---|---|---|---|
+| no gate | any | cube (`ENVIRONMENT_MAP`) | the cube's diffuse | yes |
+| no gate | any | cube defined, none bound (`view_cubemap_index` -1) | the cube's (reads 0), then the cubeless flat ambient | the cube's only |
+| no gate | any | no environment map | the flat ambient (`nvf_physical_fallback_ambient`) | yes |
+| gate | authored material (`NVF_PBR_REFLECT`, weight above 0) | reflection cube | the cube's diffuse: the reflection cube's diffuse image is black, so 0 | yes: the bounce alone |
+| gate | other NIF surface (`NVF_PBR_REFLECT`, weight 0) | reflection cube | none | (nothing to take) |
+| gate | `NVF_PBR_REFLECT` | environment map without a cube | the cubeless flat ambient (`nvf_env_fallback_lin`) | yes |
+| gate | not opted in (landscape, trees, grass, Bevy's own) | any | the flat ambient | yes |
+| gate | any | no environment map | the flat ambient | yes |
+
+Without the gate the cubeless line is left as it is (`PHYSICAL_HOOK_EDITS`: the import, the cube's
+line, the flat ambient's, F8's views): the cube's line runs in the same fragment before it, and the
+bounce would be added twice. With the gate (`PHYSICAL_GATED_HOOK_EDITS`, the four and the
+cubeless line) the three never meet in one fragment: the cube's block runs only where the NIF
+fragment's reflection weight is above 0, which `nif_material.wesl` gives only in a view with a
+cube of its own (a test pins that line). Bevy's `ambient_light`, which the loop still calls for its
+specular part in world views (the diffuse colour zeroed there) and whole in views with an ambient
+of their own (the minigames, which never have a volume), is not hooked. `lights.rs` makes the hook
+before the reflection gate in both cases: the made text is the same in either order (none of the
+gate's anchors is touched, nothing is written under an `ENVIRONMENT_MAP` condition, which the gate
+rewrites), and with the gate last its check for a plain `@if(ENVIRONMENT_MAP)` covers the hook's
+text too. The two go in together (`lights.rs` `physical_hook_and_gate`): should the gate fail
+after the gated hook, the hook is made again from the text before it without the cubeless line
+(`PHYSICAL_HOOK_EDITS`), since Bevy's ungated block runs the cube's line and the cubeless line in
+one fragment of a view with an environment map and no cube of its own, and the bounce would be
+added twice. The info line says the case (`lights: physical RTGI volume hook installed with the
+reflection gate (…)` or `… without the reflection gate (…)`).
+
+A gap the hook does not close [design, from reading the text, not seen in a run]: behind the gate,
+in a view with the reflection cube (a mount with authored sets), a NIF surface that is not an
+authored material adds no indirect diffuse light at all, neither the flat ambient nor (so) the
+bounce: it opts in, its weight 0 skips the cube's block, and the cubeless line asks for a view
+without a cube. An authored material gets only the bounce (its cube's diffuse is black). Closing
+it changes the Physical lighting look itself and is left to its own change.
+
+The RT lamp shadows' hook and the bounce's contact rays (`nif_material.rs`,
+`NVF_RT_BOUNCE_CONTACT`) stay off under Physical lighting.
+
+The solve under Physical lighting is in the physical source mode (rtgi-solver.md "The physical
+source"): each lamp and the interior's directional light a surface as the physical light loop draws
+them, per unit albedo, without an ambient and without a clip, so that E is in the loop's own scale and
+the gain is 1 by construction (the look's gain on top of it is a choice of style). The entry's fit makes no constants then (b 1, g 1; none of them is read
+here) and refuses a room only for no lit surface met, nothing bounced, or a limit; live updates (lamps
+switched, the Pip-Boy light) solve in the same mode. The visit says so in one line (`rtgi entry: ...
+solved in physical mode`).
+
+Still missing [design]: window panes and emissive surfaces are no sources at their physical strength
+(an unlit surface sends the display mode's share of its own colour, the daylight through a window
+nothing); the directional is not traced (it lights every surface that faces it); the loop's Oren-Nayar
+roughness and dielectric coupling are taken as a / pi; and behind the reflection gate (authored
+reflections on) a NIF surface that is not an authored material gets no indirect light in a view with
+the reflection cube, so no bounce either (the gap above).
 
 ## The owner
 

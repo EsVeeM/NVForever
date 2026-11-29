@@ -4,7 +4,7 @@ use super::super::plan::Key;
 use super::super::{made, Charge, Place, RtgiRequest};
 use super::device::word;
 use super::live::{BounceShown, RoomShown};
-use super::{debug_text, wanted_of, Mode};
+use super::{debug_text, Mode};
 use super::visit::{ramp, Admitted, Do, Frame, Limits, Phase, Visits, Wait, GAVE_UP, SOLVED, WARM};
 use crate::rtgi_collect::worker::{Polled, Worker};
 use bevy::render::render_resource::CachedRenderPipelineId;
@@ -635,13 +635,14 @@ fn the_f8_modes_cycle() {
 #[test]
 fn the_uniform_carries_the_mode() {
     let volume = Arc::new(made::made([0, 0, 0]));
-    let mut request = RtgiRequest::fitted(doc(0), SOLVED, volume, made::FIT, 1.0, Arc::new(())).written_live();
+    let fit = super::super::Fit { direction: 0.75, ..made::FIT };
+    let mut request = RtgiRequest::fitted(doc(0), SOLVED, volume, fit, 1.0, Arc::new(())).written_live();
     let before = request.uniform();
     assert_eq!(before.light.w, 0.0);
     for (mode, share, view) in [(Mode::Bounce, 1.0, 1.0), (Mode::K, 1.0, 2.0), (Mode::Off, 0.0, 0.0), (Mode::On, 1.0, 0.0)] {
         assert!(super::shown(&mut request, mode, 1.0));
         let u = request.uniform();
-        assert_eq!((u.light.z, u.light.w), (share, view), "{mode:?}");
+        assert_eq!((u.light.z, u.light.w, u.direction), (share, view, 0.75), "{mode:?}");
         assert_eq!((u.light.x, u.light.y, u.fit, u.origin, u.atlas, u.dimensions), (before.light.x, before.light.y, before.fit, before.origin, before.atlas, before.dimensions), "{mode:?}: the volume's own numbers stay");
     }
     assert_eq!(request.uniform(), before, "back to the light: as it was");
@@ -666,17 +667,4 @@ fn the_debug_line() {
     assert!(debug_text(Mode::On, Some(&RoomShown { lane: "refused", ..room.clone() }), Some(off)).ends_with("| Pip-Boy F7 off: refused, 12 lights, 31/s, pace 4"));
     let no_lane = BounceShown { lane: false, off: false, gain: None };
     assert!(!debug_text(Mode::On, Some(&room), Some(no_lane)).contains("Pip-Boy"), "without the lane, nothing of it");
-}
-
-/// The row makes the entry with display lighting, not under Physical lighting; the aid decides
-/// wherever it is set, in either lighting.
-#[test]
-fn the_entry_is_not_made_under_physical_lighting_unless_the_aid_asks() {
-    assert!(wanted_of(None, true, false), "the row, display lighting");
-    assert!(!wanted_of(None, true, true), "the row under Physical lighting: nothing to show");
-    assert!(!wanted_of(None, false, false), "the row off");
-    for physical in [false, true] {
-        assert!(wanted_of(Some("1".into()), false, physical), "the aid on (physical {physical})");
-        assert!(!wanted_of(Some("0".into()), true, physical), "the aid off (physical {physical})");
-    }
 }

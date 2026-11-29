@@ -156,7 +156,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
             // a short one); a hook that failed is none.
             if s.refuse || hook_state() != HookState::Failed {
                 let rays = s.refuse || crate::rt_settings::has_ray_queries(device.wgpu_device());
-                crate::rt_settings::heard(crate::rt_settings::Answer::of_result(&answer, rays));
+                crate::rt_settings::heard(crate::rt_settings::Feature::Bounce, crate::rt_settings::Answer::of_result(&answer, rays));
             }
             match &answer {
                 Ok(()) => {

@@ -82,6 +82,13 @@ impl Files for Disk {
         self.base_sig(reference).is_some_and(|sig| matches!(&sig, b"NPC_" | b"CREA"))
     }
 
+    fn takeable(&self, reference: u32) -> bool {
+        self.base_sig(reference).is_some_and(|sig| crate::world::is_item(&sig))
+    }
+
+    fn door(&self, reference: u32) -> bool {
+        self.base_sig(reference).is_some_and(|sig| &sig == b"DOOR")
+    }
 }
 
 impl Disk {

@@ -46,6 +46,9 @@ struct Made {
     meshes: HashMap<(String, u32), Mesh>,
     textures: HashMap<String, Result<(), Lost>>,
     actors: HashSet<u32>,
+    items: HashSet<u32>,
+    /// References whose records the parts asked for.
+    asked: RefCell<Vec<u32>>,
     files: RefCell<Vec<String>>,
     tested: RefCell<Vec<(String, bool)>>,
 }
@@ -68,6 +71,16 @@ impl Files for Made {
     fn actor(&self, reference: u32) -> bool {
         self.actors.contains(&reference)
     }
+
+    fn takeable(&self, reference: u32) -> bool {
+        self.asked.borrow_mut().push(reference);
+        self.items.contains(&reference)
+    }
+
+    fn door(&self, reference: u32) -> bool {
+        self.asked.borrow_mut().push(reference);
+        reference == 0x11
+    }
 }
 
 fn made() -> Made {
@@ -89,7 +102,7 @@ fn room() -> Observed {
     let plain = Material { texture: None, ..wall };
     let instances = [(0x10, 0, 0, 0.0), (0x10, 1, 0, 0.0), (0x11, 2, 1, 5.0), (0x11, 2, 3, 5.0), (0x11, 2, 3, 5.0), (0x12, 3, 2, 1.0), (0x12, 4, 4, 1.0), (0x13, 5, 0, 2.0)];
     Observed {
-        instances: instances.iter().map(|&(reference, mesh, material, x)| Seen { reference, mesh, material, world_from_local: at(x) }).collect(),
+        instances: instances.iter().map(|&(reference, mesh, material, x)| Seen { reference, mesh, material, world_from_local: at(x), part: PartSeen::default() }).collect(),
         emissive_blends: Vec::new(),
         meshes: vec![block(r"meshes\b.nif", 3), block(r"meshes\b.nif", 3), block(r"meshes\a.nif", 7), MeshSeen::Live(quad(9.0, 1.0)), MeshSeen::Live(quad(9.0, 1.0)), block(r"meshes\b.nif", 1)],
         materials: vec![wall, grate, plain, wall, Material { texture: Some(1), ..wall }],
@@ -355,6 +368,92 @@ fn the_floors_winners_over_plugins() {
     assert!(firsts(A).is_empty());
 }
 
+/// Each instance keeps its own part through the order (its entity, fixture mark and what moves it,
+/// its place and its mesh's box), an item by its record where the capture saw nothing move it; the
+/// scene, light, floor and rooms are what they are without any part (the bounce light's room is
+/// unchanged by them).
+#[test]
+fn parts_follow_their_instances() {
+    let mut files = made();
+    files.items.extend([0x12, 0x13]);
+    let mut o = room();
+    for (n, s) in o.instances.iter_mut().enumerate() {
+        let moves = if n == 5 { Moves::Door } else { Moves::No };
+        s.part = PartSeen { entity: bevy::prelude::Entity::from_raw_u32(n as u32 + 1).unwrap(), reference: s.reference, fixture: n == 2, moves, door: false };
+    }
+    let plain = assemble(room(), floor(), &made(), &Limits::default(), NEVER).unwrap();
+    let with = Limits { parts: true, ..Limits::default() };
+    let c = assemble(shuffled(&o, 7), floor(), &files, &with, NEVER).unwrap();
+    assert_eq!(printed(&c), printed(&plain));
+    assert!(plain.parts.is_empty(), "without the RT effects' aid no part is made");
+    files.asked.borrow_mut().clear();
+    let off = assemble(shuffled(&o, 7), floor(), &files, &Limits::default(), NEVER).unwrap();
+    assert!(off.parts.is_empty() && files.asked.borrow().is_empty(), "nor any record asked for one");
+    assert_eq!(printed(&off), printed(&plain));
+    assert_eq!(c.parts.len(), c.scene.instances.len());
+    let mut entities = HashSet::new();
+    for (part, inst) in c.parts.iter().zip(&c.scene.instances) {
+        let n = part.seen.entity.index_u32() as usize - 1;
+        let seen = o.instances[n];
+        assert!(entities.insert(n), "each seen shape once");
+        assert_eq!(part.world_from_local, seen.world_from_local);
+        assert_eq!(inst.world_from_local, seen.world_from_local);
+        assert_eq!(part.seen.fixture, n == 2);
+        let moves = match (n, seen.reference) {
+            (5, _) => Moves::Door,
+            (_, 0x12 | 0x13) => Moves::Item,
+            _ => Moves::No,
+        };
+        assert_eq!(part.seen.moves, moves, "shape {n}");
+        assert_eq!((part.seen.reference, part.seen.door), (seen.reference, seen.reference == 0x11), "the reference kept, a DOOR by its record");
+        let corners = &c.scene.meshes[inst.mesh].positions;
+        let (lo, hi) = part.local_box.unwrap();
+        assert!(corners.iter().all(|p| (0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k])));
+        assert!((0..3).all(|k| corners.iter().any(|p| p[k] == lo[k]) && corners.iter().any(|p| p[k] == hi[k])));
+    }
+    assert_eq!(entities.len(), o.instances.len());
+}
+
+/// What may move a shape: its rig first, then physics, then a reference made while the game runs
+/// (no placement record: a dropped item that has no dynamic body is still taken for one that moves).
+#[test]
+fn a_reference_made_while_the_game_runs_may_move() {
+    assert_eq!(moves_of(Moves::Door, true, 0xFF00_0001), Moves::Door);
+    assert_eq!(moves_of(Moves::No, true, 0x10), Moves::Physics);
+    assert_eq!(moves_of(Moves::No, false, 0xFF00_0001), Moves::Item);
+    assert_eq!(moves_of(Moves::No, false, 0x00FF_FFFF), Moves::No);
+}
+
+/// A file's block's box is its drawn box, found once for its mesh with no scan of its corners (the
+/// read arrays match it bit for bit where the files are read, `Disk::meshes`); a copied mesh's is its
+/// corners' box.
+#[test]
+fn a_blocks_box_is_its_drawn_box_without_a_scan() {
+    let mut o = room();
+    // The parts are found again by reference below: give each its instance's (room() leaves them 0).
+    for s in &mut o.instances {
+        s.part.reference = s.reference;
+    }
+    // Both ids of block 3 drawn with a box the made arrays do not have: only the drawn box can give it.
+    let drawn = Aabb3d { min: bevy::math::Vec3A::new(-7.0, -8.0, -9.0), max: bevy::math::Vec3A::new(7.0, 8.0, 9.0) };
+    for m in [0, 1] {
+        if let MeshSeen::Block { drawn: d, .. } = &mut o.meshes[m] {
+            *d = Some(drawn);
+        }
+    }
+    let with = Limits { parts: true, ..Limits::default() };
+    let c = assemble(o.clone(), floor(), &made(), &with, NEVER).unwrap();
+    for (part, inst) in c.parts.iter().zip(&c.scene.instances) {
+        let n = o.instances.iter().position(|s| s.world_from_local == inst.world_from_local && s.reference == part.seen.reference).unwrap();
+        let mesh = o.instances[n].mesh;
+        if mesh <= 1 {
+            assert_eq!(part.local_box, Some(([-7.0, -8.0, -9.0], [7.0, 8.0, 9.0])), "the drawn box");
+        } else {
+            assert_eq!(part.local_box, local_box(&c.scene.meshes[inst.mesh]), "the corners' box");
+        }
+    }
+}
+
 #[test]
 fn blended_emission_uses_world_area_and_alpha_without_changing_the_ray_scene() {
     let files = made();
@@ -374,6 +473,7 @@ fn blended_emission_uses_world_area_and_alpha_without_changing_the_ray_scene() {
         reference: 0xaa,
         mesh,
         material,
+        part: PartSeen::default(),
         world_from_local: [[2.0, 0.0, 0.0, 50.0], [0.0, 1.0, 0.0, 10.0], [0.0, 0.0, 3.0, 0.0]],
     });
     let sampled = assemble(seen.clone(), floor(), &files, &Limits::default(), NEVER).unwrap();
@@ -402,7 +502,7 @@ fn coincident_blend_copies_share_energy_while_distinct_blocks_keep_their_colour(
         let material = seen.materials.len();
         seen.meshes.push(block(r"meshes\b.nif", block_id));
         seen.materials.push(Material { emission: rgb, ..Material::default() });
-        Seen { reference: 0x123, mesh, material, world_from_local: at(100.0) }
+        Seen { reference: 0x123, mesh, material, world_from_local: at(100.0), part: PartSeen::default() }
     };
     let red = blend(1, [1.0, 0.0, 0.0]);
     let red_alias = blend(1, [1.0, 0.0, 0.0]);

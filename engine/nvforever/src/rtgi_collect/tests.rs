@@ -366,7 +366,7 @@ fn a_dump_is_a_whole_pair_of_its_visit() {
     let mesh = nvf_rtgi::Mesh { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..default() };
     let floor = vec![[nvf_rtgi::V3([0.0; 3]), nvf_rtgi::V3([1.0, 0.0, 0.0]), nvf_rtgi::V3([0.0, 0.0, 1.0])]];
     let scene = nvf_rtgi::SceneInput { meshes: vec![mesh], instances: vec![nvf_rtgi::Instance { mesh: 0, material: 0, world_from_local: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] }], materials: vec![default()], textures: vec![None] };
-    let c = Collected { scene, emission_samples: Vec::new(), light: default(), lamps: Vec::new(), floor, rooms: Vec::new(), seeds: default(), tally: default() };
+    let c = Collected { scene, emission_samples: Vec::new(), light: default(), lamps: Vec::new(), floor, rooms: Vec::new(), seeds: default(), tally: default(), parts: Vec::new() };
     for _ in 0..2 {
         dump::publish(&folder, place(3), &c).unwrap();
     }

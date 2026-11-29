@@ -393,6 +393,8 @@ pub fn check_views_need_specialization(
             Has<NvfAmbientOcclusionBindings>,
             // NVForever RTGI volume.
             Has<NvfRtgiVolumeBindings>,
+            // NVForever RT effects.
+            Has<NvfRtEffectsBindings>,
         ),
     )>,
     mut seen_views: Local<HashSet<RetainedViewEntity>>,
@@ -420,6 +422,7 @@ pub fn check_views_need_specialization(
             nvf_sun_visibility,
             nvf_ambient_occlusion,
             nvf_rtgi_volume,
+            nvf_rt_effects,
         ),
     ) in views.iter_mut()
     {
@@ -496,6 +499,11 @@ pub fn check_views_need_specialization(
         // NVForever RTGI volume: as the two above. No shader def follows from the bit.
         if nvf_rtgi_volume {
             view_key |= MeshPipelineKey::NVF_RTGI_VOLUME;
+        }
+
+        // NVForever RT effects: as the three above. No shader def follows from the bit.
+        if nvf_rt_effects {
+            view_key |= MeshPipelineKey::NVF_RT_EFFECTS;
         }
 
         if view.invert_culling {
@@ -3183,7 +3191,11 @@ bitflags::bitflags! {
         // `NvfRtgiVolumeBindings` (bindings 47-49). Sets no shader def: a material that reads
         // them pushes its own.
         const NVF_RTGI_VOLUME                   = 1 << 30;
-        const LAST_FLAG                         = Self::NVF_RTGI_VOLUME.bits();
+        // NVForever RT effects (engine/vendor/README.md): the view has
+        // `NvfRtEffectsBindings` (bindings 51-54). Sets no shader def: a material that
+        // traces pushes its own.
+        const NVF_RT_EFFECTS                    = 1 << 31;
+        const LAST_FLAG                         = Self::NVF_RT_EFFECTS.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()

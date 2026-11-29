@@ -651,6 +651,13 @@ struct LiveRoom {
     place: Place,
     texture: TextureId,
     queue: wgpu::Queue,
+    /// The room for the RT effects (rt_shadows.rs): not a share of it, so that it goes with
+    /// `owned` alone.
+    effects: std::sync::Weak<nvf_rtgi_live::Room>,
+    /// The room taken apart for the RT effects' own structure (rt_shadows/split.rs), where it was.
+    /// Its taking apart, started as the render world takes the room (after the entry's result was
+    /// handed on), stopped when the room is let go.
+    parts: Option<crate::rt_shadows::split::PartsWork>,
     /// Last: given up after the room's own buffers are dropped. None while the worker has it.
     owned: Option<Owned>,
 }
@@ -710,8 +717,11 @@ fn build(owned: &Owned, device: &wgpu::Device, kernel: Arc<Kernel>, view: &wgpu:
 }
 
 impl LiveRoom {
-    fn new(owned: Owned, texture: TextureId, transient: bool) -> LiveRoom {
+    fn new(mut owned: Owned, texture: TextureId, transient: bool) -> LiveRoom {
         let lamps = owned.kept().light().most_lamps();
+        // The RT effects' parts (their aid alone), from inputs moved to their worker (let go when it
+        // is done) and the room's per-triangle map, shared with the bounce light.
+        let parts = owned.effects.take().map(|inputs| crate::rt_shadows::split::start(inputs, owned.kept().primitive_shared(), owned.kept().room().view().opaque));
         LiveRoom {
             live: None,
             making: None,
@@ -745,6 +755,8 @@ impl LiveRoom {
             place: owned.place,
             texture,
             queue: owned.queue.clone(),
+            effects: Arc::downgrade(owned.kept().room()),
+            parts,
             owned: Some(owned),
         }
     }
@@ -1361,7 +1373,7 @@ fn judge_lane(at: String, place: Place, as_entry: bool, books: LaneBooks, atlas:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: Res<Link>, aids: Res<Aids>, rtgi: Res<RtgiCounts>, (device, queue): (Res<RenderDevice>, Res<RenderQueue>), mut frame: ResMut<LaneFrame>, mut ctx: RenderContext) {
+fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: Res<Link>, aids: Res<Aids>, rtgi: Res<RtgiCounts>, (device, queue): (Res<RenderDevice>, Res<RenderQueue>), mut frame: ResMut<LaneFrame>, mut share: Option<ResMut<crate::rt_shadows::RoomShare>>, mut ctx: RenderContext) {
     let g = &mut *gpu;
     *frame = LaneFrame::default();
     let (device, queue) = (device.wgpu_device(), &**queue);
@@ -1426,6 +1438,15 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         });
         send.clone()
     });
+    // The RT effects (rt_shadows.rs, behind their aid alone): the visit's room, for their bindings.
+    // Published once the live updates made their buffers (their reservations first: the effects never
+    // take the budget the visit's live updates need).
+    if let Some(share) = share.as_deref_mut() {
+        let made = g.room.as_ref().filter(|r| r.live.is_some());
+        share.room = made.map(|r| (r.place, r.effects.clone()));
+        share.parts = made.and_then(|r| r.parts.as_ref().map(|w| w.slot.clone()));
+        share.budget = Some(budget.clone());
+    }
     let (Some(room), Some(held)) = (g.room.as_mut(), held) else { return };
     if room.lane.state != LaneState::Off {
         lane_step(room, &polled, &out, &results, &link, held, queue, &budget, now.volume.as_deref());
@@ -1475,6 +1496,9 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         };
         if let Some(why) = failed {
             warn!("{}: refused, {why}; the entry's light stays, no live updates in this visit", room.at());
+            if let Some(share) = share.as_deref_mut() {
+                (share.room, share.refused, share.parts) = (None, Some((room.place, why)), None);
+            }
             g.room = None;
         }
         return;

@@ -22,7 +22,7 @@ const PBR_LIGHTING: &str = "embedded://bevy_pbr/render/pbr_lighting.wesl";
 /// The embedded asset path under which bevy_pbr registers `bevy_pbr::pbr_functions`.
 const PBR_FUNCTIONS: &str = "embedded://bevy_pbr/render/pbr_functions.wesl";
 
-mod display_shader;
+pub(crate) mod display_shader;
 #[cfg(test)]
 pub(crate) use self::display_shader::{
     lighting_patched, flashlight_display_scale, flashlight_specular_scale, BEVY_ATTENUATION,
@@ -322,31 +322,63 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     };
     // The bounce light's hook goes in after the ambient occlusion's, whose names it uses; it
     // too acts only under its shader def (rtgi_volume.rs).
-    // Under physical PBR it waits with the occlusion's hook (#4287), whose names it needs.
-    let (patched, rtgi_hooked) = match (!physical).then(|| crate::rtgi_volume::hook_patched(&patched)).flatten() {
-        Some(hooked) => (hooked, true),
-        None if physical => {
-            info!("RTGI volume: not under physical PBR yet (it needs the occlusion's lighting hook)");
+    // Under physical PBR its own hook goes into the lines that add the room's ambient diffuse
+    // light (rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS`), which need no occlusion names; with the
+    // reflection gate (`PHYSICAL_GATED_HOOK_EDITS`) the flat ambient of a view whose environment
+    // map has no cube as well, since the gate keeps the cube's diffuse line apart from it. It goes
+    // in before the gate, which then still finds every anchor and checks the hook's text too. Under
+    // physical PBR the two go in together ([`physical_hook_and_gate`]): a gate that fails takes the
+    // gated hook back with it. Nothing goes in between them there (the RT lamp shadows' hook is not
+    // made under physical PBR, below).
+    let (patched, rtgi_hooked, physical_gated) = if physical {
+        let (text, hooked, gated) = physical_hook_and_gate(&patched, gating, reflection_gate::gate_patched);
+        if !hooked {
+            error!("{PBR_FUNCTIONS}: the physical RTGI volume hook's anchors not found (Bevy or an earlier patch changed?); no view gets a bounce light volume");
             crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
-            (patched, false)
         }
-        None => {
-            error!("{PBR_FUNCTIONS}: the RTGI volume hook's anchors not found (Bevy or an earlier patch changed?); no view gets a bounce light volume");
-            crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
-            (patched, false)
+        (text, hooked, Some(gated))
+    } else {
+        match crate::rtgi_volume::hook_patched(&patched) {
+            Some(hooked) => (hooked, true, None),
+            None => {
+                error!("{PBR_FUNCTIONS}: the RTGI volume hook's anchors not found (Bevy or an earlier patch changed?); no view gets a bounce light volume");
+                crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
+                (patched, false, None)
+            }
         }
+    };
+    // The RT lamp shadows' hook (rt_shadows/hook.rs) after the bounce light's, only in a run with
+    // their aid's hard arm: nothing of it otherwise. It acts only under its shader def.
+    // Under physical PBR it is not made: its anchors are in the display-value lamp loop.
+    let rt_hard = crate::rt_shadows::arm() == crate::rt_shadows::Arm::Hard;
+    if rt_hard && physical {
+        info!("RT lamp shadows: not under physical PBR yet (their hook edits the display-value lamp loop)");
+        crate::rt_shadows::set_shadows_hook_state(crate::rt_shadows::ShadowsHookState::Failed);
+    }
+    let (patched, rt_hooked) = if rt_hard && !physical {
+        match crate::rt_shadows::hook::hook_patched(&patched) {
+            Some(hooked) => (hooked, true),
+            None => {
+                error!("{PBR_FUNCTIONS}: the RT lamp shadows hook's anchors not found (Bevy or an earlier patch changed?); no view gets RT shadows");
+                crate::rt_shadows::set_shadows_hook_state(crate::rt_shadows::ShadowsHookState::Failed);
+                (patched, false)
+            }
+        }
+    } else {
+        (patched, false)
     };
     // The reflection gate last (lights/reflection_gate.rs): the view's environment map light
     // reaches only fragments that opt in. Made whether or not reflections are on in this run;
     // without the opt-in def its text compiles to what Bevy's did without a cube. Under
-    // physical PBR (the Physical lighting row), PhysicalIblPlugin provides full-scene IBL directly.
-    let (patched, gated) = if !gating {
-        (patched, false)
-    } else {
-        match reflection_gate::gate_patched(&patched) {
+    // physical PBR (the Physical lighting row), PhysicalIblPlugin provides full-scene IBL directly;
+    // there the gate went in with the bounce light's hook, above.
+    let (patched, gated) = match physical_gated {
+        _ if !gating => (patched, false),
+        Some(gated) => (patched, gated),
+        None => match reflection_gate::gate_patched(&patched) {
             Some(gated) => (gated, true),
             None => (patched, false),
-        }
+        },
     };
     let patched = crate::fog::with_source(shader, patched);
     // Nothing is published as installed unless the patched shader is in place: a gate
@@ -355,6 +387,9 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         error!("{PBR_FUNCTIONS}: the patched shader could not be stored ({e:?}); surfaces keep Bevy's lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
+        if rt_hooked {
+            crate::rt_shadows::set_shadows_hook_state(crate::rt_shadows::ShadowsHookState::Failed);
+        }
         if gating {
             reflection_gate_failed();
         }
@@ -371,7 +406,18 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     }
     if rtgi_hooked {
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Installed);
-        info!("lights: RTGI volume hook installed");
+        if physical && gated {
+            info!("lights: physical RTGI volume hook installed with the reflection gate (the flat ambient, and on authored materials their cube's diffuse light, take the volume's bounce; their reflections are left as they are)");
+        } else if physical {
+            info!("lights: physical RTGI volume hook installed without the reflection gate (the environment cube's diffuse light and the flat ambient take the volume's bounce)");
+        } else {
+            info!("lights: RTGI volume hook installed");
+        }
+    }
+    // Only now that the patched shader is stored (rt_shadows.rs: the hard arm's views wait for it).
+    if rt_hooked {
+        crate::rt_shadows::set_shadows_hook_state(crate::rt_shadows::ShadowsHookState::Installed);
+        info!("lights: RT lamp shadows hook installed");
     }
     if gating {
         if gated {
@@ -389,6 +435,31 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
 fn reflection_gate_failed() {
     nvf_assets::reflection_cube::set_gate_state(nvf_assets::reflection_cube::GateState::Failed);
     error!("{PBR_FUNCTIONS}: the reflection gate's anchors not found (Bevy changed?); reflections on authored materials stay off (no cube is attached)");
+}
+
+/// Under physical PBR: the bounce light's physical hook on `source` (the light loop with the
+/// patches before it made), then, where `gating`, the reflection gate by `gate` (lights.rs passes
+/// `reflection_gate::gate_patched`): (the text, whether the hook went in, whether the gate went
+/// in). With the gate the hook is the gated one (rtgi_volume/hook.rs `PHYSICAL_GATED_HOOK_EDITS`,
+/// which takes the cubeless view's flat ambient too). Should the gate then not go in, that text
+/// would leave Bevy's ungated environment block with both the cube's diffuse line and the
+/// cubeless line hooked, which run in one fragment of a view with an environment map and no cube
+/// of its own, so the bounce would be added twice: the hook is then made again from `source`
+/// without the gate's line (`PHYSICAL_HOOK_EDITS`), as in a run without the gate
+/// (rtgi-volume.md "Under Physical lighting").
+fn physical_hook_and_gate(source: &str, gating: bool, gate: impl Fn(&str) -> Option<String>) -> (String, bool, bool) {
+    let ungated = || match crate::rtgi_volume::physical_hook_patched(source) {
+        Some(hooked) => (hooked, true, false),
+        None => (source.to_string(), false, false),
+    };
+    if !gating {
+        return ungated();
+    }
+    let hooked = crate::rtgi_volume::physical_gated_hook_patched(source);
+    match gate(hooked.as_deref().unwrap_or(source)) {
+        Some(gated) => (gated, hooked.is_some(), true),
+        None => ungated(),
+    }
 }
 
 /// How a light's brightness moves by itself: LIGH DATA flags 3 "Flicker", 6 "Flicker
@@ -1009,6 +1080,36 @@ mod tests {
         let sun_patched = crate::sun_visibility::hook_patched(&physical_functions).expect("sun_visibility hook applies after physical_patched");
         // Authored reflections under physical lighting: the reflection gate goes in after them.
         assert!(reflection_gate::gate_patched(&sun_patched).is_some(), "the reflection gate applies after physical_patched");
+    }
+
+    /// Under physical PBR the bounce light's hook and the reflection gate go in together: with the
+    /// gate, the gated hook (the cubeless line too); without it, or should the gate fail, the
+    /// ungated hook made again from the text before it, so the cube's line and the cubeless line
+    /// of Bevy's ungated environment block are never both hooked.
+    #[test]
+    fn a_failed_gate_takes_the_gated_physical_hook_back() {
+        use crate::rtgi_volume::hook::{PHYSICAL_CUBELESS_LINE, PHYSICAL_CUBELESS_LINE_HOOKED, PHYSICAL_DIFFUSE_LINE_HOOKED, PHYSICAL_FLAT_LINE_HOOKED};
+        let functions_src = unix_lines(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../vendor/bevy_pbr/src/render/pbr_functions.wesl")).expect("vendored pbr_functions.wesl"));
+        let pre = crate::sun_visibility::hook_patched(&physical_patched(&functions_src).expect("physical_patched")).expect("the sun's hook");
+        let ungated = crate::rtgi_volume::physical_hook_patched(&pre).expect("the ungated physical hook");
+        // The gate made: the gated hook under it.
+        let (text, hooked, gated) = physical_hook_and_gate(&pre, true, reflection_gate::gate_patched);
+        assert!(hooked && gated);
+        assert_eq!(Some(text.clone()), reflection_gate::gate_patched(&crate::rtgi_volume::physical_gated_hook_patched(&pre).unwrap()));
+        assert!(text.contains(PHYSICAL_CUBELESS_LINE_HOOKED), "behind the gate the cubeless line is hooked");
+        // The gate refused: the ungated hook, the cubeless line left as it is.
+        let (text, hooked, gated) = physical_hook_and_gate(&pre, true, |_| None);
+        assert!(hooked && !gated);
+        assert_eq!(text, ungated, "the hook made again without the gate's line");
+        assert!(!text.contains(PHYSICAL_CUBELESS_LINE_HOOKED) && text.matches(PHYSICAL_CUBELESS_LINE).count() == 1, "the cubeless line not hooked");
+        assert!(text.contains(PHYSICAL_DIFFUSE_LINE_HOOKED) && text.contains(PHYSICAL_FLAT_LINE_HOOKED), "the cube's line and the flat ambient hooked");
+        // No gate asked for: the ungated hook, the gate not called.
+        let (text, hooked, gated) = physical_hook_and_gate(&pre, false, |_| panic!("no gate without gating"));
+        assert_eq!((text, hooked, gated), (ungated, true, false));
+        // A text the hook does not fit: left as it is, nothing hooked.
+        assert_eq!(physical_hook_and_gate("fn x() {}
+", true, |_| None), ("fn x() {}
+".to_string(), false, false));
     }
 
     /// CPU white-furnace check for EON (`Fd_OrenNayar` without dielectric coupling):
