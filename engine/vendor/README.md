@@ -687,13 +687,13 @@ device with ray queries whose stage limits it admitted:
 
 - `src/render/mesh_view_bindings.rs`: the render-world view component `NvfRtEffectsBindings` (a
   top level acceleration structure and a uniform buffer), the layout key bit
-  `MeshPipelineViewLayoutKey::NVF_RT_EFFECTS` (21) and bindings 51-54 of the mesh view bind
-  group (51 the structure, 52 the slots' uniform; since slice S1b 53 the RT pass's half-res
-  visibility and 54 its view distances, unfilterable float textures; 50 is the ALCS far maps'), fragment stage only,
+  `MeshPipelineViewLayoutKey::NVF_RT_EFFECTS` (22) and bindings 53-56 of the mesh view bind
+  group (53 the structure, 54 the slots' uniform; since slice S1b 55 the RT pass's half-res
+  visibility and 56 its view distances, unfilterable float textures; 50 is the ALCS far maps' and 51-52 are the skin colour textures'), fragment stage only,
   present only for a view with it (made by the public `nvf_rt_effects_layout_entries`); the
   counter `NVF_RT_EFFECTS_VIEW_BIND_GROUPS`.
-- `src/render/mesh.rs`: `MeshPipelineKey::NVF_RT_EFFECTS` (bit 31; the packed fields above it
-  move up by one more and end at bit 52, below the base mesh key's bits from 58), set by
+- `src/render/mesh.rs`: `MeshPipelineKey::NVF_RT_EFFECTS` (bit 32; the packed fields above it
+  move up by one more and end at bit 53, below the base mesh key's bits from 58), set by
   `check_views_need_specialization` from the same component. No shader def follows from it:
   nvf-assets' NIF material pushes its own (`NVF_RT_SPIKE` in S1a), under which alone
   `enable wgpu_ray_query;` and the declarations compile.

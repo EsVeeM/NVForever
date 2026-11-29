@@ -163,7 +163,7 @@ fn counts_take_the_fragment_stages_buffers_and_structures() {
 fn the_rt_bindings_are_one_structure_and_one_uniform_in_the_fragment_stage() {
     assert_eq!(rt_bindings(), RtCounts { storage: 0, uniforms: 1, structures: 1, textures: 2 }, "and since S1b the visibility and its distances");
     let entries = nvf_rt_effects_layout_entries(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS);
-    assert_eq!(entries.iter().map(|e| e.0).collect::<Vec<_>>(), [51, 52, 53, 54]);
+    assert_eq!(entries.iter().map(|e| e.0).collect::<Vec<_>>(), [53, 54, 55, 56]);
     for (b, e) in entries {
         assert_eq!(e.build(b, ShaderStages::VERTEX_FRAGMENT).visibility, ShaderStages::FRAGMENT, "binding {b}: the vertex stage's counts stay upstream's");
     }
@@ -184,7 +184,7 @@ fn the_admission_needs_ray_queries_and_every_limit() {
         (WgpuLimits { max_storage_buffers_per_shader_stage: 5, ..roomy.clone() }, "storage buffers"),
         (WgpuLimits { max_uniform_buffers_per_shader_stage: 8, ..roomy.clone() }, "uniform buffers"),
         (WgpuLimits { max_buffers_and_acceleration_structures_per_shader_stage: 15, ..roomy.clone() }, "buffers and acceleration structures"),
-        (WgpuLimits { max_bindings_per_bind_group: 54, ..roomy.clone() }, "bindings of a group"),
+        (WgpuLimits { max_bindings_per_bind_group: 56, ..roomy.clone() }, "bindings of a group"),
         (WgpuLimits { max_sampled_textures_per_shader_stage: 1, ..roomy.clone() }, "sampled textures"),
     ] {
         match admit(rays, &short, &one) {
@@ -384,8 +384,8 @@ fn only_the_world_camera_passes_the_extractions_filter() {
 /// The RT bit is the last flag, below the packed fields, and the bounce volume's keeps its place.
 #[test]
 fn the_rt_bit_is_the_last_flag_and_the_packed_fields_hold() {
-    assert_eq!(MeshPipelineKey::NVF_RT_EFFECTS.bits(), 1 << 31);
-    assert_eq!(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS.bits(), 1 << 21);
+    assert_eq!(MeshPipelineKey::NVF_RT_EFFECTS.bits(), 1 << 32);
+    assert_eq!(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS.bits(), 1 << 22);
     assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_RT_EFFECTS);
     assert_eq!(MeshPipelineKey::NVF_RTGI_VOLUME.bits(), 1 << 30);
     assert_eq!(((MeshPipelineKey::NVF_RT_EFFECTS.bits() << 1) - 1) & MeshPipelineKey::ALL_RESERVED_BITS.bits(), 0, "flags below the fields");
@@ -407,7 +407,7 @@ mod list {
     fn recipe(label: &str, defs: &[&'static str], structure: bool) -> PipelineRecipe {
         let mut entries = vec![BindGroupLayoutEntry { binding: 0, visibility: ShaderStages::FRAGMENT, ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }];
         if structure {
-            entries.push(BindGroupLayoutEntry { binding: 50, visibility: ShaderStages::FRAGMENT, ty: BindingType::AccelerationStructure { vertex_return: false }, count: None });
+            entries.push(BindGroupLayoutEntry { binding: 53, visibility: ShaderStages::FRAGMENT, ty: BindingType::AccelerationStructure { vertex_return: false }, count: None });
         }
         PipelineRecipe::Compute {
             label: Some(label.into()),
@@ -672,7 +672,7 @@ mod hard {
     #[test]
     fn rt_pipelines_are_told_by_their_layout_and_pass() {
         use bevy::render::render_resource::{BindGroupLayoutDescriptor, PipelineDescriptor, RenderPipelineDescriptor};
-        let structure = wgpu::BindGroupLayoutEntry { binding: 50, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::AccelerationStructure { vertex_return: false }, count: None };
+        let structure = wgpu::BindGroupLayoutEntry { binding: 53, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::AccelerationStructure { vertex_return: false }, count: None };
         let make = |rt: bool, prepass: bool| {
             let mut d = RenderPipelineDescriptor::default();
             if rt {

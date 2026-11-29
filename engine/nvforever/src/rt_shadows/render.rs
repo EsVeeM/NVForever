@@ -55,7 +55,7 @@ pub(crate) struct RoomShare {
     pub(crate) budget: Option<nvf_rtgi_live::Budget>,
 }
 
-/// Four bytes in the previously unused counts.w of binding 52. The shader reads the
+/// Four bytes in the previously unused counts.w of binding 54. The shader reads the
 /// lateral slope in 1/127.5 units; this keeps the shader free of angle conversions.
 pub(super) fn contact_word(strength: f32, spread_degrees: f32, range: u8, pairs: u8) -> u32 {
     u32::from_le_bytes([
@@ -143,7 +143,7 @@ struct RtState {
     /// The pipeline list told of the admission; its line about the recipes that trace rays said.
     released: bool,
     ray_said: bool,
-    /// The 1x1 stand-ins of bindings 53-54 for the arms that trace nothing (and the hard arm before
+    /// The 1x1 stand-ins of bindings 55-56 for the arms that trace nothing (and the hard arm before
     /// its textures are made).
     stand_ins: Option<Targets>,
     /// The hard arm's visibility pass: its pipelines (single, multisampled depth), uniform,
@@ -367,7 +367,7 @@ fn extract(
     state.current = crate::rtgi_volume::place(main.streamer.as_deref(), main.script.as_deref());
     state.half_visible = state.half_contact && main.request.as_ref().is_some_and(|r| r.shows_bounce(state.current));
     let (tlas, view_state) = view_structure(state, &share, device.wgpu_device(), &queue);
-    // Slice S2: the effects' own structure of the bound room (binding 51 keeps the bounce light's:
+    // Slice S2: the effects' own structure of the bound room (binding 53 keeps the bounce light's:
     // the main pass traces nothing), its movables where they are now.
     if state.arm() == Arm::Hard {
         let moved_refs: Vec<u32> = main.repositioned.iter().map(|r| r.0).collect();
@@ -384,7 +384,7 @@ fn extract(
     }
     let target = view_target(view.map(|v| v.entity), tlas.is_some());
     flag.0.store(target.is_some(), std::sync::atomic::Ordering::Relaxed);
-    // The textures bound at 53-54: the pass's where it has them, else the stand-ins (prepare puts
+    // The textures bound at 55-56: the pass's where it has them, else the stand-ins (prepare puts
     // the pass's in when it makes them anew).
     let textures = state.pass.as_ref().and_then(|p| p.targets.as_ref()).or(state.stand_ins.as_ref()).map(|t| (t.visibility_view.clone(), t.distances_view.clone()));
     for (e, mut b) in &mut bound {
@@ -607,7 +607,7 @@ fn view_structure(state: &mut RtState, share: &RoomShare, device: &wgpu::Device,
         Arm::Spike if state.refuse == Some(Refuse::Room) => off(Refusal::Room(format!("test aid {}", super::REFUSE_AID)).text()),
         Arm::Spike if state.view.is_none() => off(NO_VIEW.into()),
         Arm::Spike => match &state.spike {
-            Some(Ok(s)) => (Some(s.tlas.clone()), ViewState::On("the spike's one-triangle structure bound at binding 51".into())),
+            Some(Ok(s)) => (Some(s.tlas.clone()), ViewState::On("the spike's one-triangle structure bound at binding 53".into())),
             Some(Err(why)) => off(format!("the spike's structure: {why}")),
             None => off("the spike's structure not built yet".into()),
         },
@@ -617,7 +617,7 @@ fn view_structure(state: &mut RtState, share: &RoomShare, device: &wgpu::Device,
             let what = if state.arm() == Arm::Hard { "the slotted lamps' visibility traced at half resolution" } else { "nothing traced" };
             match (pick_room(state.current, view.is_some(), room, share.refused.as_ref(), state.bind_failed.as_ref(), state.refuse == Some(Refuse::Room)), view) {
                 (Pick::Room(p, room), Some(view)) => match bind_room(state, p, &room, view, device, queue) {
-                    Ok(()) => (Some(room.view().tlas.clone()), ViewState::On(format!("{}: its room bound at binding 51, {what} (the view in {})", at(p), visit_of(state.current)))),
+                    Ok(()) => (Some(room.view().tlas.clone()), ViewState::On(format!("{}: its room bound at binding 53, {what} (the view in {})", at(p), visit_of(state.current)))),
                     Err(why) => off(Refusal::Room(format!("{}: its group for the effects was not made: {why}", at(p))).text()),
                 },
                 (Pick::Off(why), _) => {

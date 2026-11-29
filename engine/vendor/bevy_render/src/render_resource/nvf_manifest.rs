@@ -1039,7 +1039,7 @@ mod tests {
         let Recipe::Compute { layout, stage, .. } = &mut r else { unreachable!() };
         if by_layout {
             layout[0].entries.push(wgpu::BindGroupLayoutEntry {
-                binding: 50,
+                binding: 53,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
                 count: None,

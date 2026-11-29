@@ -17,7 +17,7 @@ pub(crate) struct RtCounts {
     pub(crate) storage: u32,
     pub(crate) uniforms: u32,
     pub(crate) structures: u32,
-    /// Sampled textures (since slice S1b the view's group holds two more: 53-54).
+    /// Sampled textures (since slice S1b the view's group holds two more: 55-56).
     pub(crate) textures: u32,
 }
 
@@ -96,8 +96,8 @@ fn fits(limits: &WgpuLimits, fragment: RtCounts) -> Result<(), String> {
         ("uniform buffers in the fragment stage", fragment.uniforms, limits.max_uniform_buffers_per_shader_stage),
         ("buffers and acceleration structures in the fragment stage", fragment.combined(), limits.max_buffers_and_acceleration_structures_per_shader_stage),
         ("sampled textures in the fragment stage", fragment.textures, limits.max_sampled_textures_per_shader_stage),
-        // Binding 54 is the view group's highest.
-        ("bindings of a group (as a binding's number)", 54, limits.max_bindings_per_bind_group.saturating_sub(1)),
+        // Binding 56 is the view group's highest.
+        ("bindings of a group (as a binding's number)", 56, limits.max_bindings_per_bind_group.saturating_sub(1)),
     ];
     match needs.iter().find(|(_, has, most)| has > most) {
         Some((what, has, most)) => Err(format!("{has} {what}, the device allows {most}")),
@@ -148,7 +148,7 @@ pub(crate) fn fragment_totals(device: &RenderDevice, layouts: &MeshPipelineViewL
     .collect()
 }
 
-/// The RT bindings alone (bindings 51-54), as the vendored layout makes them.
+/// The RT bindings alone (bindings 53-56), as the vendored layout makes them.
 #[cfg(test)]
 pub(crate) fn rt_bindings() -> RtCounts {
     let entries: Vec<BindGroupLayoutEntry> = bevy::pbr::nvf_rt_effects_layout_entries(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS).into_iter().map(|(b, e)| e.build(b, ShaderStages::FRAGMENT)).collect();

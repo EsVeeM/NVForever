@@ -18,10 +18,10 @@ Nothing traces a lamp yet. The aid's arms:
 
 - `NVF_PLAY_DEBUG_RT_SHADOWS=1` (or `plumb`): the plumbing. Needs the bounce light's kept room
   (`NVF_PLAY_DEBUG_RTGI_ENTRY=1`, live updates on); without it one line says so and nothing is
-  added. The world camera's view gets bevy_pbr's mesh view bindings 51 (the room's top level
-  structure) and 52 (a uniform of the view's lamp slots), fragment stage only; no shader reads
+  added. The world camera's view gets bevy_pbr's mesh view bindings 53 (the room's top level
+  structure) and 54 (a uniform of the view's lamp slots), fragment stage only; no shader reads
   them in this arm (the "on without a trace" arm of the cost comparison).
-- `NVF_PLAY_DEBUG_RT_SHADOWS=spike`: the pipeline-cache spike. Binding 50 holds a structure of one
+- `NVF_PLAY_DEBUG_RT_SHADOWS=spike`: the pipeline-cache spike. Binding 53 holds a structure of one
   triangle (z = 1 around the z axis), and the NIF main-pass pipelines of the world view, made
   through Bevy's own pipeline cache, get the shader def `NVF_RT_SPIKE` (nvf-assets
   nif_material.rs `rt_defs`): `enable wgpu_ray_query;`, the structure's declaration and the trace
@@ -77,7 +77,7 @@ whether the indices changed in that frame or not:
 
 **Admission** (`admit.rs`). Every forward pipeline drawn in a view with the bindings shares its
 layout, so each pipeline that can be drawn there is counted as it can exist: the view's layout
-under the bounce volume's fullest view key with bindings 51-54, the fullest of bevy_pbr's own mesh
+under the bounce volume's fullest view key with bindings 53-56, the fullest of bevy_pbr's own mesh
 layouts as this device made them (the skin's and morph targets' buffers are seen by the vertex
 stage alone and are not charged to the fragment stage), and one of the world's materials, named.
 Each must fit its fragment stage's storage buffers, acceleration structures, uniforms and the
@@ -108,7 +108,7 @@ group layouts before its validation scope, so without the filter a saved layout 
 would be an error of the frame on a device without the feature.
 
 **Vendored bevy_pbr** (engine/vendor/README.md "NVForever RT effects"): the view component
-`NvfRtEffectsBindings`, the layout key bit 21, the mesh key bit 31, bindings 51-54 (50 is upstream's ALCS far maps, 2026-11-24, so the RT effects moved up one at the merge of 2026-11-28); one component
+`NvfRtEffectsBindings`, the layout key bit 22, the mesh key bit 32, bindings 53-56 (after the ALCS far maps at 50 and skin colour at 51-52); one component
 drives the key, the layout and the bind group in the same frame, inserted or removed at extraction
 alone. The run's last lines say `rt effects: view bind groups with RT entries <n>`.
 
@@ -131,7 +131,7 @@ The aid's arm `NVF_PLAY_DEBUG_RT_SHADOWS=hard` (with the bounce light's kept roo
   shadow it. Hard: the first accepted hit ends the ray; candidates of the alpha-tested geometry are
   held against their material's cutoff from the room's own alpha (vertex alpha times the colour
   level's alpha, bilinear; the bounce kernel's rule in plain floats). Writes each slot's visibility
-  (RGBA8, 1 lit) and the texel's view distance (R32F) to its own textures (bindings 53, 54).
+  (RGBA8, 1 lit) and the texel's view distance (R32F) to its own textures (bindings 55, 56).
 - **The lamp loop** (`rt_shadows/hook.rs`, `rt_shadows.wesl`), only NIF surfaces' main passes
   (`NVF_RT_SHADOWS`, nif_material.rs `rt_defs`): the visibility read once a fragment, upsampled from
   the four texels around it (texel i holds pixel 2i, centre 2i + 0.5: the fragment at r reads at
@@ -255,7 +255,7 @@ worker (`rt_shadows/split.rs`).
   housing's with bit 23 and its number first) plus its number in the geometry. **Without the effects'
   structure** (refused, the parts not taken apart, a limit short) nothing is traced: the pass waits and
   the slotted lamps go back to ALC. Only the comparison's arm (`..._SCENE=room`) traces the bounce
-  light's structure (its table `[0, opaque]`, mask 0xff). Binding 50 of the main pass keeps the bounce
+  light's structure (its table `[0, opaque]`, mask 0xff). Binding 53 of the main pass keeps the bounce
   light's structure (the main pass traces nothing).
 - **Moves.** Each frame at extraction every movable's place is read from the main world; an instance
   that moved by more than a ten-thousandth (of itself past 1) is written, and the top level structure

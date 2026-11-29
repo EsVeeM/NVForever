@@ -38475,7 +38475,7 @@ forbid = [
 
 [[scenario]]
 name = "rt-shadows-plumb"
-source = "[design, #3009 RT look S1a] docs/design/rt-shadows.md: NVF_PLAY_DEBUG_RT_SHADOWS=1 with the bounce light's entry on in Doc Mitchell's house: the device admits the RT bindings, the world view gets the kept room's structure at binding 51, the room is bound with its tables for the effects' compute pass and its probe ray answers, the lamp slots resolve against the frame's clustered lights, and view bind groups carry the RT entries; nothing traced in the view"
+source = "[design, #3009 RT look S1a] docs/design/rt-shadows.md: NVF_PLAY_DEBUG_RT_SHADOWS=1 with the bounce light's entry on in Doc Mitchell's house: the device admits the RT bindings, the world view gets the kept room's structure at binding 53, the room is bound with its tables for the effects' compute pass and its probe ray answers, the lamp slots resolve against the frame's clustered lights, and view bind groups carry the RT entries; nothing traced in the view"
 note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switches) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands."
 requires = ["NVF_SMOKE_DEV_AIDS"]
 areas = ["renderer", "graphics"]
@@ -38489,7 +38489,7 @@ run_seconds = 16
 order = [[
   "rt shadows: on (NVF_PLAY_DEBUG_RT_SHADOWS=plumb), slice S1a",
   "rt shadows: the device admits the RT bindings",
-  { re = 'rt shadows: on for the world view: [0-9A-F]{8} visit \d+: its room bound at binding 51, nothing traced', label = "the room's structure on the view (rt-shadows-plumb)" },
+  { re = 'rt shadows: on for the world view: [0-9A-F]{8} visit \d+: its room bound at binding 53, nothing traced', label = "the room's structure on the view (rt-shadows-plumb)" },
 ]]
 expect = [
   { re = 'rt shadows: [0-9A-F]{8} visit \d+: the room bound for the effects \(\d+ triangles, \d+ opaque, \d+ bytes of tables\)', count = 1, label = "the effects' group made once for the visit (rt-shadows-plumb)" },
@@ -38507,7 +38507,7 @@ forbid = [
 
 [[scenario]]
 name = "rt-shadows-spike"
-source = "[design, #3009 RT look S1a, plan R1.2.1] docs/design/rt-shadows.md: NVF_PLAY_DEBUG_RT_SHADOWS=spike in Doc Mitchell's house: the NIF main-pass pipelines made through Bevy's pipeline cache with NVF_RT_SPIKE trace a one-triangle structure at binding 51; a screenshot after the screen lifts holds both the hit colour (green) and the miss colour (magenta)"
+source = "[design, #3009 RT look S1a, plan R1.2.1] docs/design/rt-shadows.md: NVF_PLAY_DEBUG_RT_SHADOWS=spike in Doc Mitchell's house: the NIF main-pass pipelines made through Bevy's pipeline cache with NVF_RT_SPIKE trace a one-triangle structure at binding 53; a screenshot after the screen lifts holds both the hit colour (green) and the miss colour (magenta)"
 note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switches) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands. The bounce light is not needed for the spike."
 requires = ["NVF_SMOKE_DEV_AIDS"]
 areas = ["renderer", "graphics"]
@@ -38522,7 +38522,7 @@ order = [[
   "rt shadows: on (NVF_PLAY_DEBUG_RT_SHADOWS=spike), slice S1a",
   "rt shadows: the device admits the RT bindings",
   "rt shadows: spike: a one-triangle structure built",
-  "rt shadows: on for the world view: the spike's one-triangle structure bound at binding 51",
+  "rt shadows: on for the world view: the spike's one-triangle structure bound at binding 53",
   { re = 'rt shadows: spike: \d+ hit pixels \(green\) and \d+ miss pixels \(magenta\) in their squares, \d+ in the other.s, of \d+ judged .*: PASS$', label = "each colour in its own squares of the checkerboard, drawn by the traced NIF pipelines (rt-shadows-spike)" },
 ]]
 forbid = [
@@ -38687,11 +38687,11 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 22
 order = [[
   "test aid NVF_PLAY_TEST_CONSOLE: coc GSProspectorSaloonInterior",
-  { re = 'rt shadows: on for the world view: [0-9A-F]{8} visit 1: its room bound at binding 51, the slotted lamps. visibility traced at half resolution \(the view in [0-9A-F]{8} visit 1\)', label = "the saloon's room (visit 1) on its own view (rt-shadows-travel)" },
+  { re = 'rt shadows: on for the world view: [0-9A-F]{8} visit 1: its room bound at binding 53, the slotted lamps. visibility traced at half resolution \(the view in [0-9A-F]{8} visit 1\)', label = "the saloon's room (visit 1) on its own view (rt-shadows-travel)" },
   { re = 'rt shadows: [0-9A-F]{8} visit 1: the probe ray met .*the view in [0-9A-F]{8} visit 1\)', label = "the saloon's own probe answered in its own visit (rt-shadows-travel)" },
   { re = 'rt shadows: [0-9A-F]{8} visit 1: the view.s structure given after a travel with up to [1-9]\d* RT pipelines queued or compiling from the travel to \d+ frames after it, \d+ at the crossing \(.*; the cell its travel asked for: yes\)', label = "an RT pipeline queued or compiling for the saloon's view after the first travel, the visit the saloon the travel asked for (rt-shadows-travel)" },
   "test aid NVF_PLAY_TEST_CONSOLE: coc GSDocMitchellHouse",
-  { re = 'rt shadows: on for the world view: [0-9A-F]{8} visit 2: its room bound at binding 51, the slotted lamps. visibility traced at half resolution \(the view in [0-9A-F]{8} visit 2\)', label = "the house's room again (visit 2) on the new visit's view (rt-shadows-travel)" },
+  { re = 'rt shadows: on for the world view: [0-9A-F]{8} visit 2: its room bound at binding 53, the slotted lamps. visibility traced at half resolution \(the view in [0-9A-F]{8} visit 2\)', label = "the house's room again (visit 2) on the new visit's view (rt-shadows-travel)" },
   { re = 'rt shadows: [0-9A-F]{8} visit 2: the probe ray met .*the view in [0-9A-F]{8} visit 2\)', label = "the new visit's own probe answered in it (rt-shadows-travel)" },
   { re = 'rt shadows: [0-9A-F]{8} visit 2: the view.s structure given after a travel with up to \d+ RT pipelines queued or compiling .*; the cell its travel asked for: yes\)', label = "the house the second travel asked for (rt-shadows-travel)" },
 ]]
@@ -38699,7 +38699,7 @@ expect = [
   { re = 'rt shadows: (?P<v>[0-9A-F]{8} visit \d+): the room bound for the effects \(.*\), a probe ray sent from the eye \(the view in (?P=v)\)', min = 2, label = "a room bound for the effects on each visit after a travel, its own (rt-shadows-travel)" },
 ]
 forbid = [
-  { re = 'rt shadows: on for the world view: (?P<r>[0-9A-F]{8} visit \d+): its room bound at binding 51, .*\(the view in (?!(?P=r)\))', label = "a room on another visit's view (rt-shadows-travel)" },
+  { re = 'rt shadows: on for the world view: (?P<r>[0-9A-F]{8} visit \d+): its room bound at binding 53, .*\(the view in (?!(?P=r)\))', label = "a room on another visit's view (rt-shadows-travel)" },
   { re = 'rt shadows: (?P<r>[0-9A-F]{8} visit \d+): the room bound for the effects .*\(the view in (?!(?P=r)\))', label = "a room bound for the effects in another visit (rt-shadows-travel)" },
   { text = "the room was not bound for the effects", label = "a binding failed (rt-shadows-travel)" },
   { re = ' RT main-pass pipelines ready, \d+ failed, [1-9]\d* RT prepass or shadow pipelines', label = "an RT pipeline of a prepass or a shadow pass (never given the bindings) (rt-shadows-travel)" },
@@ -38725,7 +38725,7 @@ order = [[
   "rt shadows: on (NVF_PLAY_DEBUG_RT_SHADOWS=hard), slice S1b",
   "lights: RT lamp shadows hook installed",
   "rt shadows: the device admits the RT bindings",
-  { re = 'rt shadows: on for the world view: (?P<v>[0-9A-F]{8} visit \d+): its room bound at binding 51, the slotted lamps. visibility traced at half resolution \(the view in (?P=v)\)', label = "the room on the view, traced (rt-shadows-hard)" },
+  { re = 'rt shadows: on for the world view: (?P<v>[0-9A-F]{8} visit \d+): its room bound at binding 53, the slotted lamps. visibility traced at half resolution \(the view in (?P=v)\)', label = "the room on the view, traced (rt-shadows-hard)" },
   { re = 'rt shadows: the visibility pass runs: \d+x\d+ half res, 4 slots, hard rays', label = "the pass runs (rt-shadows-hard)" },
   { re = 'rt shadows: [0-9A-F]{8} visit \d+: hard: (?P<n>\d+) rays and \d+ alpha candidates a frame', range = [1, 1000000000], label = "rays traced every frame (rt-shadows-hard)" },
 ]]
@@ -38759,7 +38759,7 @@ order = [[
   "rt shadows: on (NVF_PLAY_DEBUG_RT_SHADOWS=hard), slice S1b",
   "lights: RT lamp shadows hook installed",
   "rt shadows: the device admits the RT bindings",
-  { re = 'rt shadows: on for the world view: (?P<v>[0-9A-F]{8} visit \d+): its room bound at binding 51, the slotted lamps. visibility traced at half resolution \(the view in (?P=v)\)', label = "the room on the view, traced (rt-shadows-hard-saloon)" },
+  { re = 'rt shadows: on for the world view: (?P<v>[0-9A-F]{8} visit \d+): its room bound at binding 53, the slotted lamps. visibility traced at half resolution \(the view in (?P=v)\)', label = "the room on the view, traced (rt-shadows-hard-saloon)" },
   { re = 'rt shadows: the visibility pass runs: \d+x\d+ half res, 4 slots, hard rays', label = "the pass runs (rt-shadows-hard-saloon)" },
   { re = 'rt shadows: [0-9A-F]{8} visit \d+: hard: (?P<n>\d+) rays and \d+ alpha candidates a frame', range = [1, 1000000000], label = "rays traced every frame (rt-shadows-hard-saloon)" },
 ]]

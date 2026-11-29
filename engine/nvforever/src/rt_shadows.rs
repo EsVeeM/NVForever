@@ -20,7 +20,7 @@
 //!   the flashlight keeps its own map) that reach the view's frustum, by an estimate of their light
 //!   on screen, a lamp keeping its slot against one not [`choose::KEEP`] times better. Carried
 //!   through extraction as render-world entities and resolved against **this frame's**
-//!   `entity_to_index` of bevy_pbr's clustered lights, into a per-view uniform (binding 52).
+//!   `entity_to_index` of bevy_pbr's clustered lights, into a per-view uniform (binding 54).
 //! - **Admission** ([`admit`]): the fullest pipeline's fragment stage with the RT bindings counted
 //!   for storage buffers, acceleration structures, uniforms and the combined buffers and
 //!   structures limit; the effects' compute stage as the bounce kernel's.
@@ -28,7 +28,7 @@
 //!   view with one reason line a change, the player's ALC and cube choices acting as without it.
 //! - **The pipeline-cache spike** (aid arm `spike`): the real NIF main-pass pipelines, through
 //!   Bevy's cache, with `NVF_RT_SPIKE` (nvf-assets nif_material.rs) trace a one-triangle structure
-//!   bound at binding 51 and draw green for a hit and magenta for a miss by 64-pixel squares; a
+//!   bound at binding 53 and draw green for a hit and magenta for a miss by 64-pixel squares; a
 //!   screenshot a few seconds after the screen lifts counts both ([`spike`]).
 //! - **Persisted recipes**: bevy_render's pipeline list holds recipes that need ray queries at
 //!   load and builds them ahead only once the device admitted the RT effects (render.rs tells it,

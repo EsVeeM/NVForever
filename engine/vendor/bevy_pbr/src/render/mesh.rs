@@ -3192,9 +3192,9 @@ bitflags::bitflags! {
         // them pushes its own.
         const NVF_RTGI_VOLUME                   = 1 << 30;
         // NVForever RT effects (engine/vendor/README.md): the view has
-        // `NvfRtEffectsBindings` (bindings 51-54). Sets no shader def: a material that
+        // `NvfRtEffectsBindings` (bindings 53-56). Sets no shader def: a material that
         // traces pushes its own.
-        const NVF_RT_EFFECTS                    = 1 << 31;
+        const NVF_RT_EFFECTS                    = 1 << 32;
         const LAST_FLAG                         = Self::NVF_RT_EFFECTS.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()

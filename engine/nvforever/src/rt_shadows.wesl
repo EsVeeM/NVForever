@@ -3,14 +3,14 @@
 //
 // Imported by bevy_pbr's `apply_pbr_lighting` as rt_shadows/hook.rs patches it, only under the
 // shader def NVF_RT_SHADOWS, which only NIF surfaces' main-pass pipelines take (nvf_assets
-// nif_material.rs `rt_defs`) in a view whose mesh view bind group holds bindings 51-54 (bevy_pbr
+// nif_material.rs `rt_defs`) in a view whose mesh view bind group holds bindings 53-56 (bevy_pbr
 // mesh_view_bindings.rs `NvfRtEffectsBindings`).
 
 @if(NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) enable wgpu_ray_query;
-@if(NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) @group(0) @binding(51) var nvf_contact_scene: acceleration_structure;
+@if(NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) @group(0) @binding(53) var nvf_contact_scene: acceleration_structure;
 
 // Local look experiment: an overhang can be smaller than the bounce grid's spacing.
-// Binding 50 traces the opaque geometry at room entry. Direct shadows use a separate
+// Binding 53 traces the opaque geometry at room entry. Direct shadows use a separate
 // structure that follows doors and movables. An object moved since entry can therefore
 // still give bounce contact at its old pose. Alpha-cut cards are passed through.
 @if(NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) fn nvf_overhead_block(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> f32 {
@@ -75,11 +75,11 @@ struct NvfRtSlots {
     size: vec4<u32>,
 }
 
-@group(0) @binding(52) var<uniform> nvf_rt_slots: NvfRtSlots;
+@group(0) @binding(54) var<uniform> nvf_rt_slots: NvfRtSlots;
 // The slots' visibility (rgba: slots 0-3, 1 lit, 0 in shadow) and the pass's view distances,
 // both half resolution.
-@group(0) @binding(53) var nvf_rt_visibility_texture: texture_2d<f32>;
-@group(0) @binding(54) var nvf_rt_depth_texture: texture_2d<f32>;
+@group(0) @binding(55) var nvf_rt_visibility_texture: texture_2d<f32>;
+@group(0) @binding(56) var nvf_rt_depth_texture: texture_2d<f32>;
 
 const NVF_RT_NONE: u32 = 0xffffffffu;
 

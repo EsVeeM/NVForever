@@ -4,7 +4,7 @@
 //! device. No render device is created.
 //!
 //! With `NVF_RT_SHADOWS` the NIF main pass reads the view's slots, visibility and distances (group
-//! 0, bindings 52-54); without it, its composed items are those of a `pbr_functions` without the hook
+//! 0, bindings 54-56); without it, its composed items are those of a `pbr_functions` without the hook
 //! (the hook is made only in a run with the aid's hard arm; even then, without the def, nothing).
 
 mod support;
@@ -61,7 +61,7 @@ fn the_nif_main_pass_with_the_def_reads_the_slots_visibility_and_distances() {
         &["NVF_RT_SHADOWS", "NVF_AMBIENT_OCCLUSION", "ENVIRONMENT_MAP", "NVF_PBR_REFLECT"][..],
     ] {
         let compiled = compiler.compile(NIF, extra);
-        for binding in [52, 53, 54] {
+        for binding in [54, 55, 56] {
             assert!(fragment_reads(&compiled, (0, binding)), "{extra:?}: binding {binding}");
         }
         assert!(!compiled.wgsl.contains("ray_query"), "{extra:?}: the main pass traces nothing itself");
@@ -72,13 +72,13 @@ fn the_nif_main_pass_with_the_def_reads_the_slots_visibility_and_distances() {
 fn contact_reads_the_room_only_in_the_opt_in_bounce_variant() {
     let mut compiler = Compiler::with_rt_shadows_hook();
     let faithful = compiler.compile(NIF, &["NVF_RT_SHADOWS", "NVF_RTGI_VOLUME"]);
-    assert!(!fragment_reads(&faithful, (0, 51)));
+    assert!(!fragment_reads(&faithful, (0, 53)));
     let contact = compiler.compile(NIF, &["NVF_RT_SHADOWS", "NVF_RTGI_VOLUME", "NVF_RT_BOUNCE_CONTACT"]);
-    assert!(fragment_reads(&contact, (0, 51)));
+    assert!(fragment_reads(&contact, (0, 53)));
     assert!(contact.wgsl.contains("rayQueryInitialize"));
     let half = compiler.compile(NIF, &["NVF_RT_SHADOWS", "NVF_RTGI_VOLUME", "NVF_RT_BOUNCE_CONTACT", "NVF_RT_HALF_CONTACT"]);
-    assert!(!fragment_reads(&half, (0, 51)), "the half-resolution contact path has no forward rays");
-    assert!(fragment_reads(&half, (0, 54)), "depth/contact share binding 54");
+    assert!(!fragment_reads(&half, (0, 53)), "the half-resolution contact path has no forward rays");
+    assert!(fragment_reads(&half, (0, 56)), "depth/contact share binding 56");
     assert!(!half.wgsl.contains("rayQueryInitialize"));
 }
 

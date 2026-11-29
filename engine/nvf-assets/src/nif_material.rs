@@ -494,7 +494,7 @@ fn rtgi_volume_opt_in(descriptor: &mut RenderPipelineDescriptor, surface: &NifSu
 
 /// The shader def of the RT effects' pipeline-cache spike (nvforever `rt_shadows`, slice S1a of
 /// the RT lamp shadows, docs/design/rt-shadows.md): nif_material.wesl then enables ray queries,
-/// declares the view's top level structure (group 0, binding 51) and draws, instead of the
+/// declares the view's top level structure (group 0, binding 53) and draws, instead of the
 /// surface, the colour of a ray's answer against a one-triangle structure: [`RT_SPIKE_HIT`]
 /// where the ray is aimed at the triangle, [`RT_SPIKE_MISS`] where away from it, by 64-pixel
 /// squares of the screen. Behind the developer aid alone; every RT def begins with bevy_render's
@@ -520,7 +520,7 @@ pub fn rt_spike() -> bool {
 
 /// The shader def of the RT lamp shadows (nvforever `rt_shadows`, slice S1b, its aid's `hard`
 /// arm): bevy_pbr's lamp loop, as nvforever rt_shadows/hook.rs patches it, takes the
-/// visibility of the view's slotted lamps from the view's RT pass (bindings 52-54).
+/// visibility of the view's slotted lamps from the view's RT pass (bindings 54-56).
 pub const RT_SHADOWS_DEF: &str = "NVF_RT_SHADOWS";
 const RT_BOUNCE_CONTACT_DEF: &str = "NVF_RT_BOUNCE_CONTACT";
 const RT_HALF_CONTACT_DEF: &str = "NVF_RT_HALF_CONTACT";

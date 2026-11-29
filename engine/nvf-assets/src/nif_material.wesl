@@ -120,9 +120,9 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 
 // The RT effects' pipeline-cache spike (nif_material.rs `RT_SPIKE_DEF`; nvforever rt_shadows,
 // slice S1a of the RT lamp shadows): ray queries and the view's top level structure (binding
-// 51 of the mesh view group, vendored bevy_pbr `NvfRtEffectsBindings`), only under the def.
+// 53 of the mesh view group, vendored bevy_pbr `NvfRtEffectsBindings`), only under the def.
 @if(NVF_RT_SPIKE && !PREPASS_PIPELINE) enable wgpu_ray_query;
-@if(NVF_RT_SPIKE && !PREPASS_PIPELINE) @group(0) @binding(51) var nvf_rt_tlas: acceleration_structure;
+@if(NVF_RT_SPIKE && !PREPASS_PIPELINE) @group(0) @binding(53) var nvf_rt_tlas: acceleration_structure;
 
 // [design] The spike's colour (nif_material.rs `RT_SPIKE_HIT`, `RT_SPIKE_MISS`): a ray from the
 // origin along +z where it is aimed at the spike's one triangle (z = 1, nvforever
