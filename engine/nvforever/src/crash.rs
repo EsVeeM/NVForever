@@ -950,7 +950,10 @@ pub fn report_exit(mut exit: MessageReader<AppExit>) {
 /// fault is in the driver's `atexit`/teardown, which `_exit(2)` skips; the module, fault
 /// address and frame offsets in #3065's and #1825's logs are the same]. Nothing is lost by
 /// skipping it: the kernel frees the process's memory, fds and GPU objects at once, and the
-/// summaries are on disk before this runs. Every other target keeps the normal exit:
+/// summaries are on disk before this runs. `_exit` also skips the C runtime's flush of
+/// stdout and stderr: this crate writes no stdout, its console lines are unbuffered
+/// `stderr` writes (`ConsoleWriter`, `eprint_line`), and the run log and the events log
+/// are flushed here by hand. Every other target keeps the normal exit:
 /// Windows, where its driver, Streamline (dlss) and the exit watcher all tear down there,
 /// and Android and macOS, where `libc` is not a dependency.
 pub fn exit_now(exit: AppExit) -> ! {

@@ -90,7 +90,7 @@ mod anim_sounds;
 mod dev_aids;
 mod cpu_placement;
 mod crash;
-/// The process end the `nvforever` bin uses: `_exit(2)` on unix, past the driver's teardown
+/// The process end the `nvforever` bin uses: `_exit(2)` on Linux, past the driver's teardown
 /// that faults on NVIDIA (#3065, #1825).
 pub use crash::exit_now;
 mod events_log;
