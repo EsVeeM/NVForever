@@ -37,7 +37,7 @@ pub mod capture;
 pub(crate) mod device;
 pub mod resolver;
 pub mod pointer;
-pub use device::{ActionButtons, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
+pub use device::{ActionButtons, LiveKeys, PageKeys, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
 
 /// A controller input a control can be bound to: a button, or the left stick pushed one
 /// way (the movement controls).
@@ -702,6 +702,36 @@ impl PadGlyphs {
     pub fn image(&self, g: Glyph) -> Option<(Handle<Image>, f32)> {
         let i = Glyph::ALL.iter().position(|x| *x == g)?;
         self.images[i].as_ref().map(|h| (h.clone(), self.aspects[i]))
+    }
+
+    /// Stable fingerprint of loaded button glyph handles and aspect ratios so HUD draw
+    /// caches invalidate when button glyphs load or change [design].
+    pub fn state_key(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for (img, &aspect) in self.images.iter().zip(&self.aspects) {
+            h ^= u64::from(img.is_some());
+            h = h.wrapping_mul(0x0100_0000_01b3);
+            if let Some(handle) = img {
+                let bits = match handle.id() {
+                    bevy::asset::AssetId::Index { index, .. } => index.to_bits(),
+                    bevy::asset::AssetId::Uuid { uuid } => {
+                        let b = uuid.as_u128();
+                        (b as u64) ^ ((b >> 64) as u64)
+                    }
+                };
+                h ^= bits;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+                h ^= u64::from(aspect.to_bits());
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_glyph(&mut self, index: usize, handle: Handle<Image>, aspect: f32) {
+        self.images[index] = Some(handle);
+        self.aspects[index] = aspect;
     }
 
     /// Build the twelve pictures: the four face symbols and, from the HUD's font 7, the

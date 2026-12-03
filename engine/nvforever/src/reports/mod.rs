@@ -15,7 +15,10 @@
 //!   never sends to the project's server, as development sessions would skew what reports
 //!   show of players' games; it sends only to a server it is pointed at
 //!   (`NVF_REPORTS_ENDPOINT`, or `Endpoint=` in `[Reports]`). `NVF_REPORTS_PRODUCTION=1` lets
-//!   a local build send to the project's server (the owner's own testing).
+//!   a local build send to the project's server (the owner's own testing). One exception: a
+//!   benchmark result sent by hand (`--benchmark-upload`, bench_upload.rs) may go to the
+//!   project's server from a local build too, marked as not official, with reports on and
+//!   outside a developer or test run [owner 2026-12-01, relayed by a contributor].
 //! - **The summary** (summary.rs, collected here): written to
 //!   `<home>\reports\pending\session-<UTC time>-<pid>.json` every [`WRITE_EVERY`] and at
 //!   exit, so a crash leaves the latest copy. Only while reports are on.
@@ -30,6 +33,7 @@
 
 pub mod anomaly;
 pub mod asset_sources;
+pub(crate) mod bench_upload;
 pub mod snapshot;
 mod controls;
 mod delete;
@@ -88,7 +92,7 @@ pub fn redact(text: &str) -> String {
     redact_with(text, HIDDEN_FOLDERS.get().map_or(&[], Vec::as_slice))
 }
 
-fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
+pub(crate) fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
     let mut out = crate::crash::redact(text).into_owned();
     for (folder, shown) in folders {
         out = crate::crash::redact_folder(&out, folder, shown).into_owned();
@@ -99,7 +103,7 @@ fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
 /// The folders [`redact`] hides for this run, longest (innermost) first; a root or a drive
 /// is left out, as it would hide every path. `mo2`: the Mod Organizer 2 folders of a
 /// `--mo2` run ([`mo2_folders`]).
-fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'static str)]) -> Vec<(String, &'static str)> {
+pub(crate) fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'static str)]) -> Vec<(String, &'static str)> {
     let data = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf());
     let mut v: Vec<(String, &'static str)> = Vec::new();
     let mut add = |p: &Path, shown: &'static str| {
@@ -121,6 +125,15 @@ fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'stati
     }
     v.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
     v
+}
+
+/// Set [`redact`]'s folders for this run, as a session's are: the Data folder, the game
+/// folder, NVForever's own folder and the `--mo2` folders. Once per run (the first wins):
+/// [`ReportsPlugin`] in a game, the benchmark's driver before it writes a result (#5090),
+/// which never builds the plugin.
+pub(crate) fn hide_folders(data: &Path, mo2: &[(PathBuf, &'static str)]) {
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let _ = HIDDEN_FOLDERS.set(folders_to_hide(data, exe_dir.as_deref(), mo2));
 }
 
 /// The folders of a `--mo2` run for [`ReportsPlugin::mo2_folders`]: the instance, and its
@@ -185,6 +198,13 @@ pub fn store_choice(home: &EngineHome, on: bool) -> Result<Reports, String> {
             if !r.past.iter().any(|(i, _)| *i == id) {
                 r.past.push((id, token));
             }
+        }
+        // Benchmark results kept for a later start were sent by hand under the ID just
+        // retired; turned on again, reports get a new one: they would never go (#5090).
+        let pending = home.reports().join("pending");
+        let gone = bench_upload::drop_kept(&pending);
+        if gone > 0 {
+            eprintln!("reports: {gone} benchmark result(s) not sent yet were deleted with reports turned off");
         }
     }
     r.save(home).map_err(|e| e.to_string())?;
@@ -304,6 +324,28 @@ fn may_send(c: SendCase) -> bool {
         return true;
     }
     c.endpoint_env || (!c.test_run && c.ini_endpoint)
+}
+
+/// Where something sent by hand goes (a hand report, form.rs; a benchmark result,
+/// bench_upload.rs), or why it cannot go (§8), from what the run was given:
+/// `NVF_REPORTS_ENDPOINT` first (a test server, even in a developer or smoke run); else
+/// nothing from a run [`forced_off`] holds back; else `[Reports] Endpoint`; else the
+/// project's server, only from an official build (or with `NVF_REPORTS_PRODUCTION=1`).
+pub(crate) fn hand_destination(endpoint_env: Option<&str>, forced_off: Option<&str>, ini_endpoint: Option<&str>, official: bool, production: bool) -> Result<String, String> {
+    let trimmed = |s: &str| s.trim().trim_end_matches('/').to_string();
+    if let Some(e) = endpoint_env.filter(|v| !v.trim().is_empty()) {
+        return Ok(trimmed(e));
+    }
+    if let Some(why) = forced_off {
+        return Err(format!("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)"));
+    }
+    if let Some(e) = ini_endpoint.filter(|v| !v.trim().is_empty()) {
+        return Ok(trimmed(e));
+    }
+    if official || production {
+        return Ok(upload::DEFAULT_ENDPOINT.to_string());
+    }
+    Err("This build does not send reports: only official releases send to the project's server".to_string())
 }
 
 /// Made by the release workflow (`.github/workflows/release.yml` sets it at build time).
@@ -466,6 +508,8 @@ struct Collector {
     here: anomaly::Here,
     /// When the last loading screen went down (real seconds).
     load_ended: f64,
+    /// Whether the start load already attached [`crate::start_times::PreWindowTimes`].
+    pre_window_reported: bool,
     /// Until when (real seconds) the frames are not play: the window lost or got back its
     /// focus, was covered, shown again or minimised, or the app was suspended or resumed
     /// (`track_away`).
@@ -498,8 +542,7 @@ impl Plugin for ReportsPlugin {
             },
         );
         delete::add_row(app);
-        let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-        let _ = HIDDEN_FOLDERS.set(folders_to_hide(&self.data, exe_dir.as_deref(), &self.mo2_folders));
+        hide_folders(&self.data, &self.mo2_folders);
         // A hand report needs no opt-in (§3.3): the form and the snapshot it sends are
         // there whatever the choice.
         form::add(app);
@@ -532,6 +575,7 @@ impl Plugin for ReportsPlugin {
                 load: None,
                 here: Default::default(),
                 load_ended: 0.0,
+                pre_window_reported: false,
                 away_until: 0.0,
                 detectors: Default::default(),
             })
@@ -711,10 +755,33 @@ fn collect(
 /// new run, which starts with it), `fast_travel` (FastTravelLanding), `door` (a load door's
 /// arrival) or `other` (a script or the console moving the player). A run's own cover before
 /// it hands a load over is never timed: the run ends under it.
+/// Payload and threshold check for `slow_load` (#2407, #3127): the start load
+/// (`new_game` / `save_load`) includes the pre-window startup durations (`before_window`)
+/// and counts them toward [`anomaly::SLOW_LOAD_MS`] so a slow pre-window wait with a short
+/// loading screen is still reported [design, #3127].
+fn slow_load_payload(
+    kind: &str,
+    load_ms: f32,
+    phases: Option<serde_json::Value>,
+    before_window: Option<&crate::start_times::PreWindowTimes>,
+) -> Option<serde_json::Value> {
+    let pre_ms = before_window.map_or(0.0, |p| p.total_ms() as f32);
+    if load_ms + pre_ms <= anomaly::SLOW_LOAD_MS {
+        return None;
+    }
+    let mut obj = serde_json::json!({ "load": kind, "ms": load_ms.round(), "phases": phases });
+    if let Some(pre) = before_window {
+        obj["before_window"] = pre.to_json();
+        obj["total_ms"] = serde_json::json!((load_ms + pre_ms).round());
+    }
+    Some(obj)
+}
+
 fn track_loads(
     real: Res<Time<Real>>,
     loading: Option<Res<nvf_play::loading::Loading>>,
     fast: Option<Res<nvf_play::save::FastTravelLanding>>,
+    pre_window: Option<Res<crate::start_times::PreWindowTimes>>,
     mut c: ResMut<Collector>,
 ) {
     let Some(loading) = loading else { return };
@@ -745,18 +812,23 @@ fn track_loads(
             c.load = None;
             c.load_ended = now;
             let ms = ((now - t) * 1000.0) as f32;
-            if ms > anomaly::SLOW_LOAD_MS {
+            let before_window = (!c.pre_window_reported && matches!(kind, "new_game" | "save_load")).then_some(pre_window.as_deref()).flatten();
+            if before_window.is_some() {
+                c.pre_window_reported = true;
+            }
+            // Where the time went (issue #2407, #3127): each wait's end, the longest frame,
+            // pipeline compile timings, and for the start load the pre-window durations.
+            let phases = loading.last_phases.as_ref().map(|p| {
+                let until: serde_json::Map<String, serde_json::Value> = p.until.iter().map(|(n, t)| (n.to_string(), serde_json::json!((t * 1000.0).round()))).collect();
+                let pl = &p.pipelines;
+                // Where the pipelines' time went (#2407), ms summed over the compile threads.
+                let pipelines = serde_json::json!({ "compiled": pl.pipelines, "queued_ms": pl.queued_ms.round(), "lock_ms": pl.lock_ms.round(), "compose_ms": pl.compose_ms.round(), "modules_ms": pl.naga_ms.round(), "create_ms": pl.create_ms.round() });
+                serde_json::json!({ "until_ms": until, "longest_frame_ms": (p.longest_frame * 1000.0).round(), "frames": p.frames, "read_files": p.reads.files, "read_mb": (p.reads.bytes as f64 / 1e5).round() / 10.0, "read_ms": (p.reads.read_ns as f64 / 1e6).round(), "queued_ms": (p.reads.queued_ns as f64 / 1e6).round(), "pipelines": pipelines })
+            });
+            if let Some(payload) = slow_load_payload(kind, ms, phases, before_window) {
                 let c = &mut *c;
                 let t_s = c.started.elapsed().as_secs();
-                // Where the time went (issue #2407): each wait's end and the longest frame.
-                let phases = loading.last_phases.as_ref().map(|p| {
-                    let until: serde_json::Map<String, serde_json::Value> = p.until.iter().map(|(n, t)| (n.to_string(), serde_json::json!((t * 1000.0).round()))).collect();
-                    let pl = &p.pipelines;
-                    // Where the pipelines' time went (#2407), ms summed over the compile threads.
-                    let pipelines = serde_json::json!({ "compiled": pl.pipelines, "queued_ms": pl.queued_ms.round(), "lock_ms": pl.lock_ms.round(), "compose_ms": pl.compose_ms.round(), "modules_ms": pl.naga_ms.round(), "create_ms": pl.create_ms.round() });
-                    serde_json::json!({ "until_ms": until, "longest_frame_ms": (p.longest_frame * 1000.0).round(), "frames": p.frames, "read_files": p.reads.files, "read_mb": (p.reads.bytes as f64 / 1e5).round() / 10.0, "read_ms": (p.reads.read_ns as f64 / 1e6).round(), "queued_ms": (p.reads.queued_ns as f64 / 1e6).round(), "pipelines": pipelines })
-                });
-                c.detectors.fire(&mut c.summary, &c.here, t_s, "slow_load", serde_json::json!({ "load": kind, "ms": ms.round(), "phases": phases }));
+                c.detectors.fire(&mut c.summary, &c.here, t_s, "slow_load", payload);
             }
             match c.summary.loads.iter_mut().find(|(k, _)| k == kind) {
                 Some((_, l)) => l.times_ms.push(ms),
@@ -1228,5 +1300,40 @@ Path=x
         assert_eq!(upload::end_of(&std::fs::read(&s2).unwrap()).as_deref(), Some("native"));
         assert!(p2.panic.is_none() && p2.log.is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slow_load_includes_pre_window_startup_times_and_threshold() {
+        let pre = crate::start_times::PreWindowTimes {
+            total: 48.0,
+            plugins: 9.0,
+            save: Some(0.5),
+            archives: 7.5,
+            index: 21.0,
+            lod: 0.2,
+            actors: Some(4.8),
+            residents: Some(3.0),
+            furniture: Some(1.0),
+            nav: Some(1.0),
+        };
+        // A 5 s loading screen after a 48 s pre-window wait exceeds SLOW_LOAD_MS (20 s).
+        let fired = slow_load_payload("save_load", 5_170.0, None, Some(&pre)).expect("fires slow_load");
+        assert_eq!(fired["load"], "save_load");
+        assert_eq!(fired["ms"], 5170.0);
+        assert_eq!(fired["total_ms"], 53170.0);
+        assert_eq!(fired["before_window"]["total_ms"], 48000.0);
+        assert_eq!(fired["before_window"]["index_ms"], 21000.0);
+        assert_eq!(fired["before_window"]["save_ms"], 500.0);
+
+        // A fast start stays below SLOW_LOAD_MS.
+        let fast = crate::start_times::PreWindowTimes { total: 2.0, ..Default::default() };
+        assert!(slow_load_payload("new_game", 5_000.0, None, Some(&fast)).is_none());
+
+        // Later in-game loads omit before_window and keep the existing payload shape.
+        let door = slow_load_payload("door", 25_000.0, None, None).expect("fires for slow door");
+        assert_eq!(door["load"], "door");
+        assert_eq!(door["ms"], 25000.0);
+        assert!(door.get("before_window").is_none());
+        assert!(door.get("total_ms").is_none());
     }
 }

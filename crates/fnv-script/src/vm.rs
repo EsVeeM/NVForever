@@ -213,6 +213,18 @@ pub trait Host {
     fn form_text(&mut self, _form: u32) -> Option<String> {
         None
     }
+    /// A form's name component for `%c`: ammo full (0 / default), short (1), or
+    /// abbreviation (2), or a faction's male rank title at `index` [observed:
+    /// `w6d5p4_format_c_component`].
+    fn format_name_component(&mut self, _form: u32, _index: i32) -> Option<String> {
+        None
+    }
+    /// A form's pronoun for `%ps` (`'s'`), `%po` (`'o'`), or `%pp` (`'p'`):
+    /// male `he`/`him`/`his`, female `she`/`her`/`her`, neuter `it`/`it`/`its`, or `""`
+    /// for null/unknown forms [observed: `w6d5p4_format_pronouns`].
+    fn format_pronoun(&mut self, _form: u32, _kind: char) -> &'static str {
+        ""
+    }
     /// A line for the console (Ar_Dump and the extender's printing functions).
     fn print(&mut self, _text: &str) {}
     /// A script asked whether a plugin is there (IsPluginInstalled, GetPluginVersion,
@@ -1131,8 +1143,12 @@ impl ExtStore {
     /// A new array no variable holds yet; it is freed at the end of the statement unless
     /// something keeps it ([`ExtStore::sweep`]).
     pub fn new_array(&mut self, kind: ArrayKind, entries: Vec<(XKey, XVal)>) -> u32 {
-        self.next += 1;
-        let id = self.next;
+        // Imported IDs can leave the cursor at the end of the nonzero range.
+        let mut id = self.next.wrapping_add(1).max(1);
+        while self.arrays.contains_key(&id) {
+            id = id.wrapping_add(1).max(1);
+        }
+        self.next = id;
         for (_, v) in &entries {
             if let XVal::Array(c) = v {
                 if let Some(a) = self.arrays.get_mut(c) {
@@ -1149,6 +1165,22 @@ impl ExtStore {
         self.arrays.insert(id, a);
         self.fresh.push(id);
         id
+    }
+    /// Insert an array imported offline from an `.nvse` co-save while preserving its saved
+    /// array ID and advancing `next` past it so future runtime allocations never collide
+    /// (`docs/spec-notes/nvse-cosaves.md` §6 [design]).
+    pub fn insert_imported_array(&mut self, id: u32, mut array: XArray) {
+        if id == 0 {
+            return;
+        }
+        if array.kind != ArrayKind::List {
+            array.entries.sort_by(|x, y| x.0.cmp(&y.0));
+            array.entries.dedup_by(|x, y| x.0.cmp(&y.0) == std::cmp::Ordering::Equal);
+        }
+        array.renumber();
+        array.refs = array.refs.max(1);
+        self.next = self.next.max(id);
+        self.arrays.insert(id, array);
     }
     pub fn array(&self, id: u32) -> Option<&XArray> {
         self.arrays.get(&id)
@@ -1911,6 +1943,48 @@ impl Vm<'_, '_> {
             Some(e) => Some(self.xeval(e)?.value()?),
             None => None,
         };
+        const INLINE_ARGS: usize = 8;
+        let mut inline_buf: [std::mem::MaybeUninit<ArgValue>; INLINE_ARGS] =
+            [const { std::mem::MaybeUninit::uninit() }; INLINE_ARGS];
+        struct InlineArgs {
+            buf: [std::mem::MaybeUninit<ArgValue>; INLINE_ARGS],
+            len: usize,
+        }
+        impl Drop for InlineArgs {
+            fn drop(&mut self) {
+                for slot in &mut self.buf[..self.len] {
+                    // SAFETY: slots `0..self.len` were initialized in order.
+                    unsafe { slot.assume_init_drop() };
+                }
+            }
+        }
+        if c.args.len() <= INLINE_ARGS {
+            let mut args = InlineArgs { buf: inline_buf, len: 0 };
+            for (k, a) in c.args.iter().enumerate() {
+                let val = match a {
+                    XExpr::Enum { code } => ArgValue::Enum(*code),
+                    XExpr::Axis { c } => ArgValue::Axis(*c),
+                    other => match (self.xeval(other)?, self.table.param_enc(opcode, k)) {
+                        (XVal::Str(s), crate::table::ParamEnc::String) => ArgValue::Str(s),
+                        (XVal::Str(s), crate::table::ParamEnc::Enum(kind)) => {
+                            let code = self.table.enums.get(&kind).and_then(|m| m.iter().find(|(_, n)| n.eq_ignore_ascii_case(&s)).map(|(&c, _)| c));
+                            ArgValue::Enum(code.ok_or_else(|| VmError::Type(format!("no {kind} named {s:?}")))?)
+                        }
+                        (XVal::Str(s), crate::table::ParamEnc::Axis) => match s.to_ascii_uppercase().as_str() {
+                            a @ ("X" | "Y" | "Z") => ArgValue::Axis(a.chars().next().unwrap_or('X')),
+                            _ => return Err(VmError::Type(format!("no axis named {s:?}"))),
+                        },
+                        (v, _) => ArgValue::Value(v.value()?),
+                    },
+                };
+                args.buf[args.len].write(val);
+                args.len += 1;
+            }
+            // SAFETY: `args.buf[..args.len]` are initialized `ArgValue` elements.
+            let slice = unsafe { std::slice::from_raw_parts(args.buf.as_ptr().cast::<ArgValue>(), args.len) };
+            return Ok(XVal::from_value(self.host.call(opcode, on, slice).map_err(VmError::Host)?));
+        }
+        let _ = &mut inline_buf;
         let mut args = Vec::with_capacity(c.args.len());
         for (k, a) in c.args.iter().enumerate() {
             args.push(match a {
@@ -2693,14 +2767,15 @@ impl Vm<'_, '_> {
                 // key options print their key with `%k`, #2299].
                 'k' => crate::keys::key_name(next("key")?.num()? as i64).to_string(),
                 'c' => {
-                    next("form")?;
-                    next("index")?;
-                    String::new()
+                    let form = next("form")?.value()?.as_form().unwrap_or(0);
+                    let idx = next("index")?.num()?.trunc() as i32;
+                    self.host.format_name_component(form, idx).unwrap_or_default()
                 }
                 'p' => {
+                    let kind = cs.get(i).copied().map(|ch| ch.to_ascii_lowercase()).unwrap_or('\0');
                     i += 1;
-                    next("form")?;
-                    String::new()
+                    let form = next("form")?.value()?.as_form().unwrap_or(0);
+                    self.host.format_pronoun(form, kind).to_string()
                 }
                 // `%{ … %}`: left out when the value is 0 [documented].
                 '{' => {

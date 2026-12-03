@@ -96,6 +96,10 @@ pub struct PhysState {
     pub ref_cell: HashMap<u32, PhysCell>,
     /// References created at run time (dropped items) that have collision now.
     pub created: BTreeMap<u32, CreatedBody>,
+    /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership so
+    /// caches keyed on loaded physics refs (e.g. `crate::mines`) never alias equal-length
+    /// cell swaps [design].
+    ref_cell_or_created_rev: u64,
     /// Placed references with one dynamic collision object, in the world now.
     pub placed_dynamic: BTreeMap<u32, PlacedDynamic>,
     /// Placed references whose pose [`PhysState::settle_placed`] wrote to the simulation
@@ -107,6 +111,9 @@ pub struct PhysState {
     /// the host's pose; their collision is built again where the host puts them. Always
     /// empty outside co-op.
     pub follow_only: BTreeSet<u32>,
+    /// Poses of `follow_only` references put in place without building their collision
+    /// again ([`PhysState::repose_ref`]), for the counts.
+    pub followed: u64,
     /// Placed clutter and dropped items drawn between physics steps this frame
     /// ([`PhysState::drawn_ref_pose`]).
     pub between: DrawnBetween,
@@ -234,9 +241,11 @@ impl Default for PhysState {
             cells: BTreeMap::new(),
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
+            ref_cell_or_created_rev: 0,
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
             follow_only: BTreeSet::new(),
+            followed: 0,
             between: DrawnBetween::default(),
             doors: BTreeMap::new(),
             animated: BTreeMap::new(),
@@ -1143,6 +1152,7 @@ impl PhysState {
                 continue;
             }
             self.ref_cell.insert(e.form_id, cell);
+            self.bump_ref_cell_or_created();
             let shapes = e.shapes;
             with_collision += self.apply(ctx, e.placement, |_| shapes.expect("prepared with its placement")) as usize;
         }
@@ -1158,6 +1168,7 @@ impl PhysState {
             .collect();
         for r in created {
             self.ref_cell.insert(r, cell);
+            self.bump_ref_cell_or_created();
             with_collision += self.add_created(ctx, r) as usize;
             ids.push(r);
         }
@@ -1305,6 +1316,7 @@ impl PhysState {
                     if self.ref_cell.get(&r) == Some(&cell) {
                         if let Some(other) = self.cells.iter().find(|(_, o)| o.refs.contains(&r)).map(|(k, _)| *k) {
                             self.ref_cell.insert(r, other);
+                            self.bump_ref_cell_or_created();
                         }
                     }
                     continue;
@@ -1312,7 +1324,9 @@ impl PhysState {
                 self.held.remove(&r);
             }
             self.world.remove_ref(r);
-            self.created.remove(&r);
+            if self.created.remove(&r).is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.placed_dynamic.remove(&r);
             self.doors.remove(&r);
             self.animated.remove(&r);
@@ -1322,6 +1336,7 @@ impl PhysState {
             self.repose_pending.remove(&r);
             if self.ref_cell.get(&r) == Some(&cell) {
                 self.ref_cell.remove(&r);
+                self.bump_ref_cell_or_created();
             }
         }
         debug!("physics cell {cell:?} unloaded");
@@ -1397,6 +1412,18 @@ impl PhysState {
             Some(cb) => cb.local.filter(|_| cb.dynamic).map(|l| (l, 1.0)),
             None => self.placed_dynamic.get(&id).map(|p| (p.local, p.scale)),
         };
+        // A pose another game owns (`follow_only`): a placed body is moved there as it
+        // is, not built again at every pose that comes in (a co-op guest following the
+        // host's tumbleweeds rebuilt each about 11 times a second, #5002). A created one
+        // may change cell, so it is still built again.
+        if let (Some((local, scale)), true, false) = (single, self.follow_only.contains(&id), self.created.contains_key(&id)) {
+            let (t, r) = dropped::body_pose_from_ref(s.pos, &ref_rotation(s.rot), &local, scale);
+            if self.world.place_ref_body(id, t, &r) {
+                self.repose_pending.remove(&id);
+                self.followed += 1;
+                return;
+            }
+        }
         let (pos, rot) = match single {
             Some((local, scale)) => {
                 let Some(b) = self.world.ref_bodies(id).first().copied() else { return };
@@ -1454,7 +1481,9 @@ impl PhysState {
         let off = self.world.set_ref_keyframed_solid(id, true) > 0;
         self.world.remove_ref(id);
         let built = if FormId(id).is_dynamic() {
-            self.created.remove(&id);
+            if self.created.remove(&id).is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.add_created(ctx, id)
         } else {
             self.placed_dynamic.remove(&id);
@@ -1529,7 +1558,9 @@ impl PhysState {
                 if self.world.remove_ref(id) {
                     debug!("collision of {id:08X} removed");
                 }
-                self.created.remove(&id);
+                if self.created.remove(&id).is_some() {
+                    self.bump_ref_cell_or_created();
+                }
                 self.move_created(id, None);
             }
             Some(c) => {
@@ -1539,6 +1570,22 @@ impl PhysState {
                 }
             }
         }
+    }
+
+    /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership [design].
+    pub fn ref_cell_or_created_rev(&self) -> u64 {
+        self.ref_cell_or_created_rev
+    }
+
+    #[inline]
+    fn bump_ref_cell_or_created(&mut self) {
+        self.ref_cell_or_created_rev = self.ref_cell_or_created_rev.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_ref_cell_for_test(&mut self, id: u32, cell: PhysCell) {
+        self.ref_cell.insert(id, cell);
+        self.bump_ref_cell_or_created();
     }
 
     /// Track a created reference in loaded physics cell `to` (or in none).
@@ -1555,6 +1602,7 @@ impl PhysState {
             c.1.refs.push(id);
             self.ref_cell.insert(id, c.0);
         }
+        self.bump_ref_cell_or_created();
     }
 
     /// Add a created reference's collision: its base form's model at the simulation's
@@ -1620,6 +1668,7 @@ impl PhysState {
         }
         let added_at = self.world.stepped_secs();
         self.created.insert(id, CreatedBody { local, dynamic, start: s.pos, added_at, settled: false, marks: 0, rested_at: None, sank: false });
+        self.bump_ref_cell_or_created();
         true
     }
 
@@ -1716,6 +1765,9 @@ impl PhysState {
         self.note_created_sinking(woke, awake);
         for id in lost {
             let start = self.created.remove(&id).map(|c| c.start);
+            if start.is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.world.remove_ref(id);
             if let (Ok(s), Some(start)) = (sim.get(FormId(id)), start) {
                 s.pos = start;
@@ -1778,8 +1830,9 @@ impl PhysState {
     /// Unload everything and switch to `space`.
     /// Give actor `id` a character standing on what is under `feet` (a ray from a little
     /// above them, as actors are placed under furniture and roofs). False when the
-    /// collision around `feet` is not loaded or nothing is under them. The character
-    /// passes through actor hit volumes (its own included).
+    /// collision around `feet` is not loaded, nothing is under them, or what is under
+    /// them lies far below ([`NPC_SNAP_DOWN`]): what the actor stands on is not in the
+    /// world yet. The character passes through actor hit volumes (its own included).
     pub fn add_npc(&mut self, id: u32, feet: [f32; 3]) -> bool {
         if self.npcs.contains_key(&id) {
             return true;
@@ -1788,6 +1841,10 @@ impl PhysState {
             return false;
         }
         let Some(hit) = self.ground_below(feet, 48.0, 400.0) else { return false };
+        if npc_snap_refused(feet[2], hit.point[2]) {
+            debug!("actor {id:08X}: no character at ({:.0}, {:.0}, {:.0}): the ground under it is {:.0} units down, what it stands on is not in the world", feet[0], feet[1], feet[2], feet[2] - hit.point[2]);
+            return false;
+        }
         let params = npc_params(self.actor_heights.get(&id).copied());
         let start = [feet[0], feet[1], hit.point[2] + params.rest_gap(hit.shell)];
         let mut ch = self.world.add_character(id, params, start);
@@ -2157,8 +2214,14 @@ fn travel(
     mut phys: ResMut<PhysState>,
     mut player: ResMut<Player>,
     mut location: ResMut<Location>,
+    mut seat: ResMut<crate::furniture::PlayerSeat>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
+    // Furniture holding the player lets go: the body is not on it any more (#5325).
+    if seat.hold.is_some() || seat.on.is_some() {
+        info!("travel: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
+        seat.travelled();
+    }
     let to = t.destination(*location);
     let space = match to.interior {
         Some(id) => Space::Interior(id),
@@ -2201,6 +2264,40 @@ fn travel(
         hit.map_or("not found".to_string(), |h| format!("z {:.2} (shell {:.2})", h.point[2], h.shell)),
         phys.terrain_z(feet[0], feet[1]).map_or("-".to_string(), |z| format!("z {z:.2}"))
     );
+}
+
+/// How far under an actor's feet the ground may lie for its character to be made on it,
+/// game units. An actor's feet are where the navmesh or its placement has it standing; a
+/// floor further down than this is another floor, and what the actor stands on is not in
+/// the physics world (not loaded yet, or disabled): no character is made, the actor goes
+/// on by the navmesh, and the next try may find its floor [observed, #5332: Point
+/// Lookout's arrival enables the Duchess Gambit and puts Tobar on her deck in one frame;
+/// the boat's collision was back some frames later, and the ray, which reaches 400 units
+/// down, put him on the sea bed 300 units below, from where his way to the player was
+/// 11,800 units through the water]. [engineering choice: 96, over any step, kerb or
+/// marker left floating above a floor, under a storey.]
+pub const NPC_SNAP_DOWN: f32 = 96.0;
+
+/// Whether ground at height `ground` is too far under feet at height `feet` for a
+/// character to be made on it ([`NPC_SNAP_DOWN`]).
+fn npc_snap_refused(feet: f32, ground: f32) -> bool {
+    feet - ground > NPC_SNAP_DOWN
+}
+
+#[cfg(test)]
+mod npc_snap_tests {
+    use super::npc_snap_refused;
+
+    #[test]
+    fn a_floor_far_below_is_not_the_actors_floor() {
+        // On its floor, a little above it, and under it (a ray from above the feet).
+        assert!(!npc_snap_refused(-1631.0, -1631.0));
+        assert!(!npc_snap_refused(-1631.0, -1646.0));
+        assert!(!npc_snap_refused(-1631.0, -1600.0));
+        assert!(!npc_snap_refused(100.0, 10.0));
+        // Tobar on the deck with the boat's collision away: the sea bed.
+        assert!(npc_snap_refused(-1631.0, -1931.0));
+    }
 }
 
 /// A worldspace's Editor ID for logs.

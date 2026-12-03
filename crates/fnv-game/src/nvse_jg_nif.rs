@@ -143,6 +143,24 @@ pub fn world_to_screen(v: &CameraView, p: [f32; 3], handle: i64) -> (f64, f64, f
     (f64::from((nx + 1.0) / 2.0), f64::from((1.0 - ny) / 2.0), z_ndc, on)
 }
 
+/// `JGLegacyWorldToScreen`: the projection of `WorldToScreen` for the point in `args`
+/// 3-5, with `mode` 6 as its handle type, and whether the point is on screen. The caller
+/// writes the three locals the first three arguments name; no camera gives zeros and 0,
+/// as `WorldToScreen` does [observed: Darts Minigame 3's `Camera.txt` calls it with three
+/// names, a world point and mode 2; hypothesis: the projection, the mode mapping and the
+/// return value (#5151); observed: the `w6d13_34` probe's `leg=10`,
+/// docs/spec-notes/ext-jg-nif-camera.md §2].
+pub(crate) fn legacy_world_to_screen(view: Option<&CameraView>, args: &[XVal]) -> ([f64; 3], bool) {
+    let p = [num(args, 3, 0.0) as f32, num(args, 4, 0.0) as f32, num(args, 5, 0.0) as f32];
+    match view {
+        Some(v) => {
+            let (x, y, z, on) = world_to_screen(v, p, num(args, 6, 0.0) as i64);
+            ([x, y, z], on)
+        }
+        None => ([0.0; 3], false),
+    }
+}
+
 impl Game<'_> {
     /// The engine tells where a hit on `target` struck, in the world (a shot's or a blow's
     /// point of impact), for Get3DDistanceFromHitToNiNode.
@@ -230,7 +248,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 Some(k) if v.is_finite() => g.scene.set_particle(r, &text(args, 0), k, v as f32),
                 _ => false,
             };
-            XVal::Num(f64::from(u8::from(ok)))
+            // SetNiPSysModifierValue returns 0 even on success while mutating;
+            // SetParticleEmitterSpawnRate returns 1 on success and 0 on missing
+            // [observed: `w6d3_05_psys_modifier_and_emitter_spawn_rate`].
+            if name == "setnipsysmodifiervalue" {
+                zero
+            } else {
+                XVal::Num(f64::from(u8::from(ok)))
+            }
         }
         // ---- a shape's alpha and stencil properties: `block item [pc]`.
         // NiAlphaProperty uses 6 unpacked items 0..=5 (0 blendEnable, 1 srcBlend,
@@ -327,19 +352,28 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Num(code.map_or(-1.0, f64::from))
         }
         // The engine updates every drawn node each frame, so there is nothing to bring up
-        // to date [decision]. 1 on a reference [observed: jgnif.refresh], 0 without one
-        // [hypothesis].
-        "updatescenegraph" => XVal::Num(f64::from(u8::from(on.is_some()))),
+        // to date [decision]. Returns 1 for probed types 0/1/2 on a reference and bare
+        // UpdateScenegraph 0, and 0 for UpdateScenegraph -1 on a reference
+        // [observed: w6d3_07]; generalizing to unprobed type > 2 returning 1 and bare
+        // UpdateScenegraph < 0 returning 0 is [hypothesis].
+        "updatescenegraph" => XVal::Num(f64::from(u8::from(num(args, 0, 0.0) >= 0.0))),
         // `flags`: 1 the model, 2 the skin, 4 the head, 8 the face drawn again (an NPC's
         // through the appearance changes the engine draws, `crate::appearance`); 16 scale,
         // 32 lights and 64 position the engine takes each frame [documented: the flag
-        // table; decision: those need no request].
+        // table; decision: those need no request]. Returns 0 for flags == 0 on a reference
+        // and 1 for probed non-zero flags (16/32/64/-1 on a reference and bare 32)
+        // [observed: w6d3_07]; bare Update3DAlt 0 returning 0 and other unprobed non-zero
+        // flags returning 1 are [hypothesis].
         "update3dalt" => {
-            let Some(r) = on else { return Some(Ok(zero)) };
-            if num(args, 0, 0.0) as i64 & 0xF != 0 {
-                g.appearance_changes.push(crate::appearance::AppearanceChange { actor: r, reset: false });
+            let flags = num(args, 0, 0.0) as i64;
+            if flags == 0 {
+                return Some(Ok(zero));
             }
-            // 1 [observed: jgnif.refresh, flags 32 on the player].
+            if let Some(r) = on {
+                if flags & 0xF != 0 {
+                    g.appearance_changes.push(crate::appearance::AppearanceChange { actor: r, reset: false });
+                }
+            }
             XVal::Num(1.0)
         }
         // ---- the camera
@@ -366,8 +400,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             };
             outputs(g, 0.0, &p.map(f64::from))
         }
-        // `override x y z`: the third-person camera's place relative to the player (as
-        // GetCameraTranslation 1), or the override cleared with 0 [documented]; the
+        // `override x y z`: the third-person camera's world position, or the override cleared
+        // with 0 [hypothesis: the minigames' Camera.txt place it with world coordinates]; the
         // engine puts the camera there (`nvf_play::script_camera`).
         "setcameratranslate" => {
             g.ui.camera.translate_override = (num(args, 0, 0.0) != 0.0).then(|| [num(args, 1, 0.0) as f32, num(args, 2, 0.0) as f32, num(args, 3, 0.0) as f32]);
@@ -379,9 +413,22 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // tracking (see docs/spec-notes/ext-jg-nif-camera.md §2).
         "setcamerarotate" => {
             let axis = num(args, 1, 0.0) as i64;
-            if let Ok(k @ 0..=2) = usize::try_from(axis - 1) {
-                let cam = &mut g.ui.camera;
-                if num(args, 0, 0.0) != 0.0 {
+            let on = num(args, 0, 0.0) != 0.0;
+            let cam = &mut g.ui.camera;
+            if axis == -1 {
+                // Mode -1 takes the rotation the camera is drawn with now as the base the
+                // axes are measured from, and off lets it go [hypothesis: the minigames'
+                // Camera.txt comments; ext-jg-nif-camera.md §2].
+                // A second capture while one is held keeps it (the drawn view already has our
+                // own angles in it).
+                let held = cam.rotate_base;
+                // The view as the engine gave it before our own angles, not as drawn: that
+                // would count an axis set in an earlier frame twice. Without an engine, none.
+                cam.rotate_base = on.then(|| {
+                    held.unwrap_or_else(|| if cam.fly_on { [cam.tfc.angle_x as f32, 0.0, cam.tfc.angle_z as f32] } else { cam.natural_rotation.unwrap_or([0.0; 3]) })
+                });
+            } else if let Ok(k @ 0..=2) = usize::try_from(axis - 1) {
+                if on {
                     cam.rotate_override[k] = Some(num(args, 2, 0.0) as f32);
                     if let Some(t) = form(args, 3) {
                         cam.rotate_track = Some(t);
@@ -390,6 +437,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                     cam.rotate_override[k] = None;
                     cam.rotate_track = None;
                 }
+            } else if !on {
+                // Cleared with no axis of its own (the minigames end with `0 0 0`): all of
+                // it goes [hypothesis: the same].
+                cam.rotate_override = [None; 3];
+                cam.rotate_track = None;
+                cam.rotate_base = None;
             }
             zero
         }
