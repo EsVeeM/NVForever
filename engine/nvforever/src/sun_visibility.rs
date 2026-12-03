@@ -701,10 +701,11 @@ pub const CLOUD_VOLUME_ROOM_MARGIN: u32 = 4;
 /// shadow maps (5), the depth, normal and motion prepasses (20, 21, 22), the view transmission
 /// texture every 3D camera has (24, nvf-assets nif_material.rs), the sun visibility's cloud and
 /// terrain maps (40, 41), the ambient occlusion (44), the light volume's arrays (45, 46), the RTGI
-/// volume (48) and, on a device without binding arrays, [`REFLECTION_CUBE_TEXTURES`]. The skin
-/// colour's bindings (51, 52) are storage textures, counted against another limit
+/// volume (48), the RT effects' visibility and its distances (55, 56; #3009) and, on a device
+/// without binding arrays, [`REFLECTION_CUBE_TEXTURES`]. The skin colour's bindings (51, 52) are
+/// storage textures, counted against another limit
 /// [verified against the code: the test `fullest_view_textures_are_the_layouts`].
-pub const FULLEST_VIEW_TEXTURES: u32 = 13 + REFLECTION_CUBE_TEXTURES;
+pub const FULLEST_VIEW_TEXTURES: u32 = 15 + REFLECTION_CUBE_TEXTURES;
 /// A view's reflection cube (nvf-assets reflection_cube.rs: Bevy's `ENVIRONMENT_MAP`) without
 /// binding arrays: the diffuse and the specular cube (bevy_pbr environment_map.rs
 /// `get_bind_group_layout_entries`; with them they are arrays, counted against another limit).
@@ -769,8 +770,9 @@ impl CloudVolumeRoom {
 /// temporal method; the normal prepass, which no camera of the game asks for today but a view may
 /// carry (medium.rs follows it); the transmission texture
 /// on every 3D camera; fog; the reflection cube of authored materials; the sun visibility and the
-/// ambient occlusion in the lighting; the RTGI volume, rtgi_volume/; the skin colour,
-/// sss/screen.rs). Not the tonemapping in the shader (a table more): the arrays
+/// ambient occlusion in the lighting; the RTGI volume, rtgi_volume/; the RT effects of the bounce
+/// light's looks and lamp shadows on the world camera of a room with a volume, rt_shadows/
+/// (#3009); the skin colour, sss/screen.rs). Not the tonemapping in the shader (a table more): the arrays
 /// come with the Volumetric clouds row, which keeps the main view HDR, and the mirror's and the
 /// lens's cameras always are. Nor the layout bits of Bevy features the game does not use (the
 /// test `fullest_view_textures_are_the_layouts` lists them).
@@ -788,6 +790,7 @@ pub fn fullest_view_key() -> MeshPipelineViewLayoutKey {
             | MeshPipelineKey::NVF_CLOUD_VOLUME_VISIBILITY
             | MeshPipelineKey::NVF_AMBIENT_OCCLUSION
             | MeshPipelineKey::NVF_RTGI_VOLUME
+            | MeshPipelineKey::NVF_RT_EFFECTS
             | MeshPipelineKey::NVF_SKIN_ALBEDO,
     )
 }
@@ -1828,19 +1831,19 @@ pub(crate) mod tests {
         let sky = standard + textures(&unix_lines(include_str!("sky.rs")), "pub struct SkyDisplay {", "\n}\n");
         assert_eq!((standard, nif, folded, sky), (8, 12, 28, 10));
         // Not bindless: the folded terrain is not drawn; with a reflection cube (no binding arrays)
-        // 27 with the arrays, 31 with the margin.
+        // 29 with the arrays, 33 with the margin.
         let others = [nif, standard + 2, standard, sky];
         let material = most_textures((folded, false), &others);
-        assert_eq!((FULLEST_VIEW_TEXTURES, material), (15, 12));
+        assert_eq!((FULLEST_VIEW_TEXTURES, material), (17, 12));
         assert!(!CloudVolumeRoom::new(16, FULLEST_VIEW_TEXTURES, material, false).fits, "WebGPU's default 16");
-        assert!(!CloudVolumeRoom::new(30, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
-        assert!(CloudVolumeRoom::new(31, FULLEST_VIEW_TEXTURES, material, false).fits);
-        assert!(CloudVolumeRoom::new(29, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
-        // Bindless, the cubes in binding arrays: 23 with the arrays, 27 with the margin. A bindless
+        assert!(!CloudVolumeRoom::new(32, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
+        assert!(CloudVolumeRoom::new(33, FULLEST_VIEW_TEXTURES, material, false).fits);
+        assert!(CloudVolumeRoom::new(31, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
+        // Bindless, the cubes in binding arrays: 25 with the arrays, 29 with the margin. A bindless
         // terrain counts with what it keeps outside them.
         assert_eq!((most_textures((0, true), &[0, 0, 0, sky]), most_textures((folded, true), &others)), (10, 28));
         let view = FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES;
-        assert!(!CloudVolumeRoom::new(26, view, sky, true).fits && CloudVolumeRoom::new(27, view, sky, true).fits);
+        assert!(!CloudVolumeRoom::new(28, view, sky, true).fits && CloudVolumeRoom::new(29, view, sky, true).fits);
         assert!(CloudVolumeRoom::new(1 << 20, FULLEST_VIEW_TEXTURES, 28, false).fits, "a desktop adapter's limit");
         // The views that take the arrays are HDR, so none tonemaps in the shader; the cube is
         // counted with the others.
@@ -1929,8 +1932,9 @@ pub(crate) mod tests {
         assert!(cube == 0 || cube == REFLECTION_CUBE_TEXTURES, "the cube's {cube}");
         assert_eq!(textures(full) - cube + REFLECTION_CUBE_TEXTURES, FULLEST_VIEW_TEXTURES, "the fallback is the layout's count");
         // The three bits #5077 added: the normal prepass and the RTGI volume one sampled texture
-        // each, the skin colour none (storage textures, another limit).
-        for (bit, more) in [(K::NORMAL_PREPASS, 1), (K::NVF_RTGI_VOLUME, 1), (K::NVF_SKIN_ALBEDO, 0)] {
+        // each, the skin colour none (storage textures, another limit); and the RT effects two,
+        // their visibility and its distances (55, 56; #3009).
+        for (bit, more) in [(K::NORMAL_PREPASS, 1), (K::NVF_RTGI_VOLUME, 1), (K::NVF_SKIN_ALBEDO, 0), (K::NVF_RT_EFFECTS, 2)] {
             assert!(full.contains(bit), "{bit:?}");
             assert_eq!(textures(full) - textures(full.difference(bit)), more, "{bit:?}");
         }

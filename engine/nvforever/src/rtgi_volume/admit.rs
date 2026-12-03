@@ -44,9 +44,12 @@ impl Limits {
 
 /// The key of the fullest view with a volume: the cloud shadows' ([`fullest_view_key`]), without
 /// the light volume's arrays where they are not bound, and with what that one leaves out, the
-/// tonemapping's table and the contact shadows' uniform (light_shadow_detail.rs).
+/// tonemapping's table and the contact shadows' uniform (light_shadow_detail.rs). Without the RT
+/// effects' bindings, which the cloud shadows' key holds: their own admission adds them
+/// (rt_shadows/admit.rs `view_key`), and a device short of room for them keeps the volume.
 pub(super) fn view_key(clouds: bool) -> MeshPipelineViewLayoutKey {
-    let key = fullest_view_key() | MeshPipelineViewLayoutKey::TONEMAP_IN_SHADER | MeshPipelineViewLayoutKey::CONTACT_SHADOWS | MeshPipelineViewLayoutKey::NVF_RTGI_VOLUME;
+    let key = (fullest_view_key() | MeshPipelineViewLayoutKey::TONEMAP_IN_SHADER | MeshPipelineViewLayoutKey::CONTACT_SHADOWS | MeshPipelineViewLayoutKey::NVF_RTGI_VOLUME)
+        .difference(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS);
     if clouds {
         key
     } else {
