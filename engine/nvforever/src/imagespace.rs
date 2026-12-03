@@ -740,7 +740,8 @@ pub(crate) fn update_grade(
         info!("motion blur: {text}");
         mods.motion_shown = text;
     }
-    let pipboy = pip.filter(|p| p.on_arm()).map_or(0.0, |p| crate::player_body::pipboy_ease(p.clip_time));
+    // The live Pip-Boy (the glance) keeps the world sharp [design, #5023].
+    let pipboy = pip.filter(|p| p.on_arm() && !p.live).map_or(0.0, |p| crate::player_body::pipboy_ease(p.clip_time));
     let (pip_blur, sharp) = match near {
         Some(n) if pipboy > 0.0 => (PIPBOY_BLUR * pipboy, n / PIPBOY_SHARP),
         _ => (0.0, 0.0),
@@ -967,6 +968,9 @@ pub(crate) fn blur_pass(
     }
     let Some(binding) = uniforms.uniforms().binding() else { return };
     let layout = cache.get_bind_group_layout(&pipelines.layouts[ids.1 as usize]);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = bevy::render::diagnostic::RecordDiagnostics::time_span(&diagnostics, ctx.command_encoder(), "nvf_imagespace_blur");
     for pipeline in passes {
         let post = target.post_process_write();
         let bind_group = device.create_bind_group("imagespace_blur_bind_group", &layout, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding.clone(), depth)));
@@ -982,6 +986,7 @@ pub(crate) fn blur_pass(
         pass.set_bind_group(0, &bind_group, &[index.index()]);
         pass.draw(0..3, 0..1);
     }
+    span.end(ctx.command_encoder());
 }
 
 #[cfg(test)]

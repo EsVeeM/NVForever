@@ -5,7 +5,7 @@
 use super::{base_of, none, yes, Args, Ctx};
 use crate::game::{Game, InstKey};
 use crate::trace::EventKind;
-use fnv_script::vm::Value;
+use fnv_script::vm::{ArgValue, Value, XVal};
 use fnv_sim::FormId;
 
 fn is_item(g: &Game, base: FormId) -> bool {
@@ -280,10 +280,20 @@ pub fn damage_object(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String>
     none()
 }
 
-/// Disable a reference as `Disable` does (a destruction stage's Disable flag).
+/// Disable a reference for a destruction stage's Disable flag. Unlike the script function
+/// (which does nothing on a reference with an enable parent [documented: GECK wiki
+/// Disable]), the stage disables such a reference too, and its own flag counts from then
+/// on (`World::keep_own_enable`) [hypothesis from the data, #5329: Point Lookout's
+/// DLC04ManMasterTrigSCRIPT goes on with The Local Flavor (stages 165 and 170) once
+/// `DLC04ManGasHack01REF.GetDisabled` and `DLC04ManGasHack02REF.GetDisabled` answer 1;
+/// both are TrapGasFire01 (last stage: Disable) with an enable parent the script has
+/// enabled by then, and nothing else disables them. With the script function's rule the
+/// wait never ended: the gas blew up and the mansion's wing never came down].
 pub(crate) fn disable_ref(g: &mut Game, r: FormId) {
-    let ctx = Ctx { unit: "destruction".into(), opcode: 0, on: Some(r), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
-    let _ = super::refs::disable(g, &ctx, &Args(&[]));
+    if g.world.enable_parent(r).is_some() {
+        g.world.keep_own_enable(r);
+    }
+    let _ = super::refs::disable_ref(g, r, false);
 }
 
 pub fn get_destruction_stage(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
@@ -405,6 +415,66 @@ pub fn set_scale(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     none()
 }
 
+/// `ModScale delta`: adds `delta` to the reference's current scale and clamps the
+/// result to `[0.5, 2.0]` [documented: GECK wiki ModScale; observed: Fallout: New Vegas
+/// 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 2026-11-25,
+/// `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters,
+/// `w6d10_06_scale_get_set_modscale_xscl_and_clamps`
+/// (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`):
+/// `mod(st=2,1.50,1.25,0.50,2.00)`]. Non-finite deltas are ignored as a no-op [design].
+pub fn mod_scale(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let delta = a.num(0)?;
+    if !delta.is_finite() {
+        return none();
+    }
+    let s = (scale_of(g, r) + delta).clamp(0.5, 2.0);
+    g.world.get(r).map_err(|e| e.to_string())?.scale = Some(s as f32);
+    if let Some(e) = g.extra.get_mut(&r) {
+        e.scale = None;
+    }
+    g.turned.insert(r);
+    g.emit(crate::trace::EventKind::Scaled { reference: r, scale: s });
+    none()
+}
+
+/// Catalogue-unnumbered vanilla object functions handled as named source calls
+/// (`docs/spec-notes/misc-stats.md` §5).
+pub(crate) fn handles_source(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ModScale")
+}
+
+/// Execute a catalogue-unnumbered vanilla object source call (`ModScale`).
+/// An explicit empty or unknown receiver fails rather than falling back to `ctx.self_ref`.
+pub(crate) fn call_source(
+    g: &mut Game,
+    ctx: &Ctx,
+    receiver: Option<Value>,
+    name: &str,
+    values: &[XVal],
+) -> Option<Result<XVal, String>> {
+    if !name.eq_ignore_ascii_case("modscale") {
+        return None;
+    }
+    Some((|| {
+        let r = match receiver {
+            Some(value) => value.as_form().map(FormId).ok_or("invalid calling reference")?,
+            None => ctx.self_ref.ok_or("ModScale requires a calling reference")?,
+        };
+        if values.len() != 1 {
+            return Err("ModScale expects 1 argument".into());
+        }
+        let delta = match &values[0] {
+            XVal::Num(n) => *n,
+            _ => return Err("ModScale expects a numeric delta argument".into()),
+        };
+        let call_ctx = Ctx { on: Some(r), ..ctx.clone() };
+        let arg = [ArgValue::Value(Value::Num(delta))];
+        mod_scale(g, &call_ctx, &Args(&arg))?;
+        Ok(XVal::Num(0.0))
+    })())
+}
+
 /// The lock level of a door or container (0, 25, 50, 75, 100, 255) [documented:
 /// catalogue notes]; a load door without lock data of its own reads its other side's
 /// [observed, function probes 2026-10-17: the gas station's outer door has no XLOC and read
@@ -513,3 +583,7 @@ pub fn set_talking_activator_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<
 pub fn place_leveled_actor_at_me(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     place_at_me(g, ctx, &Args(&a.0[..1.min(a.len())]))
 }
+
+#[cfg(test)]
+#[path = "w6d10_modscale_tests.rs"]
+mod w6d10_modscale_tests;

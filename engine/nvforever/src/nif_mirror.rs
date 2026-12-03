@@ -20,6 +20,7 @@ use fnv_sim::FormId;
 use nvf_assets::{GameData, NifHidden, NifMaterial};
 use nvf_play::script::ScriptState;
 use nvf_play::RefVisual;
+pub(crate) use nvf_play::visual_root_cache::VisualRootCache;
 use std::collections::{HashMap, HashSet};
 
 pub struct NifMirrorPlugin;
@@ -32,10 +33,10 @@ impl Plugin for NifMirrorPlugin {
         attach_model_probe::install(app);
         crate::camera_overlay::install(app);
         crate::nif_attachments::install(app);
-        app.init_resource::<VisualRootCache>().add_systems(
+        nvf_play::visual_root_cache::install(app);
+        app.add_systems(
             PostUpdate,
             (
-                sync_visual_root_cache,
                 crate::camera_overlay::sync,
                 crate::nif_attachments::produce,
                 mirror,
@@ -45,34 +46,6 @@ impl Plugin for NifMirrorPlugin {
                 .before(TransformSystems::Propagate),
         );
     }
-}
-
-/// Keeps the shared [`VisualRootCache`] resource incrementally synchronized before
-/// `nif_attachments::produce`, `mirror`, and `extra_camera::sync` run so none of them
-/// fall back to an O(N) scan across `RefVisual` entities, while preserving idle/`rt-None`
-/// suspension so unused frames drain `RemovedComponents` without scanning queries [design].
-fn sync_visual_root_cache(
-    script: Option<Res<ScriptState>>,
-    attachments: Option<Res<crate::nif_attachments::State>>,
-    mut cache: ResMut<VisualRootCache>,
-    visuals: Visuals,
-    mut changes: VisualChanges,
-) {
-    let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else {
-        cache.mirror_has_holds = false;
-        cache.suspend(&mut changes);
-        return;
-    };
-    let needed = cache.mirror_has_holds
-        || rt.game.scene.watched().next().is_some()
-        || rt.game.scene.wanted_vertices().next().is_some()
-        || !rt.game.extra_cameras().is_empty()
-        || attachments.as_deref().is_some_and(|s| s.has_active());
-    if !needed {
-        cache.suspend(&mut changes);
-        return;
-    }
-    cache.sync(&visuals, &mut changes);
 }
 
 /// [design] The scripted NIF edits ([`mirror`]), for systems that must see their material
@@ -127,247 +100,6 @@ struct Memory {
     /// transforms/hierarchy/visibility did not change skip `compute_node_bounds` and
     /// `Vec<SceneNode>` rebuilding [design].
     published_models: HashMap<(u32, ModelView), PublishedModelKey>,
-}
-
-/// Incremental `RefVisual(r) -> root Entity` index maintained across frames via Bevy
-/// change detection (`Added`/`Changed`/`RemovedComponents`) and shared across
-/// `nif_mirror`, `nif_attachments`, and `extra_camera` [design].
-#[derive(Resource, Default)]
-pub(crate) struct VisualRootCache {
-    initialized: bool,
-    mirror_has_holds: bool,
-    roots: HashMap<u32, Vec<Entity>>,
-    entity_ref: HashMap<Entity, u32>,
-}
-
-type VisualChangedQuery<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, &'static RefVisual, Option<&'static ChildOf>),
-    (
-        crate::lights::NotLightSource,
-        Without<nvf_play::DrawOnly>,
-        Or<(Added<RefVisual>, Changed<RefVisual>, Added<ChildOf>, Changed<ChildOf>)>,
-    ),
->;
-
-type VisualExcludedAddedQuery<'w, 's> = Query<
-    'w,
-    's,
-    Entity,
-    (
-        With<RefVisual>,
-        Or<(
-            Added<nvf_play::DrawOnly>,
-            Added<PointLight>,
-            Added<SpotLight>,
-            Added<crate::lights::SessionLight>,
-        )>,
-    ),
->;
-
-#[derive(bevy::ecs::system::SystemParam)]
-struct VisualChanges<'w, 's> {
-    changed: VisualChangedQuery<'w, 's>,
-    excluded_added: VisualExcludedAddedQuery<'w, 's>,
-    children: Query<'w, 's, &'static Children>,
-    removed_visual: RemovedComponents<'w, 's, RefVisual>,
-    removed_parent: RemovedComponents<'w, 's, ChildOf>,
-    removed_draw_only: RemovedComponents<'w, 's, nvf_play::DrawOnly>,
-    removed_point_light: RemovedComponents<'w, 's, PointLight>,
-    removed_spot_light: RemovedComponents<'w, 's, SpotLight>,
-    removed_session_light: RemovedComponents<'w, 's, crate::lights::SessionLight>,
-}
-
-impl VisualRootCache {
-    fn is_root(v: u32, p: Option<&ChildOf>, visuals: &Visuals) -> bool {
-        p.is_none_or(|p| visuals.get(p.parent()).map_or(true, |(_, pv, _)| pv.0 != v))
-    }
-
-    fn remove_entity(&mut self, e: Entity) -> Option<u32> {
-        let old = self.entity_ref.remove(&e)?;
-        if let Some(list) = self.roots.get_mut(&old) {
-            list.retain(|&x| x != e);
-            if list.is_empty() {
-                self.roots.remove(&old);
-            }
-        }
-        Some(old)
-    }
-
-    fn insert_root(&mut self, r: u32, e: Entity) {
-        if let Some(old) = self.entity_ref.insert(e, r) {
-            if old != r {
-                if let Some(list) = self.roots.get_mut(&old) {
-                    list.retain(|&x| x != e);
-                    if list.is_empty() {
-                        self.roots.remove(&old);
-                    }
-                }
-            }
-        }
-        let list = self.roots.entry(r).or_default();
-        if !list.contains(&e) {
-            list.push(e);
-        }
-    }
-
-    fn revalidate_ref(&mut self, r: u32, visuals: &Visuals) {
-        let Some(mut list) = self.roots.remove(&r) else { return };
-        list.retain(|&e| {
-            let keep = visuals.get(e).ok().is_some_and(|(_, v, p)| v.0 == r && Self::is_root(r, p, visuals));
-            if !keep && self.entity_ref.get(&e) == Some(&r) {
-                self.entity_ref.remove(&e);
-            }
-            keep
-        });
-        if !list.is_empty() {
-            self.roots.insert(r, list);
-        }
-    }
-
-    fn refresh_entity(&mut self, e: Entity, visuals: &Visuals) {
-        match visuals.get(e) {
-            Ok((_, v, p)) if v.0 != FormId::PLAYER_REF.0 => {
-                if Self::is_root(v.0, p, visuals) {
-                    self.insert_root(v.0, e);
-                } else {
-                    self.remove_entity(e);
-                }
-                self.revalidate_ref(v.0, visuals);
-            }
-            _ => {
-                self.remove_entity(e);
-            }
-        }
-    }
-
-    /// Re-evaluate direct children of `parent` whenever `parent` loses `RefVisual`, gains an
-    /// exclusion component (`DrawOnly`/`PointLight`/`SpotLight`/`SessionLight`), or mutates
-    /// its `RefVisual` so any direct child carrying the old reference is promoted to root.
-    fn promote_children(&mut self, parent: Entity, visuals: &Visuals, children: &Query<&Children>) {
-        let Ok(kids) = children.get(parent) else { return };
-        for child in kids.iter() {
-            if visuals.get(child).is_ok() {
-                self.refresh_entity(child, visuals);
-            }
-        }
-    }
-
-    fn drain_removed(changes: &mut VisualChanges) {
-        for _ in changes.removed_visual.read() {}
-        for _ in changes.removed_parent.read() {}
-        for _ in changes.removed_draw_only.read() {}
-        for _ in changes.removed_point_light.read() {}
-        for _ in changes.removed_spot_light.read() {}
-        for _ in changes.removed_session_light.read() {}
-    }
-
-    /// Idle-frame maintenance when `rt` is `None` or nothing wants a reference:
-    /// drain `RemovedComponents` readers without scanning `Added`/`Changed` queries
-    /// and reset `initialized` so the next active frame rebuilds the cache once.
-    fn suspend(&mut self, changes: &mut VisualChanges) {
-        Self::drain_removed(changes);
-        self.initialized = false;
-        self.roots.clear();
-        self.entity_ref.clear();
-    }
-
-    fn sync(&mut self, visuals: &Visuals, changes: &mut VisualChanges) {
-        if !self.initialized {
-            // Drain any initial deltas before doing the one-time full scan.
-            Self::drain_removed(changes);
-            self.roots.clear();
-            self.entity_ref.clear();
-            for (e, v, p) in visuals.iter() {
-                if v.0 != FormId::PLAYER_REF.0 && Self::is_root(v.0, p, visuals) {
-                    self.insert_root(v.0, e);
-                }
-            }
-            self.initialized = true;
-            return;
-        }
-
-        // 1. Removals / despawns of `RefVisual`: evict and promote any direct children
-        //    that kept `RefVisual` if the parent entity itself survived.
-        for e in changes.removed_visual.read() {
-            self.remove_entity(e);
-            self.promote_children(e, visuals, &changes.children);
-        }
-
-        // 2. Added exclusion components (`DrawOnly`, `PointLight`, `SpotLight`, `SessionLight`):
-        //    evict the excluded entity and promote any direct `RefVisual` children.
-        for e in changes.excluded_added.iter() {
-            self.remove_entity(e);
-            self.promote_children(e, visuals, &changes.children);
-        }
-
-        // 3. Removals of `ChildOf`, `DrawOnly`, `PointLight`, `SpotLight`, `SessionLight`
-        //    can make an existing `RefVisual` entity become a valid root (or shadow a child).
-        for e in changes.removed_parent.read() {
-            self.refresh_entity(e, visuals);
-        }
-        for e in changes.removed_draw_only.read() {
-            self.refresh_entity(e, visuals);
-        }
-        for e in changes.removed_point_light.read() {
-            self.refresh_entity(e, visuals);
-        }
-        for e in changes.removed_spot_light.read() {
-            self.refresh_entity(e, visuals);
-        }
-        for e in changes.removed_session_light.read() {
-            self.refresh_entity(e, visuals);
-        }
-
-        // 4. Added or mutated `RefVisual` / `ChildOf`: update the entity and promote direct
-        //    children in case `RefVisual` changed from `old_r` to `new_r` or `PLAYER_REF`.
-        for (e, v, p) in changes.changed.iter() {
-            if v.0 == FormId::PLAYER_REF.0 {
-                self.remove_entity(e);
-            } else if Self::is_root(v.0, p, visuals) {
-                self.insert_root(v.0, e);
-                self.revalidate_ref(v.0, visuals);
-            } else {
-                self.remove_entity(e);
-                self.revalidate_ref(v.0, visuals);
-            }
-            self.promote_children(e, visuals, &changes.children);
-        }
-    }
-
-    pub(crate) fn is_initialized(&self) -> bool {
-        self.initialized
-    }
-
-    /// Read-only lookup of the live root entity for `r` without mutating the cache,
-    /// for sibling systems (`nif_attachments`, `extra_camera`) running after
-    /// `sync_visual_root_cache` [design].
-    pub(crate) fn get_live_ref(&self, r: u32, visuals: &Visuals) -> Option<Entity> {
-        let list = self.roots.get(&r)?;
-        list.iter().copied().find(|&e| {
-            visuals
-                .get(e)
-                .ok()
-                .is_some_and(|(_, v, p)| v.0 == r && Self::is_root(r, p, visuals))
-        })
-    }
-
-    /// Look up the live root entity for `r`, defensively pruning any stale entry.
-    fn get_live(&mut self, r: u32, visuals: &Visuals) -> Option<Entity> {
-        let list = self.roots.get_mut(&r)?;
-        while let Some(&e) = list.first() {
-            if visuals.get(e).ok().is_some_and(|(_, v, p)| v.0 == r && Self::is_root(r, p, visuals)) {
-                return Some(e);
-            }
-            list.remove(0);
-            if self.entity_ref.get(&e) == Some(&r) {
-                self.entity_ref.remove(&e);
-            }
-        }
-        self.roots.remove(&r);
-        None
-    }
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -598,18 +330,23 @@ fn set_material(m: &mut NifMaterial, v: &[f32; 9], changed: usize) {
 }
 
 /// Apply live `NiAlphaProperty` values (`[flags, threshold]`) to a shape's private
-/// `NifMaterial` via the engine's canonical `nif_spawn::alpha_mode` mapping [design].
+/// `NifMaterial` via the engine's canonical `nif_spawn::alpha_mode` mapping [design]. A
+/// height map the new mode no longer allows comes off (`authored::recheck_height`); going
+/// back to opaque does not put it on again [design].
 fn set_alpha_property(m: &mut NifMaterial, v: &[f32; 2]) {
     m.base.alpha_mode = nvf_assets::nif_spawn::alpha_mode(v[0].round() as i64, v[1].round() as i64);
+    nvf_assets::authored::recheck_height(m);
 }
 
 /// Apply live `NiStencilProperty` draw-mode bits (`flags` bits 10-11) to a shape's
 /// private `NifMaterial` [documented: nif.xml StencilDrawMode; design: Bevy's
-/// `StandardMaterial` does not expose per-material hardware stencil ref/mask].
+/// `StandardMaterial` does not expose per-material hardware stencil ref/mask]. A double-sided
+/// shape takes no height map (`authored::recheck_height`).
 fn set_stencil_property(m: &mut NifMaterial, v: &[f32; 3]) {
     let (double_sided, cull_mode) = nvf_assets::nif_spawn::stencil_cull(v[0].round() as i64);
     m.base.double_sided = double_sided;
     m.base.cull_mode = cull_mode;
+    nvf_assets::authored::recheck_height(m);
 }
 
 /// Shape material components queried by [`mirror`] and [`mutate_shape_material`].
@@ -621,6 +358,8 @@ type DrawnMaterials<'w, 's> = Query<
         Option<&'static crate::mesh_terrain_blend::BlendShape>,
         Option<&'static nvf_assets::nif_material::MaterialOverride>,
         Option<&'static nvf_play::fade::Fading>,
+        Option<&'static nvf_assets::nif_material::HoledCopy>,
+        Option<&'static nvf_assets::nif_material::ProjectedCopy>,
     ),
 >;
 
@@ -631,7 +370,9 @@ type EmitterSummary = (String, Option<String>, [f32; 21]);
 /// multiple edits in the same frame via `made_now` / `owned`) and run `mutate`.
 /// While a fade or `SetActorAlpha` owns a see-through copy (`nvf_play::fade::Fading`),
 /// edits target the mesh's own persistent material and refresh the see-through copy in
-/// place so the edit survives when the fade ends [design, #3105].
+/// place so the edit survives when the fade ends [design, #3105]. While an effect shader's
+/// holes play (`HoledCopy`) or an extra camera projects onto the shape (`ProjectedCopy`),
+/// edits target the material beneath, which they then copy again [design, #5134].
 #[allow(clippy::too_many_arguments)]
 fn mutate_shape_material(
     e: Entity,
@@ -643,16 +384,20 @@ fn mutate_shape_material(
     mutate: impl FnOnce(&mut NifMaterial),
 ) {
     let Some(assets) = assets else { return };
-    let Ok((handle, blend, drawing, fading)) = drawn.get(e) else { return };
+    let Ok((handle, blend, drawing, fading, holed, projected)) = drawn.get(e) else { return };
     let Some(handle) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
     // A private copy made earlier in this drain is not drawn yet (deferred
     // insert): a later edit of the same shape goes to that copy, or a second
     // copy of the old material would win with the first edit lost (#2981).
     let source = match made_now.get(&e) {
         Some(h) => h.clone(),
-        None => nvf_play::fade::persistent_material(handle, drawing, fading).clone(),
+        None => nvf_play::fade::persistent_material(handle, drawing, fading, holed, projected).clone(),
     };
-    let h = match owned.get(&e).filter(|h| **h == source).cloned() {
+    // Beneath a holed or projected copy an edit in place would not be seen (their owners copy
+    // the material again when the mark's source changes): a fresh copy then (#5134). Only a
+    // mark naming the copy worn counts (the material resolved through it differs).
+    let marked = !made_now.contains_key(&e) && *nvf_play::fade::persistent_material(handle, drawing, fading, None, None) != source;
+    let h = match owned.get(&e).filter(|h| **h == source && !marked).cloned() {
         Some(h) => {
             if let Some(mut m) = assets.get_mut(&h) {
                 mutate(&mut m);
@@ -668,11 +413,21 @@ fn mutate_shape_material(
             h
         }
     };
-    if fading.is_some() {
-        nvf_play::fade::queue_retarget(commands, e, h);
-    } else {
-        commands.entity(e).insert(MeshMaterial3d(h));
-    }
+    nvf_play::fade::put_own_material(commands, e, h, handle, drawing, fading, holed, projected);
+}
+
+/// Drop the private material copies (`Memory::owned`) that `keep` no longer wants: their
+/// shape despawned, or something else's material is on it now.
+fn prune_owned(owned: &mut HashMap<Entity, Handle<NifMaterial>>, keep: impl Fn(Entity, &Handle<NifMaterial>) -> bool) {
+    owned.retain(|e, h| keep(*e, h));
+}
+
+/// Whether shape `e` lives and wears `h` as its own material (seen through a mesh-terrain
+/// blend, a fade's see-through copy and an effect shader's holed copy).
+fn wears(drawn: &DrawnMaterials, e: Entity, h: &Handle<NifMaterial>) -> bool {
+    drawn.get(e).is_ok_and(|(m, blend, drawing, fading, holed, projected)| {
+        nvf_assets::nif_surface_blend::source_material(m, blend).is_some_and(|m| nvf_play::fade::persistent_material(m, drawing, fading, holed, projected) == h)
+    })
 }
 
 /// A node transform a script set, held over the animation.
@@ -747,8 +502,16 @@ pub(crate) fn root_of(r: u32, view: ModelView, rigs: &Rigs, visuals: &Visuals) -
     visuals.iter().filter(|(_, v, _)| v.0 == r).find(|(_, _, p)| p.is_none_or(|p| visuals.get(p.parent()).map_or(true, |(_, v, _)| v.0 != r))).map(|(e, _, _)| e)
 }
 
-/// Cached root lookup for sibling systems (`nif_attachments`, `extra_camera`), falling back
-/// to [`root_of`] when [`VisualRootCache`] is absent or not yet initialized [design].
+fn cached_visual_root(reference: u32, visuals: &Visuals, cache: &VisualRootCache) -> Option<Entity> {
+    cache.entities(reference).iter().copied().find(|&entity| {
+        visuals.get(entity).ok().is_some_and(|(_, visual, parent)| {
+            visual.0 == reference
+                && parent.is_none_or(|p| visuals.get(p.parent()).map_or(true, |(_, v, _)| v.0 != reference))
+        })
+    })
+}
+
+/// Cached root lookup for sibling systems (`nif_attachments`, `extra_camera`) [design].
 pub(crate) fn root_of_cached(
     r: u32,
     view: ModelView,
@@ -762,8 +525,8 @@ pub(crate) fn root_of_cached(
     if r == FormId::PLAYER_REF.0 {
         return None;
     }
-    if let Some(cache) = cache.filter(|c| c.is_initialized()) {
-        return cache.get_live_ref(r, visuals);
+    if let Some(cache) = cache {
+        return cached_visual_root(r, visuals, cache);
     }
     visuals
         .iter()
@@ -995,7 +758,7 @@ impl<'a> MirrorIndex<'a> {
         rigs: &'a Rigs,
         visuals: &Visuals,
         (roots, nested): &Dropped,
-        cache: &mut VisualRootCache,
+        cache: &VisualRootCache,
     ) -> Self {
         if wanted_refs.is_empty() {
             return Self::default();
@@ -1031,7 +794,7 @@ impl<'a> MirrorIndex<'a> {
             if r == FormId::PLAYER_REF.0 || rigs_by_ref.contains_key(&r) {
                 continue;
             }
-            if let Some(e) = cache.get_live(r, visuals) {
+            if let Some(e) = cached_visual_root(r, visuals, cache) {
                 visual_roots.insert(r, e);
             }
         }
@@ -1227,7 +990,7 @@ fn mirror(
     mut script: Option<ResMut<ScriptState>>,
     rigs: Rigs,
     visuals: Visuals,
-    mut visual_cache: Option<ResMut<VisualRootCache>>,
+    visual_cache: Option<Res<VisualRootCache>>,
     parents: Query<&ChildOf>,
     nodes: NodeQuery,
     changed_nodes: ChangedNodes,
@@ -1240,9 +1003,6 @@ fn mirror(
     dropped: Dropped,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
-        if let Some(cache) = visual_cache.as_deref_mut() {
-            cache.mirror_has_holds = false;
-        }
         removed_nodes.drain();
         mem.published_models.clear();
         mem.flat_published.clear();
@@ -1262,7 +1022,7 @@ fn mirror(
         shapes,
         extra,
         dropped,
-        visual_cache.as_deref_mut(),
+        visual_cache.as_deref(),
     );
 }
 
@@ -1303,7 +1063,7 @@ fn mirror_game_impl(
     (shapes, meshes): Shapes,
     (globals, boxes, mut particles, world, sim): Extra,
     dropped: Dropped,
-    mut visual_cache: Option<&mut VisualRootCache>,
+    visual_cache: Option<&VisualRootCache>,
 ) {
     let Memory {
         logged,
@@ -1344,7 +1104,10 @@ fn mirror_game_impl(
     // Collect watched refs and wanted vertices upfront so a single per-frame pass
     // indexes rigs, flat drops, and RefVisual roots for every ref touched this frame.
     let mut watched: Vec<FormId> = game.scene.watched().collect();
-    if !watched.is_empty() {
+    // The player's and created references' trees, every frame from the first, when the
+    // load order's scripts use NIF block functions; a load order without them walks
+    // only the watched trees (docs/design/nif-blocks.md, #2133, #5247).
+    if game.scene.tells_created_trees() {
         let mut seen_watched: HashSet<u32> = watched.iter().map(|r| r.0).collect();
         let created = rigs.0.iter().map(|(_, a)| a.reference).filter(|r| r >> 24 == 0xFF).chain(dropped.0.iter().map(|(d, _, _)| d.0));
         for r in std::iter::once(FormId::PLAYER_REF.0).chain(created) {
@@ -1369,7 +1132,7 @@ fn mirror_game_impl(
     wanted_refs.extend(wanted.iter().map(|(r, _)| r.0));
     let index = if wanted_refs.is_empty() {
         MirrorIndex::default()
-    } else if let Some(visual_cache) = visual_cache.as_deref_mut().filter(|c| c.is_initialized()) {
+    } else if let Some(visual_cache) = visual_cache {
         MirrorIndex::build_from_cache(&wanted_refs, &rigs, &visuals, &dropped, visual_cache)
     } else {
         MirrorIndex::build(&wanted_refs, &rigs, &visuals, &dropped)
@@ -1686,6 +1449,10 @@ fn mirror_game_impl(
         if !alive { owned.remove(e); }
         alive
     });
+    // A private copy is kept only while its shape lives and still wears it (or took it in
+    // this drain, the insert being deferred): a despawned shape's entry is never read again
+    // and would hold the copy and its images for the session (#5134).
+    prune_owned(owned, |e, h| made_now.contains_key(&e) || wears(&drawn, e, h));
     // The trees of the references scripts asked about.
     // Once scripts use the NIF functions (a reference was asked about; the set never
     // shrinks), the player's tree and those of references scripts created (actors placed
@@ -1905,10 +1672,6 @@ fn mirror_game_impl(
             });
         game.scene.set_vertices(r, &node, verts);
     }
-    if let Some(cache) = visual_cache {
-        cache.mirror_has_holds =
-            !held.is_empty() || !pending_held.is_empty() || !bound_held.is_empty();
-    }
 }
 
 
@@ -1936,6 +1699,146 @@ mod visual_index_tests;
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    /// An opaque, single-sided material wearing a height map, as a set's `_p` puts it on.
+    fn height_mapped(images: &mut Assets<Image>) -> NifMaterial {
+        let mut m = NifMaterial::default();
+        let legacy = nvf_assets::authored::LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: nvf_assets::authored::Parallax::default(),
+            scripted_tint: None,
+        };
+        nvf_assets::authored::Parallax::height(images.add(Image::default()), 0.03).put(&mut m.base);
+        m.extension.height_overlay = true;
+        m.extension.legacy = Some(legacy);
+        m
+    }
+
+    /// #5134: a despawned shape's private copy is dropped, so its last strong handle goes; a
+    /// live shape wearing it keeps it.
+    #[test]
+    fn owned_copies_of_despawned_shapes_are_dropped() {
+        let mut world = World::new();
+        world.init_resource::<Assets<NifMaterial>>();
+        let (kept, gone) = {
+            let mut assets = world.resource_mut::<Assets<NifMaterial>>();
+            (assets.add(NifMaterial::default()), assets.add(NifMaterial::default()))
+        };
+        let live = world.spawn(MeshMaterial3d(kept.clone())).id();
+        let dead = world.spawn(MeshMaterial3d(gone.clone())).id();
+        let gone_id = gone.id();
+        let owned = HashMap::from([(live, kept.clone()), (dead, gone)]);
+        world.despawn(dead);
+        let owned_out = world
+            .run_system_once(move |drawn: DrawnMaterials| {
+                let mut out = owned.clone();
+                prune_owned(&mut out, |e, h| wears(&drawn, e, h));
+                out
+            })
+            .unwrap();
+        assert_eq!(owned_out.keys().copied().collect::<Vec<_>>(), vec![live]);
+        assert!(!owned_out.values().any(|h| h.id() == gone_id));
+    }
+
+    /// #5134 (d): a script's material edit while an effect shader's holes play goes to the
+    /// material beneath the holed copy, as the mark's source, the holed copy staying worn (no
+    /// frame without holes); the play copies the edited material (the old holed copy goes), a
+    /// second edit makes a fresh private copy the play copies again, and the play's end gives
+    /// the last edited material back, unholed.
+    #[test]
+    fn a_script_material_edit_during_holes_is_kept_when_the_play_ends() {
+        fn edit(app: &mut App, e: Entity, owned: HashMap<Entity, Handle<NifMaterial>>, vals: [f32; 9], changed: usize) -> HashMap<Entity, Handle<NifMaterial>> {
+            let mut owned_in = owned;
+            app.world_mut()
+                .run_system_once(move |drawn: DrawnMaterials, mut assets: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
+                    let mut owned = std::mem::take(&mut owned_in);
+                    let mut made_now = HashMap::new();
+                    mutate_shape_material(e, &drawn, Some(&mut assets), &mut owned, &mut made_now, &mut commands, |m| set_material(m, &vals, changed));
+                    owned
+                })
+                .unwrap()
+        }
+        let worn = |app: &App, e: Entity| app.world().get::<MeshMaterial3d<NifMaterial>>(e).unwrap().0.clone();
+        let mat = |app: &App, h: &Handle<NifMaterial>| app.world().resource::<Assets<NifMaterial>>().get(h).cloned();
+        let mark = |app: &App, e: Entity| app.world().get::<nvf_assets::nif_material::HoledCopy>(e).map(|h| (h.source.clone(), h.copy.clone()));
+        let (mut app, _files, mesh, own, _) = crate::effect_shaders::holes_fixture(0xFF00_0013);
+        app.update();
+        let first_holed = worn(&app, mesh);
+        assert_eq!(mark(&app, mesh), Some((own.clone(), first_holed.clone())));
+
+        let owned = edit(&mut app, mesh, HashMap::new(), [0.2, 0.3, 0.4, 0.9, 0.1, 0.2, 20.0, 1.0, 1.0], 3);
+        let private = owned[&mesh].clone();
+        assert_ne!(private, own);
+        assert_ne!(private, first_holed, "the edit copies the material beneath the holed copy");
+        assert_eq!(worn(&app, mesh), first_holed, "the holed copy stays worn until the play copies the edit");
+        assert_eq!(mark(&app, mesh), Some((private.clone(), first_holed.clone())));
+        app.update();
+        let (source, holed) = mark(&app, mesh).expect("still holed");
+        assert_eq!(source, private);
+        assert_eq!(worn(&app, mesh), holed);
+        assert!(mat(&app, &first_holed).is_none(), "the old holed copy is gone");
+        let m = mat(&app, &holed).unwrap();
+        assert_eq!(m.base.emissive, LinearRgba::rgb(0.9, 0.1, 0.2));
+        assert!(m.extension.holes_texture.is_some());
+
+        // A second edit makes a fresh private copy (one changed in place would not be seen
+        // beneath the holed copy), and the play copies it again.
+        let owned = edit(&mut app, mesh, owned, [0.2, 0.3, 0.4, 0.1, 0.8, 0.1, 20.0, 1.0, 1.0], 4);
+        let second = owned[&mesh].clone();
+        assert_ne!(second, private);
+        assert_eq!(worn(&app, mesh), holed);
+        app.update();
+        let (source, holed) = mark(&app, mesh).expect("still holed");
+        assert_eq!(source, second);
+        assert_eq!(worn(&app, mesh), holed);
+        assert_eq!(mat(&app, &holed).unwrap().base.emissive, LinearRgba::rgb(0.1, 0.8, 0.1));
+        let private = second;
+
+        app.world_mut().resource_mut::<crate::effect_shaders::PlaybackTestGame>().0.script_looks.shaders.clear();
+        app.update();
+        assert_eq!(worn(&app, mesh), private);
+        let m = mat(&app, &private).expect("the edited material exists");
+        assert!(m.extension.holes_texture.is_none());
+        assert_eq!(m.base.emissive, LinearRgba::rgb(0.1, 0.8, 0.1));
+        assert_eq!(m.base.alpha_mode, AlphaMode::Opaque);
+        assert!(mark(&app, mesh).is_none());
+    }
+
+    /// A live alpha or stencil edit that makes the shape blended or double-sided takes its
+    /// height map off (#5134); back to opaque, it stays off.
+    #[test]
+    fn alpha_and_stencil_edits_recheck_the_height_map() {
+        let mut images = Assets::<Image>::default();
+        let baseline = nvf_assets::authored::Parallax::default();
+        // Blend on (flags bit 0, source 6 / destination 7): blended.
+        let mut m = height_mapped(&mut images);
+        set_alpha_property(&mut m, &[(1 | (6 << 1) | (7 << 5)) as f32, 0.0]);
+        assert!(matches!(m.base.alpha_mode, AlphaMode::Blend));
+        assert!(m.base.depth_map.is_none());
+        assert!(!m.extension.height_overlay);
+        assert_eq!(nvf_assets::authored::Parallax::of(&m.base), baseline, "the legacy look's parallax fields");
+        // Back to opaque: one way, the height map is not put on again.
+        set_alpha_property(&mut m, &[0.0, 0.0]);
+        assert!(matches!(m.base.alpha_mode, AlphaMode::Opaque));
+        assert!(m.base.depth_map.is_none());
+        // Stencil draw mode 3 (both sides, flags bits 10-11).
+        let mut m = height_mapped(&mut images);
+        set_stencil_property(&mut m, &[(3 << 10) as f32, 0.0, 0.0]);
+        assert!(m.base.double_sided);
+        assert!(m.base.depth_map.is_none());
+        assert!(!m.extension.height_overlay);
+        // An edit that keeps it opaque and single-sided leaves it on.
+        let mut m = height_mapped(&mut images);
+        set_alpha_property(&mut m, &[0.0, 0.0]);
+        set_stencil_property(&mut m, &[0.0, 0.0, 0.0]);
+        assert!(m.base.depth_map.is_some());
+    }
 
     /// The light in the air draws solid cores of some shapes (solid_cores.rs, #3032), loose
     /// entities of their own: switching it on and off leaves the shapes' components (their

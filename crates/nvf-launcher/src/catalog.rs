@@ -41,13 +41,15 @@ pub(crate) fn rule_holds(rule: &menu::Rule, kind: Option<&menu::Kind>, value: &s
         if rule.choices.iter().any(|c| c.eq_ignore_ascii_case(name)) {
             return true;
         }
-        // A switch's choices are "On" and "Off", as the game names them (its
-        // `Settings::disabled_status`): a switch by its kind, or built in by its value as the
-        // game reads a switch (`nvf_settings_layout::parse_switch`: `1`, `true`, `on`, ...; #3009,
-        // the ray-traced rows that need Physical lighting off).
+        // A switch's choices are "On" and "Off", as the game's page reads them (nvf_play
+        // settings.rs `disabled_status`): a switch by its kind, a built-in row whose choices are
+        // all On/Off (the INI keeps it as `1` or `0`; #5135: Terrain parallax while anti-tiling
+        // is off), or built in by its value as the game reads a switch
+        // (`nvf_settings_layout::parse_switch`: `1`, `true`, `on`, ...; #3009, the ray-traced rows
+        // that need Physical lighting off).
         let switch = match kind {
             Some(menu::Kind::Switch) => true,
-            None => nvf_settings_layout::parse_switch(value).is_some(),
+            None => rule.choices.iter().all(|c| c == "On" || c == "Off") || nvf_settings_layout::parse_switch(value).is_some(),
             _ => false,
         };
         return switch && rule.choices.iter().any(|c| c.eq_ignore_ascii_case(if switched_on(value) { "On" } else { "Off" }));

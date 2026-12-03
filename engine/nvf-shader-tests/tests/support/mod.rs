@@ -73,19 +73,19 @@ impl Compiler {
     }
 
     /// The production sources with the physical PBR patches (`Fd_OrenNayar`, full
-    /// Cook-Torrance Fresnel, linear diffuse/ambient; the ambient occlusion's hook for them
-    /// comes with #3828's split part 2) and the bounce light's physical hook after them, as
-    /// nvforever lights.rs makes it in every Physical lighting run without authored reflections
+    /// Cook-Torrance Fresnel, linear diffuse/ambient), the ambient occlusion's hook for them
+    /// (#3828's split part 2) and the bounce light's physical hook after them, as nvforever
+    /// lights.rs makes it in every Physical lighting run without authored reflections
     /// (`physical_hook_and_gate`; its lines act only under `NVF_RTGI_VOLUME`).
     pub fn with_physical_pbr() -> Self {
-        Self::build(&[], false, false, true, false)
+        Self::build(&[], true, false, true, false)
     }
 
     /// The physical PBR patches with the bounce light's gated physical hook and the reflection
     /// gate after them, as lights.rs makes them in every Physical lighting run with authored
     /// reflections (`gating`).
     pub fn with_physical_pbr_and_gate() -> Self {
-        Self::build(&[], false, true, true, false)
+        Self::build(&[], true, true, true, false)
     }
 
     /// [`Self::with_physical_pbr`]: the physical hook is in every Physical lighting run.
@@ -217,6 +217,10 @@ impl Compiler {
                             &production_display_shader::unix_lines(&source),
                         )
                         .expect("production physical PBR patch anchors match the selected shader");
+                        if self.ambient_occlusion_hook {
+                            source = production_ambient_occlusion_hook::physical_hook_patched(&source)
+                                .expect("the physical ambient occlusion hook's anchors match the selected shader");
+                        }
                     } else {
                         // LightsPlugin prepares this actual module before grass uses it.
                         source = production_display_shader::display_patched(
