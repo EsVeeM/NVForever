@@ -73,37 +73,21 @@ pub const PHYSICAL_DIFFUSE_LINE_HOOKED: &str = "    @if(!NVF_RTGI_VOLUME)
     indirect_light += nvf_rtgi_physical(environment_light.diffuse, diffuse_color, nvf_ibl_diff_ao, view_bindings::view.exposure, in.world_position.xyz, in.N, in.V);
 ";
 
-/// The flat ambient's diffuse light where the view's environment map has no cube of its own
-/// (lights/display_shader.rs `PHYSICAL_EDITS`, `nvf_env_fallback_lin`, under
-/// `@if(ENVIRONMENT_MAP)`, behind the reflection gate `@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT)`):
-/// a world view's stand-in for the room's ambient where the cube's diffuse line found nothing.
-pub const PHYSICAL_CUBELESS_LINE: &str = "                indirect_light += diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);\n";
-
-/// The same kept without the def, and its twin with the bounce light under it (rtgi_volume.wesl
-/// `nvf_rtgi_physical`, the function and floor of [`PHYSICAL_DIFFUSE_LINE_HOOKED`]). The flat
-/// ambient's light, with its occlusion and the weight already in it, is passed whole as the
-/// stock light with an occlusion of 1, so where the volume has no support or its share is 0 the
-/// line adds that light exactly (x times 1 is x); the occlusion and the weight ride in the
-/// albedo instead, so the bounce on the surface is `diffuse colour x occlusion x weight x gain E
-/// / exposure`, as the cube's line gives it (whose weight is applied after it). F8's bounce view
-/// shows `gain E` here, without the occlusion.
-pub const PHYSICAL_CUBELESS_LINE_HOOKED: &str = "                @if(!NVF_RTGI_VOLUME)
-                indirect_light += diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);
-                // NVForever RTGI volume (nvforever rtgi_volume.rs): the flat ambient's light with the volume's bounce.
-                @if(NVF_RTGI_VOLUME)
-                indirect_light += nvf_rtgi_physical(diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6), diffuse_color * (diffuse_occlusion * nvf_w.x), vec3(1.0), view_bindings::view.exposure, in.world_position.xyz, in.N, in.V);
-";
-
 /// The flat ambient's diffuse light where the fragment has no environment map
 /// (lights/display_shader.rs `PHYSICAL_EDITS`, `nvf_physical_fallback_ambient`, under
-/// `@if(!ENVIRONMENT_MAP)`, behind the reflection gate
-/// `@if(!ENVIRONMENT_MAP || !NVF_PBR_REFLECT)`): a world view's stand-in for the room's ambient
-/// on every surface that does not read the view's cube.
+/// `@if(!ENVIRONMENT_MAP)`; behind the reflection gate in a plain block, which every fragment of
+/// a world view runs, lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`, #5131): a world view's
+/// stand-in for the room's ambient.
 pub const PHYSICAL_FLAT_LINE: &str = "            indirect_light = indirect_light * nvf_w.x + diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);\n";
 
-/// The same kept without the def, and its twin with the bounce light under it, by the rule of
-/// [`PHYSICAL_CUBELESS_LINE_HOOKED`]: the light summed before it keeps its weight, and the flat
-/// ambient's light goes through `nvf_rtgi_physical` whole.
+/// The same kept without the def, and its twin with the bounce light under it (rtgi_volume.wesl
+/// `nvf_rtgi_physical`, the function and floor of [`PHYSICAL_DIFFUSE_LINE_HOOKED`]): the light
+/// summed before it keeps its weight. The flat ambient's light, with its occlusion and the weight
+/// already in it, is passed whole as the stock light with an occlusion of 1, so where the volume
+/// has no support or its share is 0 the line adds that light exactly (x times 1 is x); the
+/// occlusion and the weight ride in the albedo instead, so the bounce on the surface is `diffuse
+/// colour x occlusion x weight x gain E / exposure`, as the cube's line gives it (whose weight is
+/// applied after it). F8's bounce view shows `gain E` here, without the occlusion.
 pub const PHYSICAL_FLAT_LINE_HOOKED: &str = "            @if(!NVF_RTGI_VOLUME)
             indirect_light = indirect_light * nvf_w.x + diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);
             // NVForever RTGI volume (nvforever rtgi_volume.rs): the flat ambient's light with the volume's bounce.
@@ -139,7 +123,7 @@ pub fn hook_patched(source: &str) -> Option<String> {
 /// the cube's diffuse line (the sky's or the interior's cube, physical_ibl.rs) and the flat
 /// ambient where the fragment has no environment map (the first frames before the cube is on
 /// the GPU). The two never run in one fragment (`@if(ENVIRONMENT_MAP)`, `@if(!ENVIRONMENT_MAP)`).
-/// The flat ambient of a view whose environment map has no cube ([`PHYSICAL_CUBELESS_LINE`]) is
+/// The flat ambient of a view whose environment map has no cube (`nvf_env_fallback_lin`) is
 /// not taken here: without the gate the cube's line runs in the same fragment before it (reading
 /// nothing there), and the volume's bounce would be added twice. F8's views take the same line
 /// as [`HOOK_EDITS`]. Every statement it adds is under `@if(NVF_RTGI_VOLUME)`, and each line it
@@ -154,23 +138,20 @@ pub const PHYSICAL_HOOK_EDITS: [(&str, &str); 4] = [
 ];
 
 /// The hook in the physical light loop of a run with the reflection gate (authored reflections:
-/// lights.rs `gating`, lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`) [design]: the lines of
-/// [`PHYSICAL_HOOK_EDITS`] and the flat ambient of a view whose environment map has no cube
-/// ([`PHYSICAL_CUBELESS_LINE`]). Behind the gate the three stand-ins for the room's ambient never
-/// run in one fragment: the cube's diffuse line only on an opted-in fragment (`NVF_PBR_REFLECT`)
-/// whose reflection weight is above 0, which nif_material.wesl gives only in a view with a cube
-/// of its own (`nvf_view_has_cube`); the cubeless line only on an opted-in fragment in a view
-/// without one; the flat line only on a fragment that is not opted in or has no environment map.
-/// The reflection cube's diffuse image is black (nvf_assets reflection_cube.rs), so on an
-/// authored material the cube's line passes a stock light of 0 and the bounce alone remains
-/// where the volume has support. The made text is the same whether the gate goes in before or
-/// after it: none of the gate's anchors is touched, and nothing here is written under an
-/// `ENVIRONMENT_MAP` condition, which the gate rewrites. lights.rs makes the gate last, so its
-/// check for a plain `@if(ENVIRONMENT_MAP)` covers this text too.
-pub const PHYSICAL_GATED_HOOK_EDITS: [(&str, &str); 5] = [
+/// lights.rs `gating`, lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`) [design]: the flat
+/// ambient alone (with the import and F8's views). The gate (#5131) makes the flat ambient's
+/// block plain, so every fragment of a world view takes it, an authored material reading the
+/// reflection cube as well; and it takes out the block of a view whose environment map has no
+/// cube, with its line. The cube's diffuse line is left as it is: it runs only on a fragment that
+/// also takes the flat ambient, and the reflection cube's diffuse image is black (nvf_assets
+/// reflection_cube.rs), so hooked it would add the bounce a second time there. The made text is
+/// the same whether the gate goes in before or after it: none of the gate's anchors is touched
+/// (hooking the cubeless line, which the gate's last anchor holds word for word, made the gate
+/// fail), and nothing here is written under an `ENVIRONMENT_MAP` condition, which the gate
+/// rewrites. lights.rs makes the gate last, so its check for a plain `@if(ENVIRONMENT_MAP)` covers
+/// this text too.
+pub const PHYSICAL_GATED_HOOK_EDITS: [(&str, &str); 3] = [
     (IMPORT_LINE, PHYSICAL_IMPORT_LINE_HOOKED),
-    (PHYSICAL_DIFFUSE_LINE, PHYSICAL_DIFFUSE_LINE_HOOKED),
-    (PHYSICAL_CUBELESS_LINE, PHYSICAL_CUBELESS_LINE_HOOKED),
     (PHYSICAL_FLAT_LINE, PHYSICAL_FLAT_LINE_HOOKED),
     (VIEW_LINE, VIEW_LINE_HOOKED),
 ];

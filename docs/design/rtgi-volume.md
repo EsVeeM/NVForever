@@ -170,36 +170,30 @@ display-value ambient's alpha marks every world view) [design, from the patched 
 | no gate | any | cube (`ENVIRONMENT_MAP`) | the cube's diffuse | yes |
 | no gate | any | cube defined, none bound (`view_cubemap_index` -1) | the cube's (reads 0), then the cubeless flat ambient | the cube's only |
 | no gate | any | no environment map | the flat ambient (`nvf_physical_fallback_ambient`) | yes |
-| gate | authored material (`NVF_PBR_REFLECT`, weight above 0) | reflection cube | the cube's diffuse: the reflection cube's diffuse image is black, so 0 | yes: the bounce alone |
-| gate | other NIF surface (`NVF_PBR_REFLECT`, weight 0) | reflection cube | none | (nothing to take) |
-| gate | `NVF_PBR_REFLECT` | environment map without a cube | the cubeless flat ambient (`nvf_env_fallback_lin`) | yes |
-| gate | not opted in (landscape, trees, grass, Bevy's own) | any | the flat ambient | yes |
-| gate | any | no environment map | the flat ambient | yes |
+| gate | authored material (`NVF_PBR_REFLECT`, weight above 0) | reflection cube | the cube's diffuse (the reflection cube's diffuse image is black, so 0), then the flat ambient | the flat ambient only |
+| gate | any other | any | the flat ambient | yes |
 
 Without the gate the cubeless line is left as it is (`PHYSICAL_HOOK_EDITS`: the import, the cube's
 line, the flat ambient's, F8's views): the cube's line runs in the same fragment before it, and the
-bounce would be added twice. With the gate (`PHYSICAL_GATED_HOOK_EDITS`, the four and the
-cubeless line) the three never meet in one fragment: the cube's block runs only where the NIF
-fragment's reflection weight is above 0, which `nif_material.wesl` gives only in a view with a
-cube of its own (a test pins that line). Bevy's `ambient_light`, which the loop still calls for its
-specular part in world views (the diffuse colour zeroed there) and whole in views with an ambient
-of their own (the minigames, which never have a volume), is not hooked. `lights.rs` makes the hook
-before the reflection gate in both cases: the made text is the same in either order (none of the
-gate's anchors is touched, nothing is written under an `ENVIRONMENT_MAP` condition, which the gate
-rewrites), and with the gate last its check for a plain `@if(ENVIRONMENT_MAP)` covers the hook's
-text too. The two go in together (`lights.rs` `physical_hook_and_gate`): should the gate fail
-after the gated hook, the hook is made again from the text before it without the cubeless line
-(`PHYSICAL_HOOK_EDITS`), since Bevy's ungated block runs the cube's line and the cubeless line in
-one fragment of a view with an environment map and no cube of its own, and the bounce would be
-added twice. The info line says the case (`lights: physical RTGI volume hook installed with the
-reflection gate (…)` or `… without the reflection gate (…)`).
-
-A gap the hook does not close [design, from reading the text, not seen in a run]: behind the gate,
-in a view with the reflection cube (a mount with authored sets), a NIF surface that is not an
-authored material adds no indirect diffuse light at all, neither the flat ambient nor (so) the
-bounce: it opts in, its weight 0 skips the cube's block, and the cubeless line asks for a view
-without a cube. An authored material gets only the bounce (its cube's diffuse is black). Closing
-it changes the Physical lighting look itself and is left to its own change.
+bounce would be added twice. Behind the gate (main's #5131, `reflection_gate.rs`
+`PHYSICAL_GATE_EDITS`) the flat ambient's block is a plain block that every fragment of a world
+view runs, an authored material reading the cube as well, and the cubeless line is taken out with
+its block. So the gated hook (`PHYSICAL_GATED_HOOK_EDITS`) takes the flat ambient's line alone,
+with the import and F8's views: the cube's line, which runs in the same fragment as the flat
+ambient there, is left as it is, or the bounce would be added twice. An earlier gated hook also
+took the cubeless line, which the gate's last anchor holds word for word, so the gate refused the
+hooked text and every Physical lighting run with authored reflections lost its gate (2026-12-03,
+caught by nvf-shader-tests after the merge with main). Bevy's `ambient_light`, which the loop still
+calls for its specular part in world views (the diffuse colour zeroed there) and whole in views
+with an ambient of their own (the minigames, which never have a volume), is not hooked. `lights.rs`
+makes the hook before the reflection gate in both cases: the made text is the same in either order
+(none of the gate's anchors is touched, nothing is written under an `ENVIRONMENT_MAP` condition,
+which the gate rewrites), and with the gate last its check for a plain `@if(ENVIRONMENT_MAP)`
+covers the hook's text too. The two go in together (`lights.rs` `physical_hook_and_gate`): should
+the gate fail after the gated hook, the hook is made again from the text before it
+(`PHYSICAL_HOOK_EDITS`), as in a run without the gate. The info line says the case (`lights:
+physical RTGI volume hook installed with the reflection gate (…)` or `… without the reflection
+gate (…)`).
 
 The RT lamp shadows' hook and the bounce's contact rays (`nif_material.rs`,
 `NVF_RT_BOUNCE_CONTACT`) stay off under Physical lighting.

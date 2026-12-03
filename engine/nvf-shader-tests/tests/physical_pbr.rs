@@ -272,10 +272,10 @@ fn the_physical_light_loop_compiles_with_the_rtgi_volume() {
 /// Physical lighting with authored reflections (the reflection gate, the default), with the
 /// bounce light's gated physical hook (nvforever rtgi_volume/hook.rs
 /// `PHYSICAL_GATED_HOOK_EDITS`) before the gate: a NIF material compiles with the volume's def
-/// for an authored material (the opt-in def `NVF_PBR_REFLECT`: the cube's diffuse line and the
-/// cubeless view's flat ambient) and a plain surface (the flat ambient), with and without an
-/// environment map in the view; in every one of them a stand-in for the room's ambient goes
-/// through `nvf_rtgi_physical`, which reads the volume (bindings 47-49).
+/// for an authored material (the opt-in def `NVF_PBR_REFLECT`) and a plain surface, with and
+/// without an environment map in the view; in every one of them the flat ambient, which the gate
+/// gives every fragment of a world view (#5131), goes through `nvf_rtgi_physical`, which reads
+/// the volume (bindings 47-49).
 #[test]
 fn the_gated_physical_light_loop_compiles_with_the_rtgi_volume() {
     let mut compiler = Compiler::with_physical_pbr_gate_and_rtgi();

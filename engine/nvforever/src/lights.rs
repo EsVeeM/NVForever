@@ -338,9 +338,8 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     // too acts only under its shader def (rtgi_volume.rs).
     // Under physical PBR its own hook goes into the lines that add the room's ambient diffuse
     // light (rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS`), which need no occlusion names; with the
-    // reflection gate (`PHYSICAL_GATED_HOOK_EDITS`) the flat ambient of a view whose environment
-    // map has no cube as well, since the gate keeps the cube's diffuse line apart from it. It goes
-    // in before the gate, which then still finds every anchor and checks the hook's text too. Under
+    // reflection gate (`PHYSICAL_GATED_HOOK_EDITS`) the flat ambient alone, which the gate gives
+    // every fragment of a world view (#5131). It goes in before the gate, which then still finds every anchor and checks the hook's text too. Under
     // physical PBR the two go in together ([`physical_hook_and_gate`]): a gate that fails takes the
     // gated hook back with it. Nothing goes in between them there (the RT lamp shadows' hook is not
     // made under physical PBR, below).
@@ -454,13 +453,11 @@ fn reflection_gate_failed() {
 /// Under physical PBR: the bounce light's physical hook on `source` (the light loop with the
 /// patches before it made), then, where `gating`, the reflection gate by `gate` (lights.rs passes
 /// `reflection_gate::gate_patched`): (the text, whether the hook went in, whether the gate went
-/// in). With the gate the hook is the gated one (rtgi_volume/hook.rs `PHYSICAL_GATED_HOOK_EDITS`,
-/// which takes the cubeless view's flat ambient too). Should the gate then not go in, that text
-/// would leave Bevy's ungated environment block with both the cube's diffuse line and the
-/// cubeless line hooked, which run in one fragment of a view with an environment map and no cube
-/// of its own, so the bounce would be added twice: the hook is then made again from `source`
-/// without the gate's line (`PHYSICAL_HOOK_EDITS`), as in a run without the gate
-/// (rtgi-volume.md "Under Physical lighting").
+/// in). With the gate the hook is the gated one (rtgi_volume/hook.rs `PHYSICAL_GATED_HOOK_EDITS`:
+/// the flat ambient alone, which the gate gives every fragment). Should the gate then not go in,
+/// that text would leave the cube's diffuse line of Bevy's ungated environment block without the
+/// bounce: the hook is then made again from `source` (`PHYSICAL_HOOK_EDITS`), as in a run without
+/// the gate (rtgi-volume.md "Under Physical lighting").
 fn physical_hook_and_gate(source: &str, gating: bool, gate: impl Fn(&str) -> Option<String>) -> (String, bool, bool) {
     let ungated = || match crate::rtgi_volume::physical_hook_patched(source) {
         Some(hooked) => (hooked, true, false),
@@ -1155,25 +1152,27 @@ mod tests {
     }
 
     /// Under physical PBR the bounce light's hook and the reflection gate go in together: with the
-    /// gate, the gated hook (the cubeless line too); without it, or should the gate fail, the
-    /// ungated hook made again from the text before it, so the cube's line and the cubeless line
-    /// of Bevy's ungated environment block are never both hooked.
+    /// gate, the gated hook (the flat ambient alone: the gate gives it to every fragment, so the
+    /// cube's line is not hooked as well); without it, or should the gate fail, the ungated hook
+    /// made again from the text before it (the cube's line and the flat ambient). The text before
+    /// it is the game's: the physical light loop, the sun's hook and the ambient occlusion's.
     #[test]
     fn a_failed_gate_takes_the_gated_physical_hook_back() {
-        use crate::rtgi_volume::hook::{PHYSICAL_CUBELESS_LINE, PHYSICAL_CUBELESS_LINE_HOOKED, PHYSICAL_DIFFUSE_LINE_HOOKED, PHYSICAL_FLAT_LINE_HOOKED};
+        use crate::rtgi_volume::hook::{PHYSICAL_DIFFUSE_LINE, PHYSICAL_DIFFUSE_LINE_HOOKED, PHYSICAL_FLAT_LINE_HOOKED};
         let functions_src = unix_lines(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../vendor/bevy_pbr/src/render/pbr_functions.wesl")).expect("vendored pbr_functions.wesl"));
-        let pre = crate::sun_visibility::hook_patched(&physical_patched(&functions_src).expect("physical_patched")).expect("the sun's hook");
+        let sun = crate::sun_visibility::hook_patched(&physical_patched(&functions_src).expect("physical_patched")).expect("the sun's hook");
+        let pre = crate::ssao_lighting::physical_hook_patched(&sun).expect("the ambient occlusion's physical hook");
         let ungated = crate::rtgi_volume::physical_hook_patched(&pre).expect("the ungated physical hook");
         // The gate made: the gated hook under it.
         let (text, hooked, gated) = physical_hook_and_gate(&pre, true, reflection_gate::gate_patched);
         assert!(hooked && gated);
         assert_eq!(Some(text.clone()), reflection_gate::gate_patched(&crate::rtgi_volume::physical_gated_hook_patched(&pre).unwrap()));
-        assert!(text.contains(PHYSICAL_CUBELESS_LINE_HOOKED), "behind the gate the cubeless line is hooked");
-        // The gate refused: the ungated hook, the cubeless line left as it is.
+        assert!(text.contains(PHYSICAL_FLAT_LINE_HOOKED), "behind the gate the flat ambient is hooked");
+        assert!(!text.contains(PHYSICAL_DIFFUSE_LINE_HOOKED) && text.matches(PHYSICAL_DIFFUSE_LINE).count() == 1, "and not the cube's line, which runs with it");
+        // The gate refused: the ungated hook.
         let (text, hooked, gated) = physical_hook_and_gate(&pre, true, |_| None);
         assert!(hooked && !gated);
         assert_eq!(text, ungated, "the hook made again without the gate's line");
-        assert!(!text.contains(PHYSICAL_CUBELESS_LINE_HOOKED) && text.matches(PHYSICAL_CUBELESS_LINE).count() == 1, "the cubeless line not hooked");
         assert!(text.contains(PHYSICAL_DIFFUSE_LINE_HOOKED) && text.contains(PHYSICAL_FLAT_LINE_HOOKED), "the cube's line and the flat ambient hooked");
         // No gate asked for: the ungated hook, the gate not called.
         let (text, hooked, gated) = physical_hook_and_gate(&pre, false, |_| panic!("no gate without gating"));
