@@ -1091,6 +1091,41 @@ pub(crate) fn setup(app: &mut App) {
     app.add_systems(Update, revert_unkept);
 }
 
+/// The rows' INI for a run without the settings page (nvforever's benchmark with
+/// `--benchmark-settings stored`): `file` is read once at `PostStartup` ([`apply_stored`],
+/// then the landscape's smoothing is fixed and the notes checked), then let go
+/// ([`SettingsFile`] `None`), so nothing later in the run can write it. Not the key
+/// bindings, the launcher's page (`settings_menu`) or the kept-choice timer: a run without
+/// the page has none of them.
+pub fn setup_rows_only(app: &mut App, file: SettingsFile) {
+    app.init_resource::<Settings>();
+    app.insert_resource(file);
+    app.add_systems(PostStartup, apply_stored);
+    app.add_systems(PostStartup, fix_smooth_terrain.after(apply_stored));
+    app.add_systems(PostStartup, check_notes.after(apply_stored));
+    app.add_systems(PostStartup, let_go_of_file.after(apply_stored).after(fix_smooth_terrain).after(check_notes));
+}
+
+/// After [`setup_rows_only`]'s read: no INI for the rest of the run.
+fn let_go_of_file(world: &mut World) {
+    world.insert_resource(SettingsFile(None));
+}
+
+/// Each row's state as the INI keeps it, (key, text), in the registry's order: a list's
+/// saved name, a switch's 1 or 0, a slider's number ([`Setting::stored_text`]).
+pub fn texts_now(world: &World) -> Vec<(&'static str, String)> {
+    let Some(settings) = world.get_resource::<Settings>() else { return Vec::new() };
+    settings
+        .list()
+        .iter()
+        .enumerate()
+        .map(|(i, s)| match settings.choices(i) {
+            Some(c) => (s.key, (c.save)(world)),
+            None => (s.key, s.stored_text(s.value(world))),
+        })
+        .collect()
+}
+
 /// Whether the landscape is smoothed is fixed for the run once the INI is read
 /// (`crate::smooth_terrain`): before the first cell loads, for drawing and collision alike.
 pub fn fix_smooth_terrain() {
@@ -1098,11 +1133,16 @@ pub fn fix_smooth_terrain() {
     info!("{}", crate::smooth_terrain::describe());
 }
 
-/// The UI scale is fixed for the run once the INI is read (`crate::interface::fix_ui_scale`).
-pub fn fix_ui_scale(menu: Option<Res<crate::menu_scale::MenuScale>>) {
+/// The UI scale is fixed for the run once the INI is read (`crate::interface::fix_ui_scale`);
+/// a game that starts in split screen draws its half's (`crate::split_screen::SplitAtStart`).
+pub fn fix_ui_scale(menu: Option<Res<crate::menu_scale::MenuScale>>, split: Option<Res<crate::split_screen::SplitAtStart>>, layout: Option<Res<crate::split_screen::SplitLayout>>) {
     let scale = menu.map_or_else(|| crate::interface::menu_scale_of(crate::interface::ui_scale_setting()), |menu| menu.scale());
     crate::menu_scale::publish(scale);
     crate::interface::fix_ui_scale();
+    if let Some(s) = split {
+        let half = s.layout.or(layout.map(|l| *l)).unwrap_or_default().half(s.screen);
+        crate::interface::set_split_ui(Some(crate::interface::split_ui_factors(half)), None);
+    }
 }
 
 /// `1`/`0` (also true/false, on/off, yes/no, any case).
@@ -2206,6 +2246,37 @@ size=1920x1080;kept
         let ini = std::fs::read_to_string(&path).unwrap();
         assert!(ini.contains("first=x") && ini.contains("second=y"), "both stored values written: {ini}");
         assert_eq!(pair(&start(&ini, false)), ("x".into(), "y".into()), "and loaded again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run without the settings page (nvforever's benchmark with stored settings) reads
+    /// the INI once and then has none: a later change through the registry changes the row
+    /// but leaves the file as it was.
+    #[test]
+    fn rows_only_reads_the_ini_once_and_never_writes_it() {
+        let dir = std::env::temp_dir().join(format!("nvf-settings-rows-only-{}", std::process::id()));
+        let path = dir.join("NVForever.ini");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "[Settings]
+lamp=0
+reach=0.5
+";
+        std::fs::write(&path, text).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Lamp(true)).insert_resource(Reach(1.0));
+        add_setting(&mut app, setting("lamp", "Test"));
+        add_setting(&mut app, slider("reach"));
+        setup_rows_only(&mut app, SettingsFile(Some(path.clone())));
+        app.update();
+        assert!(!app.world().resource::<Lamp>().0, "the stored state applied");
+        assert!(app.world().resource::<SettingsFile>().0.is_none(), "the file is let go after the read");
+        assert_eq!(texts_now(app.world()), [("lamp", "0".to_string()), ("reach", "0.50".to_string())]);
+        assert_eq!(flip(app.world_mut(), 0), Some(true));
+        step_slider(app.world_mut(), 1, 1);
+        app.update();
+        assert!(app.world().resource::<Lamp>().0, "the row itself still changes");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "nothing is written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

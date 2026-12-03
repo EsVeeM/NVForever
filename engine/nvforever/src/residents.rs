@@ -2120,11 +2120,22 @@ impl Core {
     /// Crimson Caravan).
     fn process_levels(&mut self, game: &Game, world: &WorldData, streamer: &Streamer) {
         // A far walk stops where it comes into the loaded area (`fnv_ai::process`).
-        let loaded = match streamer.interior {
-            Some(c) => fnv_ai::LoadedArea { space: Space::Interior(c), cells: Default::default() },
-            None => fnv_ai::LoadedArea { space: Space::World(world.world), cells: streamer.loaded.keys().copied().collect() },
+        // Compare against `self.ai.loaded()` in place before allocating a new `LoadedArea`
+        // (avoids per-frame `HashSet` allocation + hashing on steady frames) [design].
+        let loaded_same = match (self.ai.loaded(), streamer.interior) {
+            (Some(prev), Some(c)) => prev.space == Space::Interior(c) && prev.cells.is_empty(),
+            (Some(prev), None) => {
+                prev.space == Space::World(world.world)
+                    && prev.cells.len() == streamer.loaded.len()
+                    && streamer.loaded.keys().all(|k| prev.cells.contains(k))
+            }
+            (None, _) => false,
         };
-        if self.ai.loaded() != Some(&loaded) {
+        if !loaded_same {
+            let loaded = match streamer.interior {
+                Some(c) => fnv_ai::LoadedArea { space: Space::Interior(c), cells: Default::default() },
+                None => fnv_ai::LoadedArea { space: Space::World(world.world), cells: streamer.loaded.keys().copied().collect() },
+            };
             self.ai.set_loaded(Some(loaded));
         }
         if let Ok(c) = game.world.calendar() {
@@ -3014,80 +3025,84 @@ impl Core {
                 r.waiting = None;
             }
             // Named residents in full; the crowd of `all` only when it sets off or fails.
-            let line = format!("ai [{hour}] {}: {}", r.label, describe(game.data, world, &e.event));
-            match e.event {
-                // The player's companions in full too (`fnv_game::followers`).
-                _ if r.named || game.is_teammate(e.actor) => info!("{line}"),
-                AiEvent::Trip { .. }
-                | AiEvent::Unreachable { .. }
-                | AiEvent::PutThere { .. }
-                | AiEvent::DoorsClosedToIt { .. }
-                | AiEvent::HeightWaived { .. }
-                | AiEvent::DoorRefused { .. }
-                | AiEvent::DoorWaitCancelled { .. }
-                | AiEvent::Resumed { .. }
-                | AiEvent::Approach { .. }
-                | AiEvent::Follow { .. }
-                | AiEvent::Talk { .. }
-                | AiEvent::NoTalk { .. }
-                | AiEvent::TalkUnseen { .. }
-                | AiEvent::LeadsPlayer { .. }
-                | AiEvent::LeadStuck { .. }
-                | AiEvent::WalkUp { .. }
-                | AiEvent::WalkedUp { .. }
-                | AiEvent::PushedBack { .. }
-                | AiEvent::Hello { .. }
-                | AiEvent::IdleChatter { .. }
-                | AiEvent::PlayerAction { .. }
-                | AiEvent::ObserveCombat { .. }
-                | AiEvent::SpectatorFlee { .. }
-                | AiEvent::Chat { .. }
-                | AiEvent::ChatApproach { .. }
-                | AiEvent::ChatGaveUp { .. }
-                | AiEvent::ChatBack { .. }
-                | AiEvent::LookTurn { .. }
-                | AiEvent::LookFaced { .. }
-                | AiEvent::LookHeld { .. }
-                | AiEvent::LookOver { .. }
-                | AiEvent::Search { .. }
-                | AiEvent::Hold { .. }
-                | AiEvent::Warn { .. }
-                | AiEvent::Close { .. }
-                | AiEvent::Pace { .. }
-                | AiEvent::Post { .. }
-                | AiEvent::NoPost { .. }
-                | AiEvent::PostFailed { .. }
-                | AiEvent::Flee { .. }
-                | AiEvent::FleeArrived { .. }
-                | AiEvent::Cornered { .. }
-                | AiEvent::SearchOver { .. }
-                | AiEvent::PackageHolds { .. }
-                | AiEvent::SearchBack { .. }
-                | AiEvent::Resettles { .. }
-                | AiEvent::TakesUpAgain { .. }
-                | AiEvent::BackHome { .. }
-                | AiEvent::BackUp { .. }
-                | AiEvent::WeaponUse { .. }
-                | AiEvent::WeaponUseOver
-                | AiEvent::EscortWaits { .. }
-                | AiEvent::EscortOn { .. }
-                | AiEvent::FindGoes { .. }
-                | AiEvent::Found { .. }
-                | AiEvent::Bought { .. }
-                | AiEvent::NothingFound { .. }
-                | AiEvent::UsesAt { .. }
-                | AiEvent::UsesItem { .. }
-                | AiEvent::AmbushWaits { .. }
-                | AiEvent::AmbushSprung { .. }
-                | AiEvent::FleeRuns { .. }
-                | AiEvent::Rearmed { .. }
-                | AiEvent::Fetch { .. }
-                | AiEvent::FetchGot { .. }
-                | AiEvent::FetchDropped { .. }
-                | AiEvent::RangeSwap { .. }
-                | AiEvent::RangeFists { .. }
-                | AiEvent::FleeSafe { .. } => info!("{line}"),
-                _ => debug!("{line}"),
+            let is_info = r.named
+                || game.is_teammate(e.actor)
+                || matches!(
+                    e.event,
+                    AiEvent::Trip { .. }
+                        | AiEvent::Unreachable { .. }
+                        | AiEvent::PutThere { .. }
+                        | AiEvent::DoorsClosedToIt { .. }
+                        | AiEvent::HeightWaived { .. }
+                        | AiEvent::DoorRefused { .. }
+                        | AiEvent::DoorWaitCancelled { .. }
+                        | AiEvent::Resumed { .. }
+                        | AiEvent::Approach { .. }
+                        | AiEvent::Follow { .. }
+                        | AiEvent::Talk { .. }
+                        | AiEvent::NoTalk { .. }
+                        | AiEvent::TalkUnseen { .. }
+                        | AiEvent::LeadsPlayer { .. }
+                        | AiEvent::LeadStuck { .. }
+                        | AiEvent::WalkUp { .. }
+                        | AiEvent::WalkedUp { .. }
+                        | AiEvent::PushedBack { .. }
+                        | AiEvent::Hello { .. }
+                        | AiEvent::IdleChatter { .. }
+                        | AiEvent::PlayerAction { .. }
+                        | AiEvent::ObserveCombat { .. }
+                        | AiEvent::SpectatorFlee { .. }
+                        | AiEvent::Chat { .. }
+                        | AiEvent::ChatApproach { .. }
+                        | AiEvent::ChatGaveUp { .. }
+                        | AiEvent::ChatBack { .. }
+                        | AiEvent::LookTurn { .. }
+                        | AiEvent::LookFaced { .. }
+                        | AiEvent::LookHeld { .. }
+                        | AiEvent::LookOver { .. }
+                        | AiEvent::Search { .. }
+                        | AiEvent::Hold { .. }
+                        | AiEvent::Warn { .. }
+                        | AiEvent::Close { .. }
+                        | AiEvent::Pace { .. }
+                        | AiEvent::NoPost { .. }
+                        | AiEvent::PostFailed { .. }
+                        | AiEvent::Flee { .. }
+                        | AiEvent::FleeArrived { .. }
+                        | AiEvent::Cornered { .. }
+                        | AiEvent::SearchOver { .. }
+                        | AiEvent::PackageHolds { .. }
+                        | AiEvent::SearchBack { .. }
+                        | AiEvent::Resettles { .. }
+                        | AiEvent::TakesUpAgain { .. }
+                        | AiEvent::BackHome { .. }
+                        | AiEvent::BackUp { .. }
+                        | AiEvent::WeaponUse { .. }
+                        | AiEvent::WeaponUseOver
+                        | AiEvent::EscortWaits { .. }
+                        | AiEvent::EscortOn { .. }
+                        | AiEvent::FindGoes { .. }
+                        | AiEvent::Found { .. }
+                        | AiEvent::Bought { .. }
+                        | AiEvent::NothingFound { .. }
+                        | AiEvent::UsesAt { .. }
+                        | AiEvent::UsesItem { .. }
+                        | AiEvent::AmbushWaits { .. }
+                        | AiEvent::AmbushSprung { .. }
+                        | AiEvent::FleeRuns { .. }
+                        | AiEvent::Rearmed { .. }
+                        | AiEvent::Fetch { .. }
+                        | AiEvent::FetchGot { .. }
+                        | AiEvent::FetchDropped { .. }
+                        | AiEvent::RangeSwap { .. }
+                        | AiEvent::RangeFists { .. }
+                        | AiEvent::FleeSafe { .. }
+                )
+                || matches!(e.event, AiEvent::Post { post, .. } if post != fnv_game::combat_group::PostKind::Sidestep);
+            if is_info {
+                info!("ai [{hour}] {}: {}", r.label, describe(game.data, world, &e.event));
+            } else {
+                debug!("ai [{hour}] {}: {}", r.label, describe(game.data, world, &e.event));
             }
         }
         self.ai.events.clear();

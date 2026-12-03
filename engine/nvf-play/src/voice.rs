@@ -44,8 +44,9 @@
 //!   and panned to the side it is on (`crate::sfx::pan_gains`), following the speaker and
 //!   the player while it plays (its gains eased, `crate::sfx::PAN_EASE`). A speaker in another cell (an interior other than the
 //!   player's, or inside while the player is outside) is not heard. While a line is not
-//!   heard it is silent and shows no subtitle (`crate::script_hud`; [`audible`]): both
-//!   follow the distance while the line lasts; the log says `voice: … out of hearing`
+//!   heard it is silent and shows no subtitle (`crate::script_hud`; [`audible`]); its
+//!   subtitle goes sooner, once the voice is fainter than [`SUBTITLE_MIN_GAIN`] (about
+//!   1,620 units, issue #5335): both follow the distance while the line lasts; the log says `voice: … out of hearing`
 //!   when a response starts out of hearing. The
 //!   conversation with the player stays at full volume and unpanned. Lip sync follows
 //!   [`VoiceState::spoken`] from `nvforever`'s `lips.rs` (docs/spec-notes/lipsync.md).
@@ -77,7 +78,7 @@
 
 use crate::player::Player;
 use crate::script::ScriptState;
-use crate::sfx::{pan_gains, ActorSound, Pan, Panned, PcmSound, PlaySound};
+use crate::sfx::{heard_by, heard_distance, heard_pan, ActorSound, Pan, Panned, PcmSound, PlaySound, SecondListener};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayWorld};
 use bevy::audio::Volume;
@@ -158,6 +159,26 @@ pub fn in_reach(distance: f32, through: bool, reach: Option<f32>) -> bool {
     through || distance < reach.unwrap_or(DIALOG_MAX_DISTANCE)
 }
 
+/// The least gain at which an overheard line shows its subtitle: −20 dB, reached at about
+/// 1,620 units ([`voice_gain`]) [design, issue #5335: the owner read Tomas and Jacklyn's
+/// calls for help at almost twice the distance they could hear them; a line fainter than
+/// this is lost under the world's sounds, so its text would show a line nobody hears.
+/// The owner chose −20 dB, the issue's figure, over −12 dB on 2026-12-02 (#5339): a quiet
+/// line that can still be heard keeps its text. What the original does is observer
+/// check 205].
+pub const SUBTITLE_MIN_GAIN: f32 = 0.1;
+
+/// Whether a line heard `distance` units away shows its subtitle: loud enough to be
+/// heard ([`line_gain`] at least [`SUBTITLE_MIN_GAIN`]: any distance through a talking
+/// activator), or nearer than `reach`, the player's subtitle distance, when given (the
+/// tweak's own distance wins either way).
+pub fn subtitle_in_reach(distance: f32, through: bool, reach: Option<f32>) -> bool {
+    match reach {
+        Some(r) => through || distance < r,
+        None => line_gain(distance, through) >= SUBTITLE_MIN_GAIN,
+    }
+}
+
 /// Where the listener hears a speaker: the speaker's mouth (game space) and its distance
 /// from the player's eye; `None` when the speaker is not in the player's cell space (an
 /// interior other than the player's, or inside while the player is outside) or nowhere.
@@ -187,18 +208,18 @@ pub fn speaker_place(sim: &SimState, speaker: FormId) -> Option<(Option<FormId>,
 }
 
 /// Whether the player hears a line `speaker` says outside the conversation with the
-/// player (its subtitle is shown): in the player's cell space and nearer than
-/// [`DIALOG_MAX_DISTANCE`]. Without a player (no world yet) everything is heard.
+/// player well enough for its subtitle to show: in the player's cell space and loud
+/// enough ([`subtitle_in_reach`]). Without a player (no world yet) everything is heard.
 pub fn audible(sim: &SimState, player: Option<&Player>, speaker: FormId) -> bool {
     audible_line(sim, player, speaker, false, None)
 }
 
 /// [`audible`] for a line heard from `place`, said through a talking activator or not
-/// (`through`, [`in_reach`]), with the player's subtitle distance `reach` if set.
+/// (`through`, [`subtitle_in_reach`]), with the player's subtitle distance `reach` if set.
 pub fn audible_line(sim: &SimState, player: Option<&Player>, place: FormId, through: bool, reach: Option<f32>) -> bool {
     match player {
         None => true,
-        Some(p) => hearing(sim, p, place).is_some_and(|(_, d)| in_reach(d, through, reach)),
+        Some(p) => hearing(sim, p, place).is_some_and(|(_, d)| subtitle_in_reach(d, through, reach)),
     }
 }
 
@@ -502,13 +523,14 @@ fn hook(state: Res<VoiceState>, settings: Res<VoiceSettings>, mut script: ResMut
 }
 
 /// The left and right gains of a line heard from where its speaker is now (0 out of
-/// hearing).
-fn placed_gains(sim: &SimState, player: Option<&Player>, speaker: FormId, through: bool) -> [f32; 2] {
+/// hearing), for the nearer listener (split screen's player 2 too:
+/// `crate::sfx::SecondListener`).
+fn placed_gains(sim: &SimState, player: Option<&Player>, second: Option<&SecondListener>, speaker: FormId, through: bool) -> [f32; 2] {
     let Some(p) = player else { return [1.0, 1.0] };
     match hearing(sim, p, speaker) {
-        Some((at, d)) => {
-            let g = line_gain(d, through);
-            let [l, r] = pan_gains(p.eye(), p.heading, at);
+        Some((at, _)) => {
+            let g = heard_by(p.eye(), second, at, |d| line_gain(d, through));
+            let [l, r] = heard_pan(p.eye(), p.heading, second, at);
             [l * g, r * g]
         }
         None => [0.0, 0.0],
@@ -530,9 +552,9 @@ fn play(
     (mut effects, mut by_actors): (MessageWriter<PlaySound>, MessageWriter<ActorSound>),
     (sfx, sfx_settings): (Option<Res<crate::sfx::Sfx>>, Option<Res<crate::sfx::SfxSettings>>),
     mut cut_sounds: Option<ResMut<Assets<Panned<PcmSound>>>>,
-    mut cover: Option<ResMut<crate::sound_cover::SoundCover>>,
+    (mut cover, second): (Option<ResMut<crate::sound_cover::SoundCover>>, Option<Res<SecondListener>>),
 ) {
-    let player = player.as_deref();
+    let (player, second) = (player.as_deref(), second.as_deref());
     let st = &mut *state;
     let (Some(bank), Some(rt)) = (st.bank.clone(), script.rt.as_ref()) else { return };
     let g = &rt.game;
@@ -557,7 +579,7 @@ fn play(
     let cover_now = std::time::Instant::now();
     for (speaker, p) in st.playing.iter() {
         if let Some(pan) = &p.pan {
-            pan.set(placed_gains(&sim, player, p.place, p.through));
+            pan.set(placed_gains(&sim, player, second, p.place, p.through));
             // Heard at the listener while it plays, by the voice's fall-off
             // (`crate::sound_cover`); a held line makes no sound.
             let heard = player.filter(|_| p.entity.is_some() && !p.held && now < p.ends_at && *speaker != FormId::PLAYER_REF).and_then(|pl| hearing(&sim, pl, p.place));
@@ -627,7 +649,8 @@ fn play(
         let file = own.or_else(|| fixed.and_then(|f| bank.file(s.info.0, k, f.0)));
         // A line outside the conversation is heard from where it is said, or not at all;
         // a 2D one (Say's is2D) as the conversation's.
-        let heard = if s.conversation || s.two_d { None } else { Some(player.and_then(|p| hearing(&sim, p, s.place))) };
+        // How far: from the nearer listener (`crate::sfx::heard_distance`).
+        let heard = if s.conversation || s.two_d { None } else { Some(player.and_then(|p| hearing(&sim, p, s.place).map(|(at, _)| (at, heard_distance(p.eye(), second, at))))) };
         let out_of_hearing = match heard {
             Some(Some((_, d))) if !in_reach(d, s.through, None) => Some(format!("{d:.0} units away")),
             Some(None) if player.is_some() => {
@@ -636,7 +659,7 @@ fn play(
             }
             _ => None,
         };
-        let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, s.place, s.through)));
+        let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, second, s.place, s.through)));
         // A response with a sound of its own plays it instead of the voice (creatures'
         // and robots' combat lines; docs/spec-notes/combat-dialogue.md §3).
         let own_sound = g.data.infos.get(&s.info).and_then(|d| d.responses.get(k)).and_then(|r| r.sound);
@@ -725,6 +748,11 @@ fn play(
                         _ => None,
                     },
                 };
+                // Split screen's player 2 always hears its own conversation
+                // (`crate::audio_out::SplitSound`).
+                if let Some(e) = entity.filter(|_| s.conversation) {
+                    commands.entity(e).insert(crate::audio_out::OwnConversation);
+                }
                 st.started += 1;
                 st.filtered += u64::from(filtered && entity.is_some());
                 let reverb = reverb.filter(|_| entity.is_some());
@@ -855,6 +883,24 @@ mod tests {
         }
         assert!(in_reach(1999.0, false, None) && !in_reach(DIALOG_MAX_DISTANCE, false, None));
         assert!(!in_reach(600.0, false, Some(500.0)) && in_reach(400.0, false, Some(500.0)));
+    }
+
+    /// An overheard line's subtitle shows only while its voice can be heard (#5335): not
+    /// out to the 2,000 units where the voice falls silent, but while its gain is at least
+    /// [`SUBTITLE_MIN_GAIN`]; through a talking activator at any distance; the player's
+    /// subtitle distance, when set, wins.
+    #[test]
+    fn a_subtitle_shows_only_while_its_line_is_heard() {
+        assert!(subtitle_in_reach(0.0, false, None) && subtitle_in_reach(1596.0, false, None));
+        assert!(!subtitle_in_reach(1700.0, false, None) && !subtitle_in_reach(1900.0, false, None));
+        assert!(in_reach(1900.0, false, None), "the sound still plays, faintly");
+        // The edge is where the gain crosses the floor.
+        let edge = (1200..2000).find(|&d| voice_gain(d as f32) < SUBTITLE_MIN_GAIN).unwrap();
+        assert!((1600..1650).contains(&edge), "{edge}");
+        for d in [0.0, 1500.0, 5000.0] {
+            assert!(subtitle_in_reach(d, true, None), "{d}");
+        }
+        assert!(subtitle_in_reach(1900.0, false, Some(2500.0)) && !subtitle_in_reach(600.0, false, Some(500.0)));
     }
 
     #[test]

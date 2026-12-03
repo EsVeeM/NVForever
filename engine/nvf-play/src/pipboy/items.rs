@@ -106,14 +106,7 @@ const LINE_PITCH: f32 = 35.0;
 /// The category of each tab.
 pub const TABS: [Category; 5] = [Category::Weapons, Category::Apparel, Category::Aid, Category::Misc, Category::Ammo];
 
-/// A row's text: its name, and its count in brackets when more than one.
-pub fn row_text(r: &Row) -> String {
-    if r.count > 1 {
-        format!("{} ({})", r.name, r.count)
-    } else {
-        r.name.clone()
-    }
-}
+pub use crate::menu::look::row_text;
 
 /// The item picture's box and the figures' rectangle, inside the menus' rectangle.
 const ICON: Rect = Rect { min: Vec2::new(450.0, 10.0), max: Vec2::new(830.0, 390.0) };
@@ -464,7 +457,7 @@ pub fn keys(
     pip: Res<PipBoy>,
     (repair, modding): (Res<super::repair::PipRepair>, Res<super::item_mod::PipItemMod>),
     active: Res<ActiveMenu>,
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     (mut wheel,touch_wheel,physical): (MessageReader<MouseWheel>,Option<Res<super::touch_scroll::WheelFrame>>,Option<Res<super::touch_scroll::PhysicalPriority>>),
     mut lines: Local<f32>,
     mut out: MessageWriter<MenuInput>,
@@ -575,7 +568,7 @@ pub(super) fn binding_fixture_row(world: &mut World, index: usize) -> Entity {
 fn on_row_click(
     click: On<PointerClick>,
     (rows, active): (Query<&RowButton>, Res<ActiveMenu>),
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     (mut hold, mut hotkeys): (ResMut<HotkeyHold>, ResMut<Hotkeys>),
     mut out: MessageWriter<MenuInput>,
     (touch,admission): (Option<Res<super::touch_items::TouchItems>>,super::touch_items::Admission),
@@ -778,28 +771,18 @@ pub fn draw(
 /// hotkey, and on Weapons the mod action (`mod_slots`: the selected weapon has mod slots).
 /// With the keyboard and mouse only the repair action and, on Weapons, the mod action.
 pub fn page_hints(tab: Category, row: Option<&Row>, repair: (&'static str, bool), mod_slots: bool, enter: bool) -> Vec<Hint> {
-    use fnv_sim::forms::ItemKind;
     let at = crate::pad::at_menu(fnv_game::game::menus::INVENTORY);
     let key = |k: KeyCode| crate::pad::hint(&[k], at);
     let item = row.filter(|r| r.folder.is_none());
-    // Enter equips or takes off (`menu::model`'s Command::One), or uses an aid item or a
-    // skill book; whether the game takes it is `enter` (the checks `World::equip_at` and
-    // `World::unequip` run: a book that teaches nothing, a broken weapon, misc and ammo are
-    // refused). A hotkey holds weapons, apparel and aid (`crate::hotkeys::can_hold`).
     let holdable = item.and_then(|r| r.kind).is_some_and(crate::hotkeys::can_hold);
-    let equip = match item {
-        Some(r) if matches!(r.kind, Some(ItemKind::Aid | ItemKind::Book)) => USE,
-        Some(r) if r.equipped => UNEQUIP,
-        _ => super::labels::built_in_label("sInventoryEquip"),
-    };
-    let droppable = item.is_some_and(|r| !r.quest && r.kind != Some(ItemKind::CaravanCard));
     let repair = Hint::new(repair.0, key(KeyCode::KeyR), !repair.1);
     let mut out = if crate::pad::labels() == crate::pad::Labels::Keys {
         vec![repair]
     } else {
+        let [equip, drop] = equip_drop_hints(row, enter);
         vec![
-            Hint::new(equip, key(KeyCode::Enter), !(enter && item.is_some())),
-            Hint::new(super::labels::built_in_label("sInventoryDrop"), drop_key(), !droppable),
+            equip,
+            drop,
             repair,
             Hint::new(super::labels::built_in_label("sInventoryHotKey"), hotkey_button(), !holdable),
         ]
@@ -809,6 +792,23 @@ pub fn page_hints(tab: Category, row: Option<&Row>, repair: (&'static str, bool)
         out.push(Hint::new(built_in_label("sInventoryMod"), key(KeyCode::KeyX), !mod_slots));
     }
     out
+}
+
+/// The controller's Equip/Unequip/Use and Drop hints, shared with the tiled Items menu.
+pub(crate) fn equip_drop_hints(row: Option<&Row>, enter: bool) -> [Hint; 2] {
+    use fnv_sim::forms::ItemKind;
+    let item = row.filter(|r| r.folder.is_none());
+    let equip = match item {
+        Some(r) if matches!(r.kind, Some(ItemKind::Aid | ItemKind::Book)) => USE,
+        Some(r) if r.equipped => UNEQUIP,
+        _ => built_in_label("sInventoryEquip"),
+    };
+    let droppable = item.is_some_and(|r| !r.quest && r.kind != Some(ItemKind::CaravanCard));
+    let at = crate::pad::at_menu(fnv_game::game::menus::INVENTORY);
+    [
+        Hint::new(equip, crate::pad::hint(&[KeyCode::Enter], at), !(enter && item.is_some())),
+        Hint::new(built_in_label("sInventoryDrop"), drop_key(), !droppable),
+    ]
 }
 
 /// The equip hint's words on an aid item or a book, and on what is worn: NVForever's own,
@@ -1074,6 +1074,9 @@ mod tests {
         assert_eq!(row_text(&r), "Stimpak (9)");
         r.count = 1;
         assert_eq!(row_text(&r), "Stimpak");
+        r.name = "SMGs".into();
+        r.folder = Some(crate::menu::model::FolderRow::Open(crate::menu::model::Folder::Ysi(4)));
+        assert_eq!(row_text(&r), "SMGs (1)");
     }
 
     fn row(kind: Option<fnv_sim::forms::ItemKind>) -> Row {

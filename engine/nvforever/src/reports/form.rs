@@ -215,20 +215,9 @@ fn size_text(n: usize) -> String {
 
 /// Where a hand report goes, or why it cannot go (module notes).
 fn endpoint() -> Result<String, String> {
-    let trimmed = |s: String| s.trim().trim_end_matches('/').to_string();
-    if let Some(e) = std::env::var("NVF_REPORTS_ENDPOINT").ok().filter(|v| !v.trim().is_empty()) {
-        return Ok(trimmed(e));
-    }
-    if let Some(why) = super::forced_off(super::DEVELOPER_DATA.get().copied().unwrap_or(false)) {
-        return Err(format!("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)"));
-    }
-    if let Some(e) = EngineHome::user().and_then(|h| Reports::load(&h).endpoint) {
-        return Ok(trimmed(e));
-    }
-    if super::OFFICIAL_BUILD || super::production_allowed() {
-        return Ok(upload::DEFAULT_ENDPOINT.to_string());
-    }
-    Err("This build does not send reports: only official releases send to the project's server".to_string())
+    let env = std::env::var("NVF_REPORTS_ENDPOINT").ok();
+    let ini = EngineHome::user().and_then(|h| Reports::load(&h).endpoint);
+    super::hand_destination(env.as_deref(), super::forced_off(super::developer_data()), ini.as_deref(), super::OFFICIAL_BUILD, super::production_allowed())
 }
 
 pub fn add(app: &mut App) {
@@ -527,6 +516,12 @@ fn keys((mut typed, switching): (MessageReader<KeyboardInput>, Option<Res<nvf_pl
             }
             _ => {}
         }
+    }
+    // A controller's B (or Start) is Esc only as a pressed key (`nvf_play::pad::menu_keys`),
+    // with no typed event: it closes the form too ([design]: the controller backs
+    // out of every page of the pause menu). A real Esc has closed it above.
+    if held.just_pressed(KeyCode::Escape) {
+        close(&mut form, &mut commands);
     }
 }
 
@@ -885,7 +880,7 @@ fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, Wit
                     Phase::Sent => button(FormAct::Close, "Close  Esc", true),
                     Phase::Open => {
                         button(FormAct::Send, "Send  Ctrl+Enter", f.endpoint.0.is_ok() && !f.description.trim().is_empty());
-                        button(FormAct::Close, "Cancel  Esc", true);
+                        button(FormAct::Close, &format!("Cancel  {}", nvf_play::pad::hint_name(&[KeyCode::Escape], nvf_play::pad::PAUSE_AT)), true);
                     }
                     _ => button(FormAct::Close, "Sending...", false),
                 }
@@ -927,6 +922,25 @@ mod tests {
         app.world_mut().write_message(KeyboardInput { state: ButtonState::Released, ..escape.clone() });
         app.update();
         app.world_mut().write_message(escape);
+        app.update();
+        assert!(matches!(app.world().resource::<Form>().phase, Phase::Closed));
+    }
+
+    #[test]
+    fn a_controllers_b_closes_the_report() {
+        // B is Esc as a pressed key only (`nvf_play::pad::menu_keys`): no typed event. The
+        // key state is set by hand (no InputPlugin, which clears a press made between two
+        // updates at the start of the next).
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<KeyboardInput>()
+            .insert_resource(Form { phase: Phase::Open, ..default() })
+            .add_message::<nvf_play::save::SaveRequest>()
+            .add_systems(Update, keys);
+        app.update();
+        assert!(matches!(app.world().resource::<Form>().phase, Phase::Open));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
         app.update();
         assert!(matches!(app.world().resource::<Form>().phase, Phase::Closed));
     }

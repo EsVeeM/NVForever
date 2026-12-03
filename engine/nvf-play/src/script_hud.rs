@@ -32,7 +32,8 @@
 //!   (`crate::dialogue_menu`). A radio's talk lines have none (`crate::radio`). Every
 //!   text is shown without its acting notes in
 //!   braces (`crate::dialogue::shown_text`). A line said where the player does not hear
-//!   it (another cell, or beyond `crate::voice::DIALOG_MAX_DISTANCE`) has no subtitle.
+//!   it (another cell, or too faint to be heard: `crate::voice::SUBTITLE_MIN_GAIN`) has no
+//!   subtitle.
 //!   While the player is in a conversation no other line is drawn: the actors' lines to
 //!   each other stay in the log only [owner's playtest list 5, item 74:
 //!   Joe Cobb's line to Trudy over the player's conversation with her].
@@ -216,12 +217,23 @@ pub struct BoxButton(pub usize);
 /// as the activation prompt's (`crate::reticle`) and the tile HUD's (`fnv_game::ui_hud`)
 /// (`crate::interface::frame_top`; at 100% its top is the view's, as before) [design: #1631].
 fn spawn(mut commands: Commands) {
+    spawn_frame(&mut commands);
+}
+
+/// The subtitles' frame and area, at the HUD's scale ([`spawn`]; made again by [`draw`]
+/// when the HUD's scale changes).
+fn spawn_frame(commands: &mut Commands) {
     let _hud = crate::interface::hud_units();
     commands.spawn((
+        SubtitleFrame,
         Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: crate::interface::frame_top(0.5), justify_content: JustifyContent::Center, ..default() },
         children![(Node { width: u(SUBTITLE_WIDTH), ..default() }, SubtitleArea)],
     ));
 }
+
+/// The subtitles' frame ([`spawn_frame`]).
+#[derive(Component)]
+struct SubtitleFrame;
 
 /// The box's buttons as drawn: its own whose conditions held, or OK for a box without
 /// any.
@@ -307,7 +319,7 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
         // The player's tweak sets its own distance [design: docs/design/tweaks.md].
         let reach = g.tweaks.subtitle_distance;
         // Heard where it is said: through a talking activator, at the activator, with no
-        // distance attenuation (`crate::voice::in_reach`).
+        // distance attenuation (`crate::voice::subtitle_in_reach`).
         let heard = crate::voice::audible_line(sim, player, s.place(), s.through.is_some(), (reach > 0.0).then_some(reach));
         if !heard && !g.always_subtitles(s.speaker) && !s.force_subtitles && !s.two_d {
             continue;
@@ -370,7 +382,17 @@ fn draw(
     player: Option<Res<crate::player::Player>>,
     (data, mut images, formats, mut font): (Option<Res<GameData>>, ResMut<Assets<Image>>, Option<Res<CompressedImageFormatSupport>>, Local<Option<Face>>),
     (creator, creator_menu): (Option<Res<crate::creator::CreatorData>>, Option<Res<crate::creator::CreatorMenu>>),
+    (frames, mut rebuild): (Query<Entity, With<SubtitleFrame>>, crate::interface::HudRebuild),
 ) {
+    // The HUD's scale changed (split screen): the frame made again at it, the lines on
+    // screen drawn into it from the next frame.
+    let rebuilt = rebuild.stale();
+    if rebuilt {
+        for e in &frames {
+            commands.entity(e).try_despawn();
+        }
+        spawn_frame(&mut commands);
+    }
     let (p, front, mut subs) = view(&hud, &script, &sim, player.as_deref(), creator.is_some());
     // No subtitles over the character creator; they are still logged [owner 2026-10-17].
     if creator_menu.is_some_and(|c| c.is_open()) {
@@ -391,7 +413,7 @@ fn draw(
         if let Some(line) = subs.log_change(&shown) {
             info!("{line}");
         }
-        if subs.on_screen != shown.on_screen || font_changed {
+        if (subs.on_screen != shown.on_screen || font_changed) && !rebuilt {
             let _hud = crate::interface::hud_units();
             let face = font.get_or_insert_with(|| face(SUBTITLE_FONT, plain_font(36.0, 17.0), data.as_deref(), &mut images, bc_supported(formats.as_deref())));
             let lines = subtitle_layout(&subs.on_screen, &face.font);
@@ -404,6 +426,10 @@ fn draw(
             }
         }
         *shown = subs;
+    }
+    if rebuilt {
+        // Drawn into the new area next frame.
+        shown.on_screen.clear();
     }
 }
 

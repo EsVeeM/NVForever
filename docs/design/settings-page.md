@@ -30,7 +30,7 @@ one is broken. Read §1–§4 for how the page works.
    latency; Graphics holds what the picture shows (shadows, lighting and effects, water,
    detail and distance). No Graphics row or preset touches a Display row.
 3. **NVF Features** holds only what the owner named (`NVF_FEATURES_KEYS`: Advanced Movement,
-   Grass Fires, Quick Loot, Light Campfires: owner 2026-11-28, #4885; Poker tables:
+   Grass Fires, Quick Loot, Light Campfires: owner 2026-11-28, #4885; Poker tables and Pip-Boy glance:
    owner 2026-11-27). A bigger gameplay
    change is *offered* to the owner for that tab; never put a row there without the
    owner's word (`settings_layout::check` refuses another key).
@@ -87,6 +87,17 @@ reads the field with the parse the notes had (each `--name` once, a value after 
 ignored, one the text is "a part of" left out), so every row names the same switches as
 before: in a test run a switch given keeps its rows at the command line's state over the
 INI's (`GivenSwitches`, `apply_stored`, `after_ini`), as #1382 has it.
+
+**Outside the play mode** [design: #5085, #5229]: a benchmark run with
+`--benchmark-settings stored` registers the renderer's Graphics and Display rows without the
+page (nvforever `settings::register_for_benchmark`, not the play mode's rows), reads them
+from the INI once through `nvf_play::settings::setup_rows_only` and lets the file go, so it
+never writes it. Its switches given on the command line win as in any measured run. Which
+rows it leaves out and why: `BENCHMARK_ABSENT` and docs/design/benchmark-mode.md, "Stored
+settings". A row added to the Graphics or Display tab is read by such a run unless it is
+added to that list; the test that keeps the list says which. The Frame rate counter rows are
+on it: every benchmark draws its own overlay, the frame rate row and graph, whatever they
+say [design: #5086] (benchmark-mode.md, "Overlay").
 
 ## 2. The layout table
 
@@ -151,7 +162,7 @@ Audio and Controls, observed in the original's pause menu, 2026-11-09].
 | Audio | (none) | `volume-master`, `volume-music`, `volume-footstep`, `volume-voice`, `volume-effects`, `volume-radio`, `music`, `voice`, `reverb`, `voice-reverb` |
 | Controls | (none) | the Controls tab's own rows (§4), then `button-style`, `aim-assist`, `aim-slowdown`, `aim-lock` |
 | NVF Features | Advanced Movement | `advanced-movement` (the Global Toggle), `movement-weight` (a dropdown, 25-100 %) |
-| NVF Features | Gameplay (after an empty line) | `movement-inertia`, `weapon-handling`, `advanced-recoil`, `sprint` (#3000; not greyed under the Global Toggle, as its neighbours; its binding at the end of Controls › Movement, unbound by default and greyed while off; Run keeps Left Shift, the maintainer's decision on #3002), `poker-tables` (the owner's word, 2026-11-27) |
+| NVF Features | Gameplay (after an empty line) | `movement-inertia`, `weapon-handling`, `advanced-recoil`, `sprint` (#3000; not greyed under the Global Toggle, as its neighbours; its binding at the end of Controls › Movement, unbound by default and greyed while off; Run keeps Left Shift, the maintainer's decision on #3002), `poker-tables`, `PipBoyGlance` (the owner's word, 2026-11-27) |
 | NVF Features | Visual Only (after an empty line) | `weapon-inertia`, `animation-smoothing`, `camera-motion` (player-body.md §1.4a.3) |
 | Graphics | Quality | `quality` (#1966; only when the install has its preset files: docs/spec-notes/quality-presets.md) |
 | Graphics | Picture | `enhanced` (#1966; removed by the overhaul), `grade`, `sun-shadows`, `upscaler`, `upscaler-quality`, `dlss-model`, `fsr-library`, `frame-generation`, `frame-generation-frames`, `anti-aliasing`, `latency-reduction`, `shadow-filter`, `ambient-occlusion`, `fine-shadows`, `cloud-shadows` (#2670), `terrain-shadows` (#2671), `light-shadows`, `bloom`, `glow`, `eye-adaptation`, `neon-glow`, `sharpen`, `anisotropic`, `terrain-height-blend` (#2550), `terrain-anti-tiling` (#2551), `terrain-parallax` (#3322; under Detail and Distance after `terrain-anti-tiling`, greyed while `authored-materials` is off), `light-shafts`, `heat-haze`, `desert-haze` (#2675; under Lighting and Effects since the overhaul), `aerial-perspective` (#2993, after `desert-haze`), `night-sky-detail` (#2995, after `aerial-perspective`), `water-reflections`, `water-mirror`, `smooth-terrain` (#2149) |
@@ -183,12 +194,23 @@ row), #3569's `difficulty-player-damage`, `difficulty-npc-damage` and `difficult
 (Gameplay › Game, under `difficulty`, greyed unless Custom), #3280's ten `flashlight-*`
 rows (Tweaks › Quality of Life › Flashlight), #3348's `hdr-output` (Display › Screen,
 after `resolution`: a list, so before the switch `borderless`), #3783's `occlusion-culling`
-(Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3843's
+(Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3776's
+`decal-limit` (Graphics › Detail and Distance, after `smooth-terrain`), #3843's
 `localized-dt-dr` (Gameplay › Combat), `physical-pbr` (Lighting and Effects, after
-`night-sky-detail`; read at the next start), and #4690's `tonemap-preset` (after
-`physical-pbr`, a list of the presets found at the start). The
+`night-sky-detail`; read at the next start), `subsurface-scattering` (after
+`physical-pbr`; read at the next start), `ssgi` (after `subsurface-scattering`), #4690's
+`tonemap-preset` (after `ssgi`, a list of the presets found at the start), split screen's `split-layout`
+(Display › Screen, after `borderless`; greyed while Co-op is off), and the Pip-Boy glance's
+`PipBoyGlance` (NVF Features › Gameplay, after `sprint`: the owner's word, 2026-11-27). The
 original puts the HUD and Pip-Boy colours and the crosshair in its Display category
 [observed: #1953], hence Interface there.
+
+The glance's two page controls (Controls, Glance Previous Page and Next Page: STATS, ITEMS, DATA) are the one exception to
+"a new NVForever control ships unbound": they are Q and E, but only inside the glance's input
+mode (`bindings::Control::in_glance`, `ControlHold`). While the glance is up the game's other
+controls are held, so Q and E (Auto Move and Activate in the game) do nothing else; with it
+down the two controls are not read. They may share a key with a game control, never with
+each other (a rebind swaps them, whatever the Duplicate Binds tweak says) [design].
 
 **How the table is applied** (`resolve_layout`) [design: #1953]:
 
@@ -650,7 +672,9 @@ a device to the renderer on a multi-GPU machine. Selection occurs at the first G
 request, logs once (including no available source), and keeps its reader. DRM rescans
 fdinfo each requested second so clients opened later can start reporting. A lost
 selected source shows unavailable; restarting retries the higher-priority sources.
-Hidden overlays and disabled GPU rows reset DRM rate baselines. The first numeric
+Hidden overlays and disabled GPU rows reset DRM rate baselines. The sampler thread
+starts only once a CPU, GPU or RAM row shows, and stops collecting while none does; the
+frame rate, graph, VRAM, split, loaded and upscaling rows never read it [design: #5086]. The first numeric
 Windows usage log stays unchanged; a separate availability log waits at most ten
 half-second updates with both usage rows enabled, then spells out missing parts.
 

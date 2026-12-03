@@ -347,6 +347,23 @@ struct Live {
     /// Simulated under a camera-overlay holder (`space_root`): billboards face the local
     /// camera basis (`[Vec3::X, Vec3::Z, -Vec3::Y]`) instead of the world camera's [design].
     camera_local: bool,
+    /// A placed model's own system: where its emitter is (game space, as the particles),
+    /// the point its blended draw is sorted by ([`sort_bounds`]). `None` for shared
+    /// systems, sorted by their particles' box.
+    sort_at: Option<Vec3>,
+}
+
+/// The bounds a system's mesh gives the renderer's sort. Bevy orders blended meshes by the
+/// view depth of their box's centre [documented: vendored bevy_pbr material.rs,
+/// `aabb_center`, from `Mesh::final_aabb` when set]. A placed model's dust box changes
+/// every frame as particles are born and die at its edges, so two overlapping systems at
+/// about the same depth swapped places for single frames as the player moved, and their
+/// dust drew differently for that frame (Lonesome Road's sandstorms, #5416). A placed
+/// system sorts by its emitter's place instead, which only moves with the reference.
+/// The box is the sort's only use here: the systems carry `NoFrustumCulling` and their
+/// vertices are not compressed.
+fn sort_bounds(sort_at: Option<Vec3>) -> Option<bevy::shape::Aabb3d> {
+    sort_at.map(|c| bevy::shape::Aabb3d { min: (c - 1.0).into(), max: (c + 1.0).into() })
 }
 
 /// CPU-side particle geometry exchanged with a live mesh after each draw.
@@ -572,10 +589,23 @@ impl Default for Particles {
     }
 }
 
+/// The set of placed reference FormIDs that currently own at least one live particle system
+/// instance (`crate::nif_mirror`), built once per frame so watched references without
+/// particles skip scanning `instance_refs` and `systems` [design].
+pub(crate) fn placed_ref_set(p: &Particles) -> HashSet<u32> {
+    if p.systems.is_empty() || p.instance_refs.is_empty() {
+        return HashSet::new();
+    }
+    p.instance_refs.values().copied().collect()
+}
+
 /// The live systems of placed reference `r`'s models (each model instance's own,
 /// particles.md §7.1), for JohnnyGuitar's particle functions (`crate::nif_mirror`).
 pub(crate) fn placed_systems(p: &mut Particles, r: u32) -> Vec<&mut ParticleSystemDef> {
     let mine: HashSet<Entity> = p.instance_refs.iter().filter(|(_, &v)| v == r).map(|(e, _)| *e).collect();
+    if mine.is_empty() {
+        return Vec::new();
+    }
     p.systems
         .iter_mut()
         .filter(|(k, _)| k.instance.is_some_and(|e| mine.contains(&e)))
@@ -627,6 +657,7 @@ pub(crate) fn seed_test_system(
             served: 0,
             owed: 0.0,
             camera_local: false,
+            sort_at: None,
         }]),
     );
 }
@@ -844,7 +875,7 @@ fn systems_of<'a>(
                     if let Some(idle) = idle {
                         def.bind_idle(&idle.clip);
                     }
-                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local }
+                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None }
                 })
                 .collect()
         });
@@ -1011,6 +1042,11 @@ fn emit(
         let mut rng = SplitMix(p.rng.0);
         let Some(systems) = systems_of(p, key, sfx.as_deref(), &mut models, &mut commands, sr, key.instance.and_then(|e| idle_rigs.get(e).ok()), layer.as_ref(), space_root.is_some()) else { continue };
         let node = places[i];
+        if key.instance.is_some() {
+            for live in systems.iter_mut() {
+                live.sort_at = Some(node.translation.into());
+            }
+        }
         let size = *size * if *scale_radius_with_holder { frame_scale(&node) } else { 1.0 };
         let mut counts = vec![0u64; systems.len()];
         let mut born = 0;
@@ -1312,6 +1348,7 @@ fn draw(
         let Some(mut mesh) = meshes.get_mut(&live.mesh) else { continue };
         live.geometry.rebuild(&live.def, &live.particles, right, up, back);
         let matched = live.geometry.swap_into_mesh(&mut mesh);
+        mesh.final_aabb = sort_bounds(live.sort_at);
         debug_assert!(matched, "particles: {}: mesh layout differs from particle_mesh's; geometry inserted", live.def.name);
     }
 }
@@ -1983,7 +2020,7 @@ mod tests {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Visibility::Hidden, Transform::IDENTITY, GlobalTransform::from(root_t))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false };
+            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
             p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
             world.insert_resource(p);
             Scene { world, system, mesh, main, emits: false }
@@ -2101,6 +2138,31 @@ mod tests {
             assert_eq!(s.mesh_positions(), s.expected(Quat::IDENTITY), "back in view: this frame's geometry");
             assert_ne!(s.mesh_positions(), before);
         }
+    }
+
+    /// Issue #5416: a placed model's own system sorts by its emitter, so the renderer's
+    /// sort key holds still while its particles are born and die (the box of the particles
+    /// moves every frame); a shared system keeps its particles' box.
+    #[test]
+    fn a_placed_system_sorts_by_its_emitter_and_a_shared_one_by_its_particles() {
+        use bevy::camera::primitives::MeshAabb;
+        let mut s = Scene::emitting(None, Quat::IDENTITY);
+        let (mut centres, mut particle_centres) = (Vec::new(), Vec::new());
+        for _ in 0..12 {
+            s.frame(0.05);
+            let mesh = s.world.resource::<Assets<Mesh>>().get(&s.mesh).unwrap();
+            centres.push(Vec3::from(mesh.get_aabb().unwrap().center));
+            let live = s.live();
+            particle_centres.push(particle_bounds(&live.def, &live.particles).map(|b| Vec3::from(b.center)));
+        }
+        assert!(centres.iter().all(|c| c.distance(AHEAD) < 1e-3), "sorted at the emitter every frame: {centres:?}");
+        let moving: Vec<Vec3> = particle_centres.into_iter().flatten().collect();
+        assert!(moving.windows(2).any(|w| w[0].distance(w[1]) > 0.5), "the particles' own box moves frame to frame: {moving:?}");
+
+        let mut shared = Scene::new(moving_particles(), None, Quat::IDENTITY);
+        shared.frame(0.1);
+        let mesh = shared.world.resource::<Assets<Mesh>>().get(&shared.mesh).unwrap();
+        assert!(mesh.final_aabb.is_none(), "a shared system keeps the box of its vertices");
     }
 
     /// The water reflection camera seeing a system keeps it drawn while the main camera
@@ -2310,7 +2372,7 @@ mod tests {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Mesh3d(mesh.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, ChildOf(root))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false };
+            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
             p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
             world.insert_resource(p);
             let mut s = Sched { app, system, mesh, main, reflection };

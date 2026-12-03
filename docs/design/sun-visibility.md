@@ -93,7 +93,11 @@ Only the sun: the `Sun` light (sky.rs) carries the marker `OutdoorSunLight` whil
 extracted as bevy_pbr's `NvfOutdoorSun`, which sets `DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT`
 in its GPU flags; the hook tests that bit. At night the same light is the moon's, so V
 applies to the moonlight too. Indoors the same entity is the cell's directional light and
-is unmarked. The first-person arms' shade light and menu views' lights never carry it.
+is unmarked. Indoors is one rule for the sun visibility, the cloud shadows' producer, the
+volumetric clouds and the light in the air (sky.rs `indoors`, #5077): the streamer holds an
+interior cell, or the sky has interior lighting; an interior cell without lighting of its own
+leaves the sky's unset and is indoors by the streamer's cell alone. The first-person arms'
+shade light and menu views' lights never carry it.
 
 Which views: the world camera (`FlyCam`), the water reflection camera and a scope's lens
 camera. While Cloud shadows is switched on they keep their bindings, layout key bit and
@@ -159,14 +163,11 @@ views is built again, as any view key change does; it is the only thing that doe
   `nvf_sun_visibility(pos, L, 1.0, view_z)` (water casts and receives no cascade shadow).
   The reflection image is not multiplied. The water body is lit by `apply_pbr_lighting`
   and takes V through the hook.
-- The first-person arms' `with_shade_light` (`engine/nvf-assets/src/nif_material.wesl`)
-  rebuilds the sun's part of their light from two `apply_pbr_lighting` results (module
-  notes of nif_material.rs, "Shade light"). With the sun's value V(C) in both (C = 1 for
-  the unshadowed one) and the shade light's unchanged:
-  `missing = (V(1) − V(own)) + share × (1 − shade)` and
-  `k = (V(1) + share − V(wanted)) / missing`. With V(C) = C (no def, or indoors) these are
-  the old `(1 − own) + share × (1 − shade)` and `(1 + share − wanted) / missing` term for
-  term; the derivation is in the shader. The finished colour is not multiplied.
+- The first-person arms (`SHADE_LIGHT`, `engine/nvf-assets/src/nif_material.wesl`
+  `apply_shade_light`) compute `wanted = min(shade, shadow_past_body)` and pass it into
+  vendored `bevy_pbr`'s `apply_pbr_lighting` before `HOOK_EDITS`'s `NVF_SUN_VISIBILITY`
+  hook runs: the sun takes `V(wanted)` inside the single lighting pass and the auxiliary
+  shade light (`ArmsShade`, never flagged with `OUTDOOR_SUN_BIT`) is zeroed directly.
 - Terrain: see §5a.
 
 ## 5a. Terrain shadows (#2671, stage T2)

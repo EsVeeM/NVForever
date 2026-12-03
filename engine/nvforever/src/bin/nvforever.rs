@@ -4,6 +4,8 @@
 //! returns: on Linux the C runtime's exit path runs the driver's teardown, which faults on
 //! NVIDIA after the summaries and, in a handoff, leaves the old run's window up with its
 //! audio stream (#3065, #1825).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 fn main() {
     nvforever::exit_now(nvforever::run())
 }

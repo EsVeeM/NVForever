@@ -127,10 +127,12 @@ pub enum SceneEdit {
     Light { r: FormId, target: String, name: String, light: FormId, offset: [f32; 3] },
     /// One NiMaterialProperty value of a shape (`id` 0-8, as in [`SceneNode::material`]).
     Material { r: FormId, node: String, id: usize, v: f32 },
-    /// One NiAlphaProperty value of a shape (`item`: 0 flags, 1 threshold;
-    /// JohnnyGuitar's SetAlphaPropertyValue, `crate::nvse_jg_nif`).
+    /// One NiAlphaProperty value of a shape (`item`: 0 blendEnable, 1 srcBlend,
+    /// 2 dstBlend, 3 testEnable, 4 testMode, 5 threshold; JohnnyGuitar's
+    /// SetAlphaPropertyValue, `crate::nvse_jg_nif`).
     AlphaProperty { r: FormId, node: String, item: usize, v: f32 },
-    /// One NiStencilProperty value of a shape (`item`: 0 flags, 1 reference, 2 mask;
+    /// One NiStencilProperty value of a shape (`item`: 0 enable, 1 drawMode,
+    /// 2 ref, 3 mask, 4 failAction, 5 zFailAction, 6 passAction, 7 testFunc;
     /// JohnnyGuitar's SetStencilPropertyValue, `crate::nvse_jg_nif`).
     StencilProperty { r: FormId, node: String, item: usize, v: f32 },
     /// A particle system's value by GetNiPSysModifierValue's IDs, 20 the spawn rate
@@ -165,6 +167,11 @@ pub struct SceneMirror {
     trees: HashMap<(FormId, ModelView), Vec<SceneNode>>,
     player_view: ModelView,
     watched: HashSet<FormId>,
+    /// Whether the load order's scripts call a NIF block function
+    /// ([`crate::data::GameData::scripts_use_nif_blocks`], or a unit compiled while the
+    /// game runs did): the engine then tells the player's tree and those of created
+    /// references every frame, before any script asks (#2133, #5247).
+    nif_scripts: bool,
     edits: Vec<TargetedSceneEdit>,
     attachment_changes: Vec<AttachmentChange>,
     attachment_session: std::sync::Arc<()>,
@@ -233,6 +240,27 @@ impl SceneMirror {
     /// Whether `r` is currently watched by scripts (O(1) fast-path check).
     pub fn is_watched(&self, r: FormId) -> bool {
         self.watched.contains(&r)
+    }
+
+    /// A mirror for a load order whose scripts do (`true`) or do not call a NIF block
+    /// function ([`SceneMirror::tells_created_trees`]).
+    pub fn for_load_order(nif_scripts: bool) -> Self {
+        SceneMirror { nif_scripts, ..Default::default() }
+    }
+
+    /// Whether the engine should tell the player's tree and those of the references
+    /// scripts created (actors placed with PlaceAtMe, dropped items) every frame, watched
+    /// or not, so a script's first read finds them: decided from the load order when the
+    /// game is made, before any script runs, not by a script's first call (#2133, #5247;
+    /// docs/design/nif-blocks.md). False, the engine walks only the watched trees.
+    pub fn tells_created_trees(&self) -> bool {
+        self.nif_scripts
+    }
+
+    /// A unit compiled while the game runs calls a NIF block function (a Script Runner
+    /// file, CompileScript, the console): created trees are told from now on.
+    pub fn set_nif_scripts(&mut self) {
+        self.nif_scripts = true;
     }
 
     /// Have the engine tell `r`'s trees from now on, before any script asks (the player:
@@ -541,17 +569,99 @@ impl Game<'_> {
     }
 }
 
+/// Reads one JohnnyGuitar `GetAlphaPropertyValue` item (`0..=5`) from packed
+/// `NiAlphaProperty` `[flags, threshold]` [observed: `w6d3_03`, `w6d3p2_03b`, `w6d3p3_03c`]:
+/// `0` blendEnable (`flags & 1`), `1` srcBlend (`(flags >> 1) & 0xF`),
+/// `2` dstBlend (`(flags >> 5) & 0xF`), `3` testEnable (`(flags >> 9) & 1`),
+/// `4` testMode (`(flags >> 10) & 7`), `5` threshold (`u8`); `None` for `item >= 6`.
+pub fn alpha_item_get(a: [f32; 2], item: usize) -> Option<f32> {
+    let flags = a[0].trunc() as i64 as u32;
+    match item {
+        0 => Some((flags & 1) as f32),
+        1 => Some(((flags >> 1) & 0xF) as f32),
+        2 => Some(((flags >> 5) & 0xF) as f32),
+        3 => Some(((flags >> 9) & 1) as f32),
+        4 => Some(((flags >> 10) & 7) as f32),
+        5 => Some(((a[1].trunc() as i64 as u32) & 0xFF) as f32),
+        _ => None,
+    }
+}
+
+/// Writes one JohnnyGuitar `SetAlphaPropertyValue` item (`0..=5`) into packed
+/// `NiAlphaProperty` `[flags, threshold]`; probed writes (`0` `4845->1`, `1` `64->0`,
+/// `3` `0->0`, `5` `77->77`, and `item >= 6` returning `false`) are
+/// [observed: `w6d3_03`, `w6d3p2_03b`, `w6d3p3_03c`]; writes to unprobed items `2` and `4`
+/// as well as unprobed overflow masking/wrapping (`& 0xFF` vs clamping on item `5`,
+/// overflow on item `3`, and negative inputs) are [hypothesis] / [design].
+pub fn alpha_item_set(a: &mut [f32; 2], item: usize, v: f32) -> bool {
+    let raw = v.trunc() as i64 as u32;
+    let flags = a[0].trunc() as i64 as u32;
+    match item {
+        0 => a[0] = ((flags & !1) | (raw & 1)) as f32,
+        1 => a[0] = ((flags & !(0xF << 1)) | ((raw & 0xF) << 1)) as f32,
+        2 => a[0] = ((flags & !(0xF << 5)) | ((raw & 0xF) << 5)) as f32,
+        3 => a[0] = ((flags & !(1 << 9)) | ((raw & 1) << 9)) as f32,
+        4 => a[0] = ((flags & !(7 << 10)) | ((raw & 7) << 10)) as f32,
+        5 => a[1] = (raw & 0xFF) as f32,
+        _ => return false,
+    }
+    true
+}
+
+/// Reads one JohnnyGuitar `GetStencilPropertyValue` item (`0..=7`) from packed
+/// `NiStencilProperty` `[flags, reference, mask]`: items `1` drawMode (`(flags >> 10) & 3`),
+/// `2` ref (`u32`), `3` mask (`u32`), `6` passAction (`(flags >> 7) & 7`), `7` testFunc
+/// (`(flags >> 12) & 0xF`), and `None` (`0`) for `item >= 8` are
+/// [observed: `w6d3_04`, `w6d3p2_04b`]; exact bit positions of items `0` enable (`flags & 1`),
+/// `4` failAction (`(flags >> 1) & 7`), and `5` zFailAction (`(flags >> 4) & 7`) are
+/// [documented: nif.xml `NiStencilProperty` flags; hypothesis: all three read `0` on
+/// `BrightGlowRight:0` and were never written].
+pub fn stencil_item_get(s: [f32; 3], item: usize) -> Option<f32> {
+    let flags = s[0].trunc() as i64 as u32;
+    match item {
+        0 => Some((flags & 1) as f32),
+        1 => Some(((flags >> 10) & 3) as f32),
+        2 => Some(s[1]),
+        3 => Some(s[2]),
+        4 => Some(((flags >> 1) & 7) as f32),
+        5 => Some(((flags >> 4) & 7) as f32),
+        6 => Some(((flags >> 7) & 7) as f32),
+        7 => Some(((flags >> 12) & 0xF) as f32),
+        _ => None,
+    }
+}
+
+/// Writes one JohnnyGuitar `SetStencilPropertyValue` item (`0..=7`) into packed
+/// `NiStencilProperty` `[flags, reference, mask]`: probed writes for item `1` (`7->3`, 2-bit
+/// mask), item `2` (`7->7`), and item `7` (`2->2`) are [observed: `w6d3_04`, `w6d3p2_04b`];
+/// returning `false` (`0`) for `item >= 8`, bit positions for items `0`/`4`/`5`, and write
+/// bitmask widths for items `0`, `3`, `4`, `5`, `6`, `7` (plus unprobed overflow/negative
+/// values on item `2`) are [hypothesis] / [design].
+pub fn stencil_item_set(s: &mut [f32; 3], item: usize, v: f32) -> bool {
+    let raw = v.trunc() as i64 as u32;
+    let flags = s[0].trunc() as i64 as u32;
+    match item {
+        0 => s[0] = ((flags & !1) | (raw & 1)) as f32,
+        1 => s[0] = ((flags & !(3 << 10)) | ((raw & 3) << 10)) as f32,
+        2 => s[1] = raw as f32,
+        3 => s[2] = raw as f32,
+        4 => s[0] = ((flags & !(7 << 1)) | ((raw & 7) << 1)) as f32,
+        5 => s[0] = ((flags & !(7 << 4)) | ((raw & 7) << 4)) as f32,
+        6 => s[0] = ((flags & !(7 << 7)) | ((raw & 7) << 7)) as f32,
+        7 => s[0] = ((flags & !(0xF << 12)) | ((raw & 0xF) << 12)) as f32,
+        _ => return false,
+    }
+    true
+}
+
 /// Puts an alpha or stencil property value on a node; false when it has no such property
 /// or item.
 fn lay_prop(n: &mut SceneNode, alpha: bool, item: usize, v: f32) -> bool {
     let Some(info) = n.info.as_deref_mut() else { return false };
-    let slot = if alpha { info.alpha.as_mut().map(|a| a.as_mut_slice()) } else { info.stencil.as_mut().map(|s| s.as_mut_slice()) };
-    match slot.and_then(|s| s.get_mut(item)) {
-        Some(x) => {
-            *x = v;
-            true
-        }
-        None => false,
+    if alpha {
+        info.alpha.as_mut().is_some_and(|a| alpha_item_set(a, item, v))
+    } else {
+        info.stencil.as_mut().is_some_and(|s| stencil_item_set(s, item, v))
     }
 }
 
@@ -732,6 +842,159 @@ pub fn model_of(g: &Game, f: FormId) -> Option<String> {
     match crate::nvse::record_value(g, b, "MODL", "").or_else(|| crate::nvse::record_value(g, b, "MODL", "model")) {
         Some(XVal::Str(s)) if !s.is_empty() => Some(s),
         _ => None,
+    }
+}
+
+/// The script functions that read or change a reference's tree in the mirror by node
+/// name, in lower case by their catalogue names (and SynchronizePosition's alias
+/// `syncpos`): this file's, and those of the extenders' other modules that ask the mirror
+/// (`crate::nvse_jip13`, `crate::nvse_jip14`, `crate::nvse_jippp`, `crate::nvse_sup7`,
+/// `crate::nvse_jg_nif`) [design: #5247]. A load order whose scripts call one has the
+/// engine tell the trees of created references from the game's first frame
+/// ([`SceneMirror::tells_created_trees`]). FireWeapon, which asks only about its own
+/// shooter and which shipped scripts call, is left out (docs/design/nif-blocks.md).
+pub const NIF_BLOCK_FUNCTIONS: &[&str] = &[
+    // JIP LN, this file.
+    "getchildblocks",
+    "getnifblockparentnodes",
+    "getnifblocktranslation",
+    "getnifblocktranslationalt",
+    "getnifblockrotation",
+    "getnifblockrotationalt",
+    "setnifblocktranslation",
+    "setnifblockrotation",
+    "getnifblockscale",
+    "setnifblockscale",
+    "getnifblockflag",
+    "setnifblockflag",
+    "renamenifblock",
+    "removenifblock",
+    "insertnode",
+    "attachmodel",
+    "attachlight",
+    "removelight",
+    "getmaterialpropertyvalue",
+    "setmaterialpropertyvalue",
+    "modelhasblock",
+    // JIP LN's references and physics (`crate::nvse_jip13`, `crate::nvse_jip14`).
+    "synchronizeposition",
+    "syncpos",
+    "movetonode",
+    "fireweaponex",
+    "playsound3dnode",
+    // JIP++'s runtime nodes (`crate::nvse_jippp`), added to trees each frame.
+    "attachformmodel",
+    "copyruntimenodes",
+    "clearruntimenodes",
+    // SUP (`crate::nvse_sup7`).
+    "nifblockinterpolatetranslation",
+    "nifblockinterpolaterotation",
+    "nifblockinterpolatescale",
+    "getnifblocknumverticles",
+    "nifblockgetverticles",
+    // JohnnyGuitar (`crate::nvse_jg_nif`).
+    "get3ddistancebetweenninodes",
+    "get3ddistancetoninode",
+    "get3ddistancefromhittoninode",
+    "getnibound",
+    "getnipsysmodifiervalue",
+    "setnipsysmodifiervalue",
+    "getparticleemitterspawnrate",
+    "setparticleemitterspawnrate",
+    "getalphapropertyvalue",
+    "setalphapropertyvalue",
+    "getstencilpropertyvalue",
+    "setstencilpropertyvalue",
+    "setswitchnodeindex",
+];
+
+/// Whether `name` (any case) is one of [`NIF_BLOCK_FUNCTIONS`].
+pub fn is_nif_block_function(name: &str) -> bool {
+    NIF_BLOCK_FUNCTIONS.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Finds calls of [`NIF_BLOCK_FUNCTIONS`] in compiled programs: by opcode where the
+/// function table numbers the function, else by name, an alias read as the catalogue
+/// name it stands for (`FunctionTable::unnumbered`).
+pub struct NifCallFinder<'t> {
+    table: &'t fnv_script::FunctionTable,
+    opcodes: HashSet<u16>,
+}
+
+impl<'t> NifCallFinder<'t> {
+    pub fn new(table: &'t fnv_script::FunctionTable) -> Self {
+        let opcodes = table
+            .functions
+            .iter()
+            .filter(|(_, f)| std::iter::once(&f.name).chain(&f.aliases).any(|n| is_nif_block_function(n)))
+            .map(|(&op, _)| op)
+            .collect();
+        NifCallFinder { table, opcodes }
+    }
+
+    fn opcode(&self, op: u16) -> bool {
+        self.opcodes.contains(&op)
+    }
+
+    fn name(&self, name: &str) -> bool {
+        if is_nif_block_function(name) {
+            return true;
+        }
+        let low = name.to_ascii_lowercase();
+        self.table.unnumbered.get(&low).is_some_and(|u| is_nif_block_function(&u.name)) || self.table.by_name(&low).is_some_and(|op| self.opcode(op))
+    }
+
+    /// Whether the program calls one anywhere: in its blocks' statements (user-defined
+    /// functions' too) or its top statements (a result script), their conditions and
+    /// extended expressions, the bodies of loops and of lambdas.
+    pub fn program(&self, p: &fnv_script::Program) -> bool {
+        p.blocks.iter().any(|b| self.stmts(&b.body)) || self.stmts(&p.top)
+    }
+
+    fn stmts(&self, body: &[fnv_script::Stmt]) -> bool {
+        body.iter().any(|s| self.stmt(s))
+    }
+
+    fn stmt(&self, s: &fnv_script::Stmt) -> bool {
+        use fnv_script::Stmt;
+        match s {
+            Stmt::Set { expr, .. } => self.expr(expr),
+            Stmt::If { arms, otherwise } => arms.iter().any(|a| self.expr(&a.cond) || self.stmts(&a.body)) || otherwise.as_deref().is_some_and(|o| self.stmts(o)),
+            Stmt::Call { call } => self.opcode(call.opcode),
+            Stmt::Unmatched { cond, .. } => cond.as_ref().is_some_and(|c| self.expr(c)),
+            Stmt::Let { expr } | Stmt::Eval { expr } => self.x(expr),
+            Stmt::While { cond, body } => self.x(cond) || self.stmts(body),
+            Stmt::ForEach { head, body } => self.x(&head.var) || self.x(&head.source) || self.stmts(body),
+            Stmt::Return | Stmt::Label { .. } | Stmt::GoTo { .. } | Stmt::Break | Stmt::Continue | Stmt::Raw { .. } => false,
+        }
+    }
+
+    fn expr(&self, e: &fnv_script::Expr) -> bool {
+        use fnv_script::Token;
+        e.0.iter().any(|t| match t {
+            Token::Call { call } => self.opcode(call.opcode),
+            Token::X { e } => self.x(e),
+            Token::Num { .. } | Token::Var { .. } | Token::Ref { .. } | Token::Op { .. } | Token::Raw { .. } => false,
+        })
+    }
+
+    fn x(&self, e: &fnv_script::ir::XExpr) -> bool {
+        use fnv_script::ir::{FuncId, XExpr};
+        match e {
+            XExpr::Call { call } => {
+                let hit = match &call.func {
+                    FuncId::Opcode(op) => self.opcode(*op),
+                    FuncId::Name(n) => self.name(n),
+                };
+                hit || call.on.as_deref().is_some_and(|o| self.x(o)) || call.args.iter().any(|a| self.x(a))
+            }
+            XExpr::Unary { e, .. } => self.x(e),
+            XExpr::Binary { l, r, .. } => self.x(l) || self.x(r),
+            XExpr::Member { l, .. } => self.x(l),
+            XExpr::Assign { target, value, .. } => self.x(target) || self.x(value),
+            XExpr::Lambda { body, value, .. } => self.stmts(body) || value.as_deref().is_some_and(|v| self.x(v)),
+            XExpr::Num { .. } | XExpr::Str { .. } | XExpr::Var { .. } | XExpr::Ref { .. } | XExpr::Enum { .. } | XExpr::Axis { .. } => false,
+        }
     }
 }
 
@@ -927,8 +1190,21 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let Some((target, what)) = spec.split_once('|') else { return Some(Ok(zero)) };
             // JIPPPLN's runtime node lists (`crate::nvse_jippp`) keep every well-formed call.
             crate::nvse_jippp::record(g, target_ref, name == "attachmodel", &spec, mode);
+            let player_both = target_ref == FormId::PLAYER_REF && g.scene.uses_separate_player_models();
             if name == "attachmodel" && mode.is_finite() && (0.0..=3.0).contains(&mode) && mode.fract() == 0.0 {
-                g.scene.attachment_change(target_ref, view, target, what, mode as u8);
+                // On the player with separate 1st/3rd-person models, AttachModel has no
+                // pcModel selector and applies to both models (matching InsertNode), so
+                // 1st-person mods (B42 Inject / Interact / Loot / Optics) attach and
+                // detach on both rigs wherever the target node exists [hypothesis:
+                // observed in gl_B42Inject.txt, ln_B42Interact.txt, ln_B42Loot.txt,
+                // ln_B42Optics.txt].
+                if player_both {
+                    for player_view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
+                        g.scene.attachment_change(target_ref, player_view, target, what, mode as u8);
+                    }
+                } else {
+                    g.scene.attachment_change(target_ref, view, target, what, mode as u8);
+                }
             }
             if !add {
                 return Some(Ok(zero));
@@ -945,6 +1221,16 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 };
                 g.scene.asked_again(target_ref, nm);
                 return Some(Ok(XVal::Num(f64::from(u8::from(g.scene.insert_node(target_ref, target, nm, as_parent))))));
+            }
+            if player_both {
+                let mut any = false;
+                for player_view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
+                    if g.scene.tree_for(target_ref, player_view).is_some_and(|t| find(t, target).is_some()) {
+                        g.scene.queue_for(player_view, SceneEdit::Attach { r: target_ref, target: target.to_string(), model: what.to_string() });
+                        any = true;
+                    }
+                }
+                return Some(Ok(XVal::Num(f64::from(u8::from(any)))));
             }
             let Some(t) = g.scene.tree_for(target_ref, view) else { return Some(Ok(zero)) };
             if find(t, target).is_none() {
@@ -1027,3 +1313,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
     };
     Some(Ok(v))
 }
+
+#[cfg(test)]
+#[path = "nif_blocks_gate_tests.rs"]
+mod gate_tests;

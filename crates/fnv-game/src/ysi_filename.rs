@@ -577,29 +577,10 @@ impl CompiledTags {
                         continue;
                     };
                     if mode == 0 && idx <= 255 {
-                        let mut parsed = Vec::new();
-                        let mut all_valid = true;
-                        match form_val {
-                            Json::Array(arr) => {
-                                for v in arr {
-                                    if let Some(local) = parse_local_form(v) {
-                                        parsed.push(FormId(((idx as u32) << 24) | local));
-                                    } else {
-                                        all_valid = false;
-                                        break;
-                                    }
-                                }
-                            }
-                            v => {
-                                if let Some(local) = parse_local_form(v) {
-                                    parsed.push(FormId(((idx as u32) << 24) | local));
-                                } else {
-                                    all_valid = false;
-                                }
-                            }
-                        }
-                        if all_valid {
-                            for fid in parsed {
+                        let forms = form_val.as_array().map_or_else(|| std::slice::from_ref(form_val), Vec::as_slice);
+                        if let Some(parsed) = forms.iter().map(parse_hex_form).collect::<Option<Vec<_>>>() {
+                            for local in parsed.into_iter().filter(|&id| id <= 0x00ff_ffff) {
+                                let fid = FormId(((idx as u32) << 24) | local);
                                 let bucket = by_explicit_form.entry(fid).or_default();
                                 if bucket.last() != Some(&rule_idx) {
                                     bucket.push(rule_idx);
@@ -830,9 +811,14 @@ impl Rule {
             return Match::No;
         };
         let matches = |v: &Json| {
-            let Some(local) = parse_local_form(v) else {
+            let Some(local) = parse_hex_form(v) else {
                 return Match::Unknown;
             };
+            // [design] A load-order byte is outside the explicit local selector's
+            // domain. It cannot match this item or suppress a valid generic rule.
+            if local > 0x00ff_ffff {
+                return Match::No;
+            }
             if index > 255 {
                 return Match::Unknown;
             }
@@ -861,6 +847,7 @@ impl Rule {
         let Some(index) = Self::resolve_mod_index(g, name, mod_index) else {
             return Match::No;
         };
+        let orig_item = g.unclone(item);
         let matches = |v: &Json| {
             let Some(local) = parse_local_form(v) else {
                 return Match::Unknown;
@@ -868,16 +855,27 @@ impl Rule {
             if index > 255 {
                 return Match::Unknown;
             }
-            let list_id = FormId(((index as u32) << 24) | local);
-            match g.data.sig(list_id) {
+            let target = FormId(((index as u32) << 24) | local);
+            match g.data.sig(target) {
                 Some(sig) if &sig == b"FLST" => {
-                    if crate::functions::refs::list_members(g, list_id).contains(&item) {
+                    if crate::functions::refs::list_members_contains(g, target, item)
+                        || (orig_item != item && crate::functions::refs::list_members_contains(g, target, orig_item))
+                    {
                         Match::Yes
                     } else {
                         Match::No
                     }
                 }
-                _ => Match::Unknown,
+                // [hypothesis: ysi-filename.md, observer check 295] Compare live non-FLST
+                // targets by direct equality and let absent local IDs fall through, as mode 2 does.
+                Some(_) => {
+                    if item == target || orig_item == target {
+                        Match::Yes
+                    } else {
+                        Match::No
+                    }
+                }
+                None => Match::No,
             }
         };
         match value {
@@ -888,6 +886,10 @@ impl Rule {
 }
 
 pub(crate) fn parse_local_form(v: &Json) -> Option<u32> {
+    parse_hex_form(v).filter(|n| *n <= 0x00ff_ffff)
+}
+
+fn parse_hex_form(v: &Json) -> Option<u32> {
     let text = v.as_str()?;
     u32::from_str_radix(
         text.strip_prefix("0x")
@@ -896,7 +898,6 @@ pub(crate) fn parse_local_form(v: &Json) -> Option<u32> {
         16,
     )
     .ok()
-    .filter(|n| *n <= 0x00ff_ffff)
 }
 
 pub(crate) fn any(values: impl Iterator<Item = Match>) -> Match {
