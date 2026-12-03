@@ -92,8 +92,10 @@ fn every_world_material_compiles_with_physical_pbr() {
                             assert!(has_fn(&compiled, "nvf_dielectric_E"), "{at}: nvf_dielectric_E present in Naga module");
                             assert_eq!(
                                 has_fn(&compiled, "nvf_specular_ao"),
-                                env_map && on,
-                                "{at}: nvf_specular_ao present iff ENVIRONMENT_MAP && NVF_AMBIENT_OCCLUSION"
+                                // Behind the reflection gate only a surface that opts in reads the
+                                // cube, so only it keeps the cube's specular occlusion (#5131).
+                                env_map && on && (!gate || reflect),
+                                "{at}: nvf_specular_ao present iff ENVIRONMENT_MAP && NVF_AMBIENT_OCCLUSION, and behind the gate NVF_PBR_REFLECT"
                             );
                             assert_eq!(
                                 has_fn(&compiled, "nvf_physical_occlusion"),
