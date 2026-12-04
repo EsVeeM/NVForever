@@ -49,7 +49,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::ViewTarget;
+use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 /// Share of this frame in the blend where the camera stands still [engineering choice:
@@ -275,6 +275,9 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
     commands.insert_resource(TaaPipelines { layout, sampler, base, by_format: HashMap::default() });
 }
 
+/// What [`prepare`] reads of a view: its prepass and target as far as they are made yet.
+type PrepareView = (Entity, &'static ExtractedView, &'static TemporalAa, Option<&'static ViewTarget>);
+
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     mut commands: Commands,
@@ -284,12 +287,12 @@ fn prepare(
     mut histories: ResMut<Histories>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    views: Query<(Entity, &ViewTarget, &TemporalAa)>,
+    views: Query<PrepareView>,
 ) {
     let mut seen = Vec::new();
-    for (entity, target, taa) in &views {
+    for (entity, view, taa, target) in &views {
         seen.push(entity);
-        let format = target.main_texture_format();
+        let format = target.map_or(view.target_format, ViewTarget::main_texture_format);
         let pipeline = match pipelines.by_format.get(&format) {
             Some(id) => *id,
             None => {
@@ -306,7 +309,8 @@ fn prepare(
             }
         };
         // The viewport can lag a resize or cover only part of the render target.
-        let extent = target.main_texture_other().size();
+        let size = history_size(target.map(target_size), view.viewport.zw());
+        let extent = Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 };
         let mut history = |label| textures.get(&device, history_descriptor(label, extent));
         let (a, b) = (history("taa_history_a"), history("taa_history_b"));
         let state = histories.0.entry(entity).or_insert_with(|| {
@@ -324,6 +328,20 @@ fn prepare(
         commands.entity(entity).insert(TaaView { pipeline, format, read, write, uniform });
     }
     histories.0.retain(|e, _| seen.contains(e));
+}
+
+/// The size of a view target's picture, the texture the pass writes beside the history.
+fn target_size(target: &ViewTarget) -> UVec2 {
+    let size = target.main_texture_other().size();
+    UVec2::new(size.width, size.height)
+}
+
+/// The history's size: the view target's picture, which the pass writes in the same render
+/// pass, so the two attachments always agree; the viewport only when there is no target
+/// yet. The viewport can lag the target for a frame after a resolution change with the
+/// upscaler turned off (2560x1440 history against a 1280x720 target, #5440).
+fn history_size(target: Option<UVec2>, viewport: UVec2) -> UVec2 {
+    target.unwrap_or(viewport).max(UVec2::ONE)
 }
 
 /// The views the pass runs on: those that carry [`TemporalAa`] this frame, not only a
@@ -352,6 +370,12 @@ pub(crate) fn taa_pass(
     let Some(depth) = prepass.depth_only_view() else { return };
     let Some(pipeline) = cache.get_render_pipeline(taa.pipeline) else { return };
     let Some(uniform) = taa.uniform.binding() else { return };
+    // Both attachments must be the same size; a history from another size is not drawn
+    // into (a validation error that ends the run, #5440). `prepare` sizes it from the target.
+    let write = taa.write.texture.size();
+    if UVec2::new(write.width, write.height) != target_size(target) {
+        return;
+    }
     // GPU time of the pass (recorded with --log-frame-times, graphics.rs).
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -517,6 +541,16 @@ mod tests {
         let reads_view: Vec<_> = set.filtered_accesses().iter().filter(|a| a.access().has_read(view)).collect();
         assert!(!reads_view.is_empty(), "taa_pass reads TaaView");
         assert!(reads_view.iter().all(|a| a.with_filters().any(|c| c == taa)), "taa_pass must take only views with TemporalAa");
+    }
+
+    #[test]
+    fn the_history_takes_the_target_size_over_a_lagging_viewport() {
+        // #5440: the resolution went to 1280x720 and the upscaler off; the viewport still
+        // read the old 2560x1440 for a frame.
+        let (target, stale) = (UVec2::new(1280, 720), UVec2::new(2560, 1440));
+        assert_eq!(history_size(Some(target), stale), target);
+        assert_eq!(history_size(None, stale), stale, "no target yet: the viewport");
+        assert_eq!(history_size(None, UVec2::ZERO), UVec2::ONE);
     }
 
     #[test]
