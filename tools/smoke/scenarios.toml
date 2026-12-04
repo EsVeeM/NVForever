@@ -39833,7 +39833,7 @@ forbid = [
 
 [[scenario]]
 name = "rt-bounce-physical-default"
-source = "[design, #3009] docs/design/rtgi-volume.md \"Under Physical lighting\", engine/nvforever/src/rtgi_volume/hook.rs `PHYSICAL_GATED_HOOK_EDITS`: Physical lighting and the bounce light from the command line with every other row as it comes (--graphics-only physical-pbr,rt-bounce-light: Reflections on authored materials stays on, so the reflection gate is made), no developer aid: the physical RTGI hook is installed in its gated form before the gate, and in the Prospector Saloon the room is solved in the physical source mode and admitted under the start's screen"
+source = "[design, #3009] docs/design/rtgi-volume.md \"Under Physical lighting\", engine/nvforever/src/rtgi_volume/hook.rs `PHYSICAL_GATED_HOOK_EDITS`: Physical lighting and the bounce light from the command line with every other row as it comes (--graphics-only physical-pbr,rt-bounce-light: Reflections on authored materials stays on, but the smoke data has no authored set that reads a cube, so since the image-based light was parted from the cube on main no reflection gate is made), no developer aid: the physical RTGI hook is installed in its form without the gate, and in the Prospector Saloon the room is solved in the physical source mode and admitted under the start's screen"
 note = "needs a GPU with ray queries. No developer aid: it runs on a build with or without --features dev-aids. Whether a mount with authored sets gets the bounce on its authored materials (the bounce alone, their cube's diffuse being black) is checked in pictures by hand; the smoke data may have none."
 areas = ["renderer", "graphics"]
 paths = [
@@ -39846,14 +39846,13 @@ args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", 
 run_seconds = 20
 order = [[
   "lights: physical PBR linear lighting installed",
-  "lights: physical RTGI volume hook installed with the reflection gate",
+  "lights: physical RTGI volume hook installed without the reflection gate",
   { re = 'rtgi entry: [0-9A-F]{8} visit 0: solved in physical mode', label = "the saloon solved in the physical source mode (rt-bounce-physical-default)" },
   { re = 'rtgi entry: [0-9A-F]{8} visit 0: admitted, bound before the screen lifts', label = "the saloon lit under the start's screen (rt-bounce-physical-default)" },
 ]]
 expect = [
   { text = "physical PBR: on", count = 1, label = "the run's switch is on (rt-bounce-physical-default)" },
-  { text = "physical PBR: authored reflections keep the view's environment map", count = 1, label = "authored reflections left on (rt-bounce-physical-default)" },
-  { text = "lights: reflection gate installed", count = 1, label = "the gate made after the hook (rt-bounce-physical-default)" },
+  { text = "authored reflections: on, but no authored set in the mount reads a cube", count = 1, label = "authored reflections left on, nothing in the mount to gate (rt-bounce-physical-default)" },
   { text = "ray-traced lighting: bounce light on, look Faithful, lamp shadows off", count = 1, label = "the run's choice from the command line (rt-bounce-physical-default)" },
   { text = "rtgi: under Physical lighting the bounce's gain is 1.00 (look Faithful), floor 0.10", count = 1, label = "the look's physical gain, said once (rt-bounce-physical-default)" },
   { re = 'rtgi entry: [0-9A-F]{8} visit \d+: solved in physical mode', count = 1, label = "one physical-mode line for the visit (rt-bounce-physical-default)" },
@@ -39861,7 +39860,8 @@ expect = [
 forbid = [
   { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the saloon falls back to the stock light (rt-bounce-physical-default)" },
   { text = "rtgi: the hook is not in the lighting", label = "the physical hook not in the light loop (rt-bounce-physical-default)" },
-  { text = "physical RTGI volume hook installed without the reflection gate", label = "the hook for a run without the gate (rt-bounce-physical-default)" },
+  { text = "physical RTGI volume hook installed with the reflection gate", label = "the gated hook on a mount with nothing to gate (rt-bounce-physical-default)" },
+  { text = "lights: reflection gate installed", label = "a gate made with nothing to gate (rt-bounce-physical-default)" },
   { text = "the physical RTGI volume hook's anchors not found", label = "the physical hook refused (rt-bounce-physical-default)" },
   { text = "the reflection gate's anchors not found", label = "the gate refused after the hook (rt-bounce-physical-default)" },
   { text = "a panic in the worker", label = "a panic on the entry's thread (rt-bounce-physical-default)" },
