@@ -913,6 +913,21 @@ Graphics pass 2026-11-23, four more changes:
   4K DLSS Quality, maxed settings] `uniform_allocation` 0.21 and `bin_unpacking` 0.20 ms
   a frame → both under 0.05; process CPU time 27.3 → 23.6 ms a frame.
 
+Whole-chain gate for GPU preprocessing (#5898/#5899, comments start `NVForever: run only
+once the whole preprocessing chain exists`), `src/render/gpu_preprocess.rs`:
+`PreprocessPipelines::pipelines_are_loaded` also requires the bin unpacking pipeline and
+the three uniform allocation pipelines (local scan, global scan, fan) when GPU
+preprocessing is supported, and `allocate_uniforms`, `unpack_bins`, the early and late
+preprocess nodes and the three indirect-parameter builders return early until it is true.
+Upstream each pass runs as soon as its own pipeline exists, and the draws' gate leaves out
+bin unpacking and uniform allocation; when pipelines become ready over several frames
+(macOS pipeline creates paced under a loading screen) part of the chain ran on offsets and
+counts the missing passes never wrote, and with Bevy's unchecked shader modules that was a
+GPU page fault or a hang on Metal. [observed 2026-12-05, M5 Pro, cold Metal cache, paced
+creates] runs with a GPU fault or hang: 5 of 16 without the gate, 0 of 16 with it; no
+change in loading-screen time or longest frame. Applies on all platforms; whether the
+partial chain faults off Metal is [hypothesis].
+
 EON diffuse lighting ([design, #4932]): `src/render/pbr_lighting.wesl` adds
 `LightingInput::nvf_eon_o_over_avg`. The engine's display shader fills this
 view-dependent factor once per fragment and reuses it across its direct lights.

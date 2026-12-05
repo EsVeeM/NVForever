@@ -886,8 +886,13 @@ pub fn allocate_uniforms(
     pipeline_cache: Res<PipelineCache>,
     preprocess_pipelines: Res<PreprocessPipelines>,
     uniform_allocation_bind_groups: Res<UniformAllocationBindGroups>,
+    nvf_preprocessing_support: Res<GpuPreprocessingSupport>,
     mut render_context: RenderContext,
 ) {
+    // NVForever: run only once the whole preprocessing chain exists (`pipelines_are_loaded`).
+    if !preprocess_pipelines.pipelines_are_loaded(&pipeline_cache, &nvf_preprocessing_support) {
+        return;
+    }
     let diagnostics = render_context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
@@ -1017,8 +1022,13 @@ pub fn unpack_bins(
     pipeline_cache: Res<PipelineCache>,
     preprocess_pipelines: Res<PreprocessPipelines>,
     bin_unpacking_bind_groups: Res<BinUnpackingBindGroups>,
+    nvf_preprocessing_support: Res<GpuPreprocessingSupport>,
     mut render_context: RenderContext,
 ) {
+    // NVForever: run only once the whole preprocessing chain exists (`pipelines_are_loaded`).
+    if !preprocess_pipelines.pipelines_are_loaded(&pipeline_cache, &nvf_preprocessing_support) {
+        return;
+    }
     let diagnostics = render_context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
@@ -1106,8 +1116,13 @@ pub fn early_gpu_preprocess(
     batched_instance_buffers: Res<BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>,
     pipeline_cache: Res<PipelineCache>,
     preprocess_pipelines: Res<PreprocessPipelines>,
+    nvf_preprocessing_support: Res<GpuPreprocessingSupport>,
     mut ctx: RenderContext,
 ) {
+    // NVForever: run only once the whole preprocessing chain exists (`pipelines_are_loaded`).
+    if !preprocess_pipelines.pipelines_are_loaded(&pipeline_cache, &nvf_preprocessing_support) {
+        return;
+    }
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
@@ -1327,8 +1342,13 @@ pub fn late_gpu_preprocess(
     batched_instance_buffers: Res<BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>,
     pipeline_cache: Res<PipelineCache>,
     preprocess_pipelines: Res<PreprocessPipelines>,
+    nvf_preprocessing_support: Res<GpuPreprocessingSupport>,
     mut ctx: RenderContext,
 ) {
+    // NVForever: run only once the whole preprocessing chain exists (`pipelines_are_loaded`).
+    if !preprocess_pipelines.pipelines_are_loaded(&pipeline_cache, &nvf_preprocessing_support) {
+        return;
+    }
     let (view, bind_groups, view_uniform_offset) = current_view.into_inner();
 
     // Fetch the pipeline BEFORE starting diagnostic spans to avoid panic on early return
@@ -1460,8 +1480,13 @@ pub fn early_prepass_build_indirect_parameters(
     pipeline_cache: Res<PipelineCache>,
     indirect_parameters_buffers: Option<Res<IndirectParametersBuffers>>,
     build_indirect_parameters_uniform_indices: Res<BuildIndirectParametersMetadata>,
+    nvf_preprocessing_support: Res<GpuPreprocessingSupport>,
     mut ctx: RenderContext,
 ) {
+    // NVForever: run only once the whole preprocessing chain exists (`pipelines_are_loaded`).
+    if !preprocess_pipelines.pipelines_are_loaded(&pipeline_cache, &nvf_preprocessing_support) {
+        return;
+    }
     run_build_indirect_parameters(
         &mut ctx,
         current_view.into_inner().retained_view_entity,
@@ -1487,8 +1512,13 @@ pub fn late_prepass_build_indirect_parameters(
     pipeline_cache: Res<PipelineCache>,
     indirect_parameters_buffers: Option<Res<IndirectParametersBuffers>>,
     build_indirect_parameters_uniform_indices: Res<BuildIndirectParametersMetadata>,
+    nvf_preprocessing_support: Res<GpuPreprocessingSupport>,
     mut ctx: RenderContext,
 ) {
+    // NVForever: run only once the whole preprocessing chain exists (`pipelines_are_loaded`).
+    if !preprocess_pipelines.pipelines_are_loaded(&pipeline_cache, &nvf_preprocessing_support) {
+        return;
+    }
     run_build_indirect_parameters(
         &mut ctx,
         current_view.into_inner().retained_view_entity,
@@ -1511,8 +1541,13 @@ pub fn main_build_indirect_parameters(
     pipeline_cache: Res<PipelineCache>,
     indirect_parameters_buffers: Option<Res<IndirectParametersBuffers>>,
     build_indirect_parameters_uniform_indices: Res<BuildIndirectParametersMetadata>,
+    nvf_preprocessing_support: Res<GpuPreprocessingSupport>,
     mut ctx: RenderContext,
 ) {
+    // NVForever: run only once the whole preprocessing chain exists (`pipelines_are_loaded`).
+    if !preprocess_pipelines.pipelines_are_loaded(&pipeline_cache, &nvf_preprocessing_support) {
+        return;
+    }
     run_build_indirect_parameters(
         &mut ctx,
         current_view.into_inner().retained_view_entity,
@@ -1684,11 +1719,24 @@ pub(crate) fn run_build_indirect_parameters(
 impl PreprocessPipelines {
     /// Returns true if the preprocessing and indirect parameters pipelines have
     /// been loaded or false otherwise.
+    ///
+    /// NVForever: this also gates every GPU preprocessing pass, not only the draws, and it
+    /// includes bin unpacking and the three uniform allocation steps, which feed the draws too.
+    /// When pipelines become ready in different frames (macOS paces creates under a loading
+    /// screen; elsewhere they compile on pools), running part of the chain left the passes that
+    /// did run indexing with offsets and counts nobody had written. Bevy's shaders are created
+    /// without runtime bounds checks, so on Metal that faulted the GPU [observed 2026-12-05:
+    /// 5 of 16 paced cold runs faulted or hung with the partial chain, 0 of 16 with this gate].
     pub(crate) fn pipelines_are_loaded(
         &self,
         pipeline_cache: &PipelineCache,
         preprocessing_support: &GpuPreprocessingSupport,
     ) -> bool {
+        if preprocessing_support.max_supported_mode != GpuPreprocessingMode::None
+            && !self.nvf_unpack_and_allocation_loaded(pipeline_cache)
+        {
+            return false;
+        }
         match preprocessing_support.max_supported_mode {
             GpuPreprocessingMode::None => false,
             GpuPreprocessingMode::PreprocessingOnly => {
@@ -1719,6 +1767,19 @@ impl PreprocessPipelines {
                     && self.main_phase.is_loaded(pipeline_cache)
             }
         }
+    }
+}
+
+impl PreprocessPipelines {
+    /// NVForever: bin unpacking and the three uniform allocation steps (see `pipelines_are_loaded`).
+    fn nvf_unpack_and_allocation_loaded(&self, pipeline_cache: &PipelineCache) -> bool {
+        let loaded = |id: Option<CachedComputePipelineId>| {
+            id.is_some_and(|id| pipeline_cache.get_compute_pipeline(id).is_some())
+        };
+        loaded(self.bin_unpacking.pipeline_id)
+            && loaded(self.uniform_allocation.local_scan.pipeline_id_local_scan)
+            && loaded(self.uniform_allocation.global_scan.pipeline_id_global_scan)
+            && loaded(self.uniform_allocation.fan.pipeline_id_fan)
     }
 }
 
