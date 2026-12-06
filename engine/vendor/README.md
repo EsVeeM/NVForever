@@ -436,7 +436,11 @@ shadows, nvforever light_shadows.rs, docs/design/graphics-enhanced.md §3.17), m
 - `src/render/shadow_sampling.wesl`: `nvf_point_shadow_cube` turns a light's id into its
   cube (its slot from the flags' bits 16..23, else its id, as before), in the two point
   shadow lookups; `nvf_spot_shadow_layer` turns a spot light's id into its layer (from the
-  same bits, else Bevy's `light_id + spot_light_shadowmap_offset`).
+  same bits, else Bevy's `light_id + spot_light_shadowmap_offset`). In
+  `calculate_uv_offset_scale_jimenez_fourteen` (#6216), world views (`ambient_color.a < 0`)
+  on directional cascades (`abs(texel_size - SPOT_SHADOW_TEXEL_SIZE) > 1e-6`) divide
+  `texel_size` by 70 (game units per metre) clamped to `>= 0.00390625` m before applying
+  Bevy's metre-calibrated fudge factor, leaving spot lights and non-world views unchanged.
 - `src/render/shadows.wesl`: Bevy's `fetch_point_shadow` and `fetch_spot_shadow` are renamed
   `nvf_fetch_point_shadow_unfaded` and `nvf_fetch_spot_shadow_unfaded` (the spot one takes
   its layer from `nvf_spot_shadow_layer`); new `fetch_point_shadow` and `fetch_spot_shadow`

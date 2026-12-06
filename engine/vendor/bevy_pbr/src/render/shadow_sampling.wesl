@@ -165,9 +165,17 @@ fn random_rotation_matrix(scale: vec2<f32>, temporal: bool) -> mat2x2<f32> {
 fn calculate_uv_offset_scale_jimenez_fourteen(texel_size: f32, blur_size: f32) -> vec2<f32> {
     let shadow_map_size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
 
+    // NVForever (#6216): world views use game units (70 units/m); convert directional
+    // cascade texel_size back to metres for Bevy's metre-calibrated fudge factor, clamped
+    // to Bevy's calibrated lower bound (0.00390625 m -> ~3.84 texels) so fine cascades
+    // (`ArmsShade`, zoomed C0) do not blow up, while leaving spot lights
+    // (`SPOT_SHADOW_TEXEL_SIZE`) and non-world views unchanged.
+    let is_world_directional = view_bindings::lights.ambient_color.a < 0.0
+        && abs(texel_size - SPOT_SHADOW_TEXEL_SIZE) > 1e-6;
+    let texel_m = select(texel_size, max(texel_size / 70.0, 0.00390625), is_world_directional);
     // Empirically chosen fudge factor to make PCF look better across different CSM cascades
-    let f = map(0.00390625, 0.022949219, 0.015, 0.035, texel_size);
-    return f * blur_size / (texel_size * shadow_map_size);
+    let f = map(0.00390625, 0.022949219, 0.015, 0.035, texel_m);
+    return f * blur_size / (texel_m * shadow_map_size);
 }
 
 fn sample_shadow_map_jimenez_fourteen(
