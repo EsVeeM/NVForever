@@ -276,6 +276,17 @@ pub struct PlacedRefs {
     hot: std::sync::OnceLock<Vec<PlacedHot>>,
 }
 
+impl Clone for PlacedRefs {
+    fn clone(&self) -> Self {
+        Self {
+            keys: self.keys.clone(),
+            entries: self.entries.clone(),
+            index: self.index.clone(),
+            hot: std::sync::OnceLock::new(),
+        }
+    }
+}
+
 type PlacedIter<'a> = std::iter::Zip<std::slice::Iter<'a, FormId>, std::slice::Iter<'a, PlacedRef>>;
 
 impl PlacedRefs {
@@ -841,5 +852,67 @@ mod tests {
         assert_eq!(lock(255, true).level_at(30), 255);
         // Level 0 (no level known) counts as the first.
         assert_eq!(lock(50, true).level_at(0), 50);
+    }
+
+    #[test]
+    fn placed_refs_clone_preserves_entries_and_lookup_parity() {
+        let mk = |id: u32, parent: Option<u32>| PlacedRef {
+            id: FormId(id),
+            sig: *b"REFR",
+            edid: Some(format!("Ref{id:X}")),
+            base: FormId(0x100 + id),
+            cell: Some(FormId(0x10)),
+            stored_in: Some(FormId(0x10)),
+            plugin: 0,
+            flags: if id == 0x20 { FLAG_INITIALLY_DISABLED } else { 0 },
+            in_persistent_group: false,
+            pos: [id as f32, 0.0, 0.0],
+            rot: [0.0; 3],
+            scale: None,
+            count: None,
+            ammo: None,
+            health: None,
+            owner: None,
+            lock: None,
+            teleport: None,
+            enable_parent: parent.map(|p| EnableParent { reference: FormId(p), opposite: true, pop_in: false }),
+            linked: None,
+            patrol_idle: None,
+            patrol_topic: None,
+            merchant_container: None,
+            marker_reputation: None,
+            open_by_default: false,
+            primitive: None,
+            activate_parents: Vec::new(),
+            parent_activate_only: false,
+            prompt: None,
+            radiation: None,
+            radius: None,
+            encounter_zone: None,
+            level_modifier: None,
+            map_marker: None,
+            radio: None,
+        };
+        let mut refs = PlacedRefs::default();
+        refs.insert(FormId(0x30), mk(0x30, Some(0x20)));
+        refs.insert(FormId(0x10), mk(0x10, None));
+        refs.insert(FormId(0x20), mk(0x20, None));
+        // Warm the hot cache before cloning to verify the clone resets and rebuilds it cleanly.
+        assert_eq!(refs.hot_rows().len(), 3);
+
+        let mut cloned = refs.clone();
+        assert_eq!(cloned.len(), refs.len());
+        assert_eq!(cloned.keys().copied().collect::<Vec<_>>(), vec![FormId(0x10), FormId(0x20), FormId(0x30)]);
+        for (id, entry) in &refs {
+            assert!(cloned.contains_key(id));
+            assert_eq!(cloned.get(id), Some(entry));
+        }
+        assert_eq!(cloned.hot_rows().len(), 3);
+        // Mutating the clone does not affect the original.
+        cloned.insert(FormId(0x40), mk(0x40, None));
+        assert_eq!(refs.len(), 3);
+        assert_eq!(cloned.len(), 4);
+        assert!(!refs.contains_key(&FormId(0x40)));
+        assert!(cloned.contains_key(&FormId(0x40)));
     }
 }
