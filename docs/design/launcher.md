@@ -68,8 +68,9 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
 - **Mods**: NVForever's own `plugins.txt` (turn on/off with the box or a click on the name; drag a row anywhere but its box to move it, with a gold line where it lands; FalloutNV.esm stays first). The new game's start is on the Game folder page (#4313). Opening the page runs
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
-  (`[Launcher] Exe`, else `nvforever(.exe)` beside the launcher, else this checkout's
-  `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
+  (`[Launcher] Exe` unless it is inside the game folder, where it can only be the original
+  game's program, which the page then says; else `nvforever(.exe)` beside the launcher, else
+  this checkout's `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
   folders. With no usable game folder (none in the INI that holds the game, no Mod
   Organizer 2 start, no `NVFOREVER_DATA`) the launcher opens on this page and says so
   (#2938). The box then starts on the game's usual place when the game is there (Steam's
@@ -107,7 +108,7 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   nothing co-op on the command line [design; review of #3723].
 - **Benchmark** (#5085, `src/bench.rs`): **Run benchmark** starts the engine's benchmark driver
   ([benchmark mode](benchmark-mode.md#from-the-launcher)) with the same program and mod folders
-  as Play and no `--data`, so the player's INI and load order hold. It runs the five New Vegas
+  as Play and no `--data`, so the player's INI and load order hold. It runs the eight New Vegas
   scenes (`--benchmark default`) and, when `TaleOfTwoWastelands.esm` and `Fallout3.esm` are both on in the
   load order (the masters the engine's TTW scenes need; read as the Game folder page reads it), then the three TTW scenes (`--benchmark ttw`) as a
   second driver process with the same look: one press, two runs, each with its own result
@@ -190,7 +191,7 @@ line-height setting for Markdown text, so the room comes from the font and its s
   them out of egui's output (eframe is built without its own link opener). Its own
   folders open through `launch::open_folder`.
 - Test aid: `NVF_LAUNCHER_SHOT=<file.png>` saves the window once the news has arrived and
-  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `update`: the
+  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `mods-notice`: the Mods page's work-in-progress notice, open (`mods` opens the page without it); `update`: the
   update dialog over Home, once a newer release is known); `NVF_LAUNCHER_ZOOM=0.6` draws everything smaller (a whole page in one shot).
   Only in debug builds and tests (`update::test_aids`, never in a release's launcher):
   `NVF_LAUNCHER_RELEASES=<url>` reads the release list from that address instead of GitHub (a
@@ -290,7 +291,9 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   stray `.nvf-new` (a swap cut short while staging; the old release runs as before) and
   `.nvf-old` files. While the swap runs the window does not close (the close is cancelled with
   a word) and Play waits. Afterwards only the one previous version is kept under
-  `update/previous/`; the staging folder is deleted.
+  `update/previous/`: older ones are removed, and one that cannot be removed (a file in use)
+  stays, with a `warning:` line on stderr naming it, and is tried again at the next update
+  (#4593). The staging folder is deleted.
 - **Not while it runs.** The game, the viewer and fnvtool of the install must not be running:
   the launcher waits while the game it started runs ("installs as soon as the game is
   closed"), and before the swap opens each program for writing, which Windows (sharing
