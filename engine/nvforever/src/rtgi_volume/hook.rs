@@ -75,9 +75,7 @@ pub const PHYSICAL_DIFFUSE_LINE_HOOKED: &str = "    @if(!NVF_RTGI_VOLUME)
 
 /// The flat ambient's diffuse light where the fragment has no environment map
 /// (lights/display_shader.rs `PHYSICAL_EDITS`, `nvf_physical_fallback_ambient`, under
-/// `@if(!ENVIRONMENT_MAP)`; behind the reflection gate in a plain block, which every fragment of
-/// a world view runs, lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`, #5131): a world view's
-/// stand-in for the room's ambient.
+/// `@if(!ENVIRONMENT_MAP)`): a world view's stand-in for the room's ambient.
 pub const PHYSICAL_FLAT_LINE: &str = "            indirect_light = indirect_light * nvf_w.x + diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);\n";
 
 /// The same kept without the def, and its twin with the bounce light under it (rtgi_volume.wesl
@@ -116,8 +114,8 @@ pub fn hook_patched(source: &str) -> Option<String> {
     Some(HOOK_EDITS.iter().fold(source.to_string(), |text, (line, hooked)| text.replacen(line, hooked, 1)))
 }
 
-/// The hook in the physical light loop (Physical lighting) of a run without the reflection
-/// gate, (line, what stands in its place) in the file's order [documented:
+/// The hook in the physical light loop (Physical lighting; no reflection gate goes in there,
+/// #5367), (line, what stands in its place) in the file's order [documented:
 /// engine/vendor/bevy_pbr/src/render/pbr_functions.wesl (bevy_pbr 0.20.1) with
 /// lights/display_shader.rs `PHYSICAL_EDITS` and sun_visibility.rs `HOOK_EDITS` made] [design]:
 /// the cube's diffuse line (the sky's or the interior's cube, physical_ibl.rs) and the flat
@@ -128,30 +126,12 @@ pub fn hook_patched(source: &str) -> Option<String> {
 /// nothing there), and the volume's bounce would be added twice. F8's views take the same line
 /// as [`HOOK_EDITS`]. Every statement it adds is under `@if(NVF_RTGI_VOLUME)`, and each line it
 /// replaces is kept word for word under `@if(!NVF_RTGI_VOLUME)`. The environment map's specular
-/// line is not touched: the reflection gate anchors on it (lights/reflection_gate.rs
-/// `PHYSICAL_GATE_EDITS`).
+/// line is not touched: the reflection pairing anchors on it (lights/reflection_gate.rs
+/// `PHYSICAL_PAIR_EDITS`, #5367; no reflection gate goes into the physical loop since then, so
+/// this one hook serves every Physical lighting run).
 pub const PHYSICAL_HOOK_EDITS: [(&str, &str); 4] = [
     (IMPORT_LINE, PHYSICAL_IMPORT_LINE_HOOKED),
     (PHYSICAL_DIFFUSE_LINE, PHYSICAL_DIFFUSE_LINE_HOOKED),
-    (PHYSICAL_FLAT_LINE, PHYSICAL_FLAT_LINE_HOOKED),
-    (VIEW_LINE, VIEW_LINE_HOOKED),
-];
-
-/// The hook in the physical light loop of a run with the reflection gate (authored reflections:
-/// lights.rs `gating`, lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`) [design]: the flat
-/// ambient alone (with the import and F8's views). The gate (#5131) makes the flat ambient's
-/// block plain, so every fragment of a world view takes it, an authored material reading the
-/// reflection cube as well; and it takes out the block of a view whose environment map has no
-/// cube, with its line. The cube's diffuse line is left as it is: it runs only on a fragment that
-/// also takes the flat ambient, and the reflection cube's diffuse image is black (nvf_assets
-/// reflection_cube.rs), so hooked it would add the bounce a second time there. The made text is
-/// the same whether the gate goes in before or after it: none of the gate's anchors is touched
-/// (hooking the cubeless line, which the gate's last anchor holds word for word, made the gate
-/// fail), and nothing here is written under an `ENVIRONMENT_MAP` condition, which the gate
-/// rewrites. lights.rs makes the gate last, so its check for a plain `@if(ENVIRONMENT_MAP)` covers
-/// this text too.
-pub const PHYSICAL_GATED_HOOK_EDITS: [(&str, &str); 3] = [
-    (IMPORT_LINE, PHYSICAL_IMPORT_LINE_HOOKED),
     (PHYSICAL_FLAT_LINE, PHYSICAL_FLAT_LINE_HOOKED),
     (VIEW_LINE, VIEW_LINE_HOOKED),
 ];
@@ -181,15 +161,10 @@ fn each_once(source: &str, edits: &[(&str, &str)]) -> Option<String> {
 }
 
 /// `source` (lights.rs's physical patches up to the sun visibility's made) with
-/// [`PHYSICAL_HOOK_EDITS`], for a run without the reflection gate; `None` when a line is missing
+/// [`PHYSICAL_HOOK_EDITS`]; `None` when a line is missing
 /// or there twice: the caller keeps `source`, and no view may get a volume. The ambient
 /// occlusion's hook is not asked for.
 pub fn physical_hook_patched(source: &str) -> Option<String> {
     each_once(source, &PHYSICAL_HOOK_EDITS)
 }
 
-/// The same with [`PHYSICAL_GATED_HOOK_EDITS`], for a run with the reflection gate (made before
-/// the gate, lights.rs).
-pub fn physical_gated_hook_patched(source: &str) -> Option<String> {
-    each_once(source, &PHYSICAL_GATED_HOOK_EDITS)
-}

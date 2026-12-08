@@ -59,8 +59,11 @@ const LAYOUT_BIT: MeshPipelineViewLayoutKey = MeshPipelineViewLayoutKey::NVF_RTG
 #[test]
 fn the_bit_is_the_last_flag_and_the_packed_fields_hold() {
     assert_eq!((BIT.bits(), LAYOUT_BIT.bits()), (1 << 30, 1 << 20));
+    // The skin's colour (sss/screen.rs) takes bit 31, the physical aerial LUT bit 32 and the RT
+    // effects bit 34 (the slot table, #6214; 33 is held for #5963), the last flag.
     assert_eq!(MeshPipelineKey::NVF_SKIN_ALBEDO.bits(), BIT.bits() << 1);
-    assert_eq!(MeshPipelineKey::NVF_RT_EFFECTS.bits(), BIT.bits() << 2);
+    assert_eq!(MeshPipelineKey::NVF_AERIAL_LUT.bits(), BIT.bits() << 2);
+    assert_eq!(MeshPipelineKey::NVF_RT_EFFECTS.bits(), BIT.bits() << 4);
     assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_RT_EFFECTS);
     assert_eq!(((MeshPipelineKey::LAST_FLAG.bits() << 1) - 1) & MeshPipelineKey::ALL_RESERVED_BITS.bits(), 0, "flags below the fields");
     assert_eq!((BIT | MeshPipelineKey::ALL_RESERVED_BITS).bits() & BaseMeshPipelineKey::all().bits(), 0, "the mesh's own bits");
@@ -545,10 +548,10 @@ fn the_physical_hook_applies_and_each_variant_resolves() {
         let at = |s: &str| post.find(s).unwrap_or_else(|| panic!("{s}"));
         assert!(at("output_color = nvf_rtgi_view(output_color);") < at("output_color = premultiply_alpha("));
     }
-    // lights.rs does not make both (with the gate it makes `PHYSICAL_GATED_HOOK_EDITS`), but the
-    // gate's anchors are untouched by the hook.
-    let gated = crate::lights::reflection_gate::gate_patched(&hooked).expect("the reflection gate applies after the physical hook");
-    assert_eq!(gated.matches("nvf_rtgi_physical(").count(), 2);
+    // The reflection pairing (#5367, made after the hook where the run has a cube) finds its
+    // anchor untouched by the hook and leaves the hook's lines.
+    let paired = crate::lights::reflection_gate::physical_pair_patched(&hooked).expect("the reflection pairing applies after the physical hook");
+    assert_eq!(paired.matches("nvf_rtgi_physical(").count(), 2);
 }
 
 #[test]
@@ -563,86 +566,6 @@ fn a_missing_or_doubled_physical_line_leaves_the_source_alone() {
     let (display, _) = hooked();
     assert!(physical_hook_patched(&display).is_none(), "not on the display-value sum");
     assert!(hook_patched(&input).is_none(), "nor the display hook on the physical loop");
-}
-
-/// `pbr_functions` as lights.rs has it under Physical lighting with the reflection gate before
-/// the gated physical hook (the physical light loop, the sun visibility's hook, the ambient
-/// occlusion's physical hook), after it, and after the gate (what the game stores).
-fn physically_gated_hooked() -> (String, String, String) {
-    let before = physically_before();
-    let hooked = physical_gated_hook_patched(&before).expect("the gated physical RTGI volume hook applies");
-    let gated = crate::lights::reflection_gate::gate_patched(&hooked).expect("the reflection gate applies after the gated physical hook");
-    (before, hooked, gated)
-}
-
-/// Under Physical lighting with the reflection gate (authored reflections on): undone, the hook
-/// gives back its input; it replaces the flat ambient's line alone, kept word for word without
-/// the def, and leaves the cube's diffuse line as it is (the gate gives the flat ambient to every
-/// fragment of a world view, an authored material reading the cube as well, #5131); the gate
-/// applies after it, takes the cubeless view's line out, and gives the same text as the hook made
-/// after the gate; with the def off the composed text is the gated text without the hook; with it
-/// one line goes through `nvf_rtgi_physical`, under no environment-map condition; the specular
-/// line is untouched; F8's views come at the end.
-#[test]
-fn the_gated_physical_hook_applies_and_each_variant_resolves() {
-    use crate::lights::reflection_gate::{gate_patched, ungated_blocks};
-    let (input, hooked, gated) = physically_gated_hooked();
-    assert_ne!(input, hooked);
-    let back = PHYSICAL_GATED_HOOK_EDITS.iter().fold(hooked.clone(), |text, (line, hooked)| text.replacen(hooked, line, 1));
-    assert_eq!(back, input);
-    assert!(PHYSICAL_FLAT_LINE_HOOKED.starts_with(&format!("            @if(!NVF_RTGI_VOLUME)\n{PHYSICAL_FLAT_LINE}")), "kept word for word");
-    assert!(PHYSICAL_GATED_HOOK_EDITS.contains(&(PHYSICAL_FLAT_LINE, PHYSICAL_FLAT_LINE_HOOKED)));
-    assert!(!PHYSICAL_GATED_HOOK_EDITS.iter().any(|(line, _)| *line == PHYSICAL_DIFFUSE_LINE), "the cube's line runs with the flat ambient behind the gate");
-    for (_, added) in PHYSICAL_GATED_HOOK_EDITS {
-        assert_eq!(hooked.matches(added).count(), 1, "{added:?}");
-        assert!(!added.contains("ENVIRONMENT_MAP"), "nothing under a condition the gate rewrites: {added:?}");
-    }
-    // The gate: every block behind the opt-in, its anchors untouched, the same text in either
-    // order, and undoing the hook on the stored text gives the gate's text without it.
-    let stock = gate_patched(&input).expect("the reflection gate applies without the hook");
-    assert!(ungated_blocks(&gated).is_empty());
-    assert_eq!(physical_gated_hook_patched(&stock).as_deref(), Some(gated.as_str()), "the hook made after the gate");
-    let undone = PHYSICAL_GATED_HOOK_EDITS.iter().fold(gated.clone(), |text, (line, hooked)| text.replacen(hooked, line, 1));
-    assert_eq!(undone, stock);
-    assert_eq!(gated.matches(CUBELESS_LINE).count(), 0, "the gate takes the cubeless view's line out");
-    assert_eq!(gated.matches("indirect_light += environment_light.specular * nvf_ibl_spec_ao;").count(), 1, "the specular line is not touched");
-    assert!(!gated.contains("nvf_rtgi_light("), "no display-value light");
-    for sun in [false, true] {
-        let known = [("NVF_SUN_VISIBILITY", sun)];
-        let with = |rtgi: bool| resolve_known(&gated, &[known[0], (RTGI_VOLUME_DEF, rtgi)]);
-        let off = with(false);
-        assert_eq!(code_lines(&off), code_lines(&resolve_known(&stock, &known)), "sun {sun}: the gated text without the def");
-        assert!(!code(&off).contains("nvf_rtgi"));
-        let on = with(true);
-        assert!(balanced(&on));
-        let lighting = block_after(&on, "fn nvf_apply_pbr_lighting(");
-        assert_eq!(lighting.matches(PHYSICAL_FLAT_LINE.trim()).count(), 0, "sun {sun}: the flat ambient's line replaced");
-        assert_eq!(lighting.matches(PHYSICAL_DIFFUSE_LINE.trim()).count(), 1, "sun {sun}: the cube's line as it is");
-        assert_eq!(lighting.matches("nvf_rtgi_physical(").count(), 1, "sun {sun}: one bounce line");
-        // The flat ambient's line, in the world view's weights, under no environment-map condition.
-        let world = block_after(lighting, "    if nvf_display {\n        let nvf_w = ");
-        assert!(!world.contains("ENVIRONMENT_MAP"), "sun {sun}: every fragment of a world view takes it");
-        assert_eq!(world.matches("indirect_light = indirect_light * nvf_w.x + nvf_rtgi_physical(diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6), diffuse_color * (diffuse_occlusion * nvf_w.x), vec3(1.0),").count(), 1, "sun {sun}");
-        let at = |s: &str| world.find(s).unwrap_or_else(|| panic!("{s}"));
-        assert!(at("let nvf_ambient_lin = ") < at("nvf_rtgi_physical(diffuse_color * nvf_ambient_lin"));
-        let post = block_after(&on, "fn main_pass_post_lighting_processing(");
-        assert_eq!(post.matches("output_color = nvf_rtgi_view(output_color);").count(), 1, "sun {sun}: one view");
-        let at = |s: &str| post.find(s).unwrap_or_else(|| panic!("{s}"));
-        assert!(at("output_color = nvf_rtgi_view(output_color);") < at("output_color = premultiply_alpha("));
-    }
-}
-
-#[test]
-fn a_missing_or_doubled_gated_physical_line_leaves_the_source_alone() {
-    let (input, _, _) = physically_gated_hooked();
-    for (line, _) in PHYSICAL_GATED_HOOK_EDITS {
-        assert_eq!(input.matches(line).count(), 1, "{line:?}");
-        assert!(physical_gated_hook_patched(&input.replacen(line, "", 1)).is_none(), "missing {line:?}");
-        assert!(physical_gated_hook_patched(&format!("{input}{line}")).is_none(), "twice {line:?}");
-    }
-    assert!(physical_gated_hook_patched(&vendored("pbr_functions.wesl")).is_none(), "not without the physical light loop");
-    let (display, _) = hooked();
-    assert!(physical_gated_hook_patched(&display).is_none(), "not on the display-value sum");
 }
 
 // ---------------------------------------------------------------------------------------

@@ -481,6 +481,11 @@ pub(crate) fn add_rows(app: &mut App, group: &'static str) {
             slider: None,
         },
     );
+    // All three are read once at the start ([`set`], the run's [`choice`]): a change takes effect
+    // at the next start, as their notes say.
+    for key in [BOUNCE_KEY, LOOK_KEY, LAMP_SHADOWS_KEY] {
+        nvf_play::settings::set_applies_at_start(app, key);
+    }
     set_disabled_status(app, BOUNCE_KEY, |w| refused_status(answer(Feature::Bounce), bounce_on(w)));
     set_note_now(app, BOUNCE_KEY, |w| refused_note(answer(Feature::Bounce), bounce_on(w)));
     add_choice_list(
@@ -809,6 +814,7 @@ mod tests {
             assert!(row.note.chars().count() <= 200 && row.note.len() <= nvf_play::settings::NOTE_BUDGET, "{key}: {} characters", row.note.len());
             assert!(!row.note.contains("--"), "{key}: no switch in the note");
             assert!(row.note.ends_with("Takes effect at the next start.") || row.note.contains("Takes effect at the next start. "), "{key}: read at the start, as the note says");
+            assert!(s.applies_at_start(key), "{key}: marked as read at the start");
             // A switch but the look, which is a list.
             assert_eq!(s.choices(i).is_some(), key == LOOK_KEY, "{key}: a list only for the look");
         }

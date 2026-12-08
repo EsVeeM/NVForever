@@ -112,8 +112,11 @@ bitflags::bitflags! {
         const NVF_RTGI_VOLUME                  = 1 << 20;
         // NVForever skin colour: bindings 51-52 ([`NvfSkinAlbedoBindings`]).
         const NVF_SKIN_ALBEDO                  = 1 << 21;
-        // NVForever RT effects: bindings 53-56 ([`NvfRtEffectsBindings`]).
-        const NVF_RT_EFFECTS                   = 1 << 22;
+        // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55 ([`NvfAerialLutBindings`]).
+        const NVF_AERIAL_LUT                   = 1 << 22;
+        // NVForever RT effects: bindings 58-61 ([`NvfRtEffectsBindings`]). Bit 24 by the slot
+        // table (#6214); 23 is held for #5963.
+        const NVF_RT_EFFECTS                   = 1 << 24;
     }
 }
 
@@ -169,6 +172,7 @@ pub struct NvfSunVisibilityBindings {
 pub struct NvfAmbientOcclusionBindings {
     pub uniform: Buffer,
     pub texture: TextureView,
+    pub bent_normal: TextureView,
 }
 
 /// NVForever RTGI volume (2026-11-25, engine/vendor/README.md): what a view's mesh view bind
@@ -191,9 +195,9 @@ pub struct NvfRtgiVolumeBindings {
 
 /// NVForever RT effects (2026-11-27, engine/vendor/README.md): what a view's mesh view bind
 /// group holds for the ray-traced effects of a room (nvforever `rt_shadows`, #3009 RT look),
-/// at bindings 53 (a top level acceleration structure), 54 (a uniform: the view's lamp
-/// slots), 55 (the slots' visibility of the view's RT pass, an unfilterable float 2D texture,
-/// half resolution) and 56 (that pass's own view distances, an unfilterable float 2D texture),
+/// at bindings 58 (a top level acceleration structure), 59 (a uniform: the view's lamp
+/// slots), 60 (the slots' visibility of the view's RT pass, an unfilterable float 2D texture,
+/// half resolution) and 61 (that pass's own view distances, an unfilterable float 2D texture),
 /// all seen by the fragment stage alone (2026-11-27, slice S1b). A view with it gets
 /// [`MeshPipelineViewLayoutKey::NVF_RT_EFFECTS`] and those bindings, and its pipelines
 /// `MeshPipelineKey::NVF_RT_EFFECTS`; the mesh pipeline pushes no shader def for them: the
@@ -281,6 +285,15 @@ impl<P: bevy_render::render_phase::CachedRenderPipelinePhaseItem> bevy_render::r
 pub struct NvfSkinAlbedoBindings {
     pub texture: TextureView,
     pub spec: TextureView,
+}
+
+/// NVForever patch (#6073), physical aerial perspective LUT (nvforever `physical_aerial.rs`):
+/// bindings 53 (uniform), 54 (32×16×32 filterable float 3D LUT) and 55 (filtering sampler).
+#[derive(Component, Clone)]
+pub struct NvfAerialLutBindings {
+    pub uniform: Buffer,
+    pub texture: TextureView,
+    pub sampler: Sampler,
 }
 
 impl MeshPipelineViewLayoutKey {
@@ -381,6 +394,10 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         // NVForever skin colour.
         if value.contains(MeshPipelineKey::NVF_SKIN_ALBEDO) {
             result |= MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO;
+        }
+        // NVForever patch (#6073), physical aerial perspective LUT.
+        if value.contains(MeshPipelineKey::NVF_AERIAL_LUT) {
+            result |= MeshPipelineViewLayoutKey::NVF_AERIAL_LUT;
         }
         // NVForever RT effects.
         if value.contains(MeshPipelineKey::NVF_RT_EFFECTS) {
@@ -500,7 +517,7 @@ pub fn nvf_rtgi_layout_entries(
 }
 
 /// NVForever RT effects: the mesh view layout's entries for [`NvfRtEffectsBindings`] under
-/// `layout_key` (binding, entry): 53-56 with [`MeshPipelineViewLayoutKey::NVF_RT_EFFECTS`],
+/// `layout_key` (binding, entry): 58-61 with [`MeshPipelineViewLayoutKey::NVF_RT_EFFECTS`],
 /// none without. Fragment stage only: the vertex stage's buffer and structure counts stay
 /// upstream's.
 pub fn nvf_rt_effects_layout_entries(
@@ -510,15 +527,15 @@ pub fn nvf_rt_effects_layout_entries(
         return Vec::new();
     }
     vec![
-        (53, acceleration_structure().visibility(ShaderStages::FRAGMENT)),
-        (54, uniform_buffer_sized(false, None).visibility(ShaderStages::FRAGMENT)),
+        (58, acceleration_structure().visibility(ShaderStages::FRAGMENT)),
+        (59, uniform_buffer_sized(false, None).visibility(ShaderStages::FRAGMENT)),
         (
-            55,
+            60,
             texture_2d(TextureSampleType::Float { filterable: false })
                 .visibility(ShaderStages::FRAGMENT),
         ),
         (
-            56,
+            61,
             texture_2d(TextureSampleType::Float { filterable: false })
                 .visibility(ShaderStages::FRAGMENT),
         ),
@@ -800,6 +817,10 @@ fn layout_entries(
                 44,
                 texture_2d(TextureSampleType::Float { filterable: false }),
             ),
+            (
+                56,
+                texture_2d(TextureSampleType::Float { filterable: false }),
+            ),
         ));
     }
     // NVForever RTGI volume ([`NvfRtgiVolumeBindings`]).
@@ -817,6 +838,17 @@ fn layout_entries(
                 52,
                 texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
             ),
+        ));
+    }
+    // NVForever patch (#6073), physical aerial perspective LUT ([`NvfAerialLutBindings`]).
+    if layout_key.contains(MeshPipelineViewLayoutKey::NVF_AERIAL_LUT) {
+        entries = entries.extend_with_indices((
+            (53, uniform_buffer_sized(false, None)),
+            (
+                54,
+                texture_3d(TextureSampleType::Float { filterable: true }),
+            ),
+            (55, sampler(SamplerBindingType::Filtering)),
         ));
     }
     // NVForever RT effects ([`NvfRtEffectsBindings`]).
@@ -1000,6 +1032,8 @@ pub fn prepare_mesh_view_bind_groups(
             Option<&NvfRtgiVolumeBindings>,
             // NVForever skin colour.
             Option<&NvfSkinAlbedoBindings>,
+            // NVForever patch (#6073), physical aerial perspective LUT.
+            Option<&NvfAerialLutBindings>,
             // NVForever RT effects.
             Option<&NvfRtEffectsBindings>,
         ),
@@ -1079,6 +1113,7 @@ pub fn prepare_mesh_view_bind_groups(
                 nvf_ambient_occlusion,
                 nvf_rtgi_volume,
                 nvf_skin_albedo,
+                nvf_aerial_lut, // NVForever patch (#6073)
                 nvf_rt_effects,
             ),
             has_atmosphere,
@@ -1299,8 +1334,11 @@ pub fn prepare_mesh_view_bind_groups(
             // `MeshPipelineKey::NVF_AMBIENT_OCCLUSION`.
             if let Some(ao) = nvf_ambient_occlusion {
                 layout_key |= MeshPipelineViewLayoutKey::NVF_AMBIENT_OCCLUSION;
-                entries = entries
-                    .extend_with_indices(((43, ao.uniform.as_entire_binding()), (44, &ao.texture)));
+                entries = entries.extend_with_indices((
+                    (43, ao.uniform.as_entire_binding()),
+                    (44, &ao.texture),
+                    (56, &ao.bent_normal),
+                ));
             }
 
             // NVForever RTGI volume: present exactly when `check_views_need_specialization`
@@ -1329,10 +1367,20 @@ pub fn prepare_mesh_view_bind_groups(
                 NVF_RT_EFFECTS_VIEW_BIND_GROUPS.fetch_add(1, Ordering::Relaxed);
                 layout_key |= MeshPipelineViewLayoutKey::NVF_RT_EFFECTS;
                 entries = entries.extend_with_indices((
-                    (53, rt.tlas.as_binding()),
-                    (54, rt.uniform.as_entire_binding()),
-                    (55, &rt.visibility),
-                    (56, &rt.depth),
+                    (58, rt.tlas.as_binding()),
+                    (59, rt.uniform.as_entire_binding()),
+                    (60, &rt.visibility),
+                    (61, &rt.depth),
+                ));
+            }
+
+            // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55.
+            if let Some(aerial) = nvf_aerial_lut {
+                layout_key |= MeshPipelineViewLayoutKey::NVF_AERIAL_LUT;
+                entries = entries.extend_with_indices((
+                    (53, aerial.uniform.as_entire_binding()),
+                    (54, &aerial.texture),
+                    (55, &aerial.sampler),
                 ));
             }
 

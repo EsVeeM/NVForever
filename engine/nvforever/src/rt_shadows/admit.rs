@@ -17,7 +17,7 @@ pub(crate) struct RtCounts {
     pub(crate) storage: u32,
     pub(crate) uniforms: u32,
     pub(crate) structures: u32,
-    /// Sampled textures (since slice S1b the view's group holds two more: 55-56).
+    /// Sampled textures (since slice S1b the view's group holds two more: 60-61).
     pub(crate) textures: u32,
 }
 
@@ -148,7 +148,7 @@ pub(crate) fn fragment_totals(device: &RenderDevice, layouts: &MeshPipelineViewL
     .collect()
 }
 
-/// The RT bindings alone (bindings 53-56), as the vendored layout makes them.
+/// The RT bindings alone (bindings 58-61), as the vendored layout makes them.
 #[cfg(test)]
 pub(crate) fn rt_bindings() -> RtCounts {
     let entries: Vec<BindGroupLayoutEntry> = bevy::pbr::nvf_rt_effects_layout_entries(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS).into_iter().map(|(b, e)| e.build(b, ShaderStages::FRAGMENT)).collect();

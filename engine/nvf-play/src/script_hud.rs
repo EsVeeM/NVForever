@@ -24,7 +24,7 @@
 //!   (`PlayState::Menu`, `script::hold_player`), and script time stops (the runtime's
 //!   `Game::menu`).
 //! - **Subtitles**: the dialogue lines being said (`Game::speech`), bottom centre, the
-//!   text alone on screen and "Speaker: text" in the log, one response of the INFO at a time in response-number order, each
+//!   text alone on screen and "Speaker: text" in the log, one response of the INFO at a time in stored order (#6461), each
 //!   for as long as it lasts (`crate::voice::speech_response`: its voice file's length,
 //!   or the length fitted to its text without one). The response being said in the
 //!   conversation with the player (`Game::dialogue`, `crate::dialogue::subtitle`) is in
@@ -446,13 +446,18 @@ pub fn menu_keys(
     mut panel: ResMut<MessagePanel>,
     mut script: ResMut<ScriptState>,
     creator: Option<Res<crate::creator::CreatorData>>,
+    taken: Option<ResMut<crate::pipboy::KeysTaken>>,
     (tile_click, tiles): (Option<ResMut<crate::tiles::input::MessageClick>>, Option<Res<crate::tiles::vanilla::TileMenus>>),
 ) {
     let keys = keys.snapshot();
     use KeyCode::*;
     // A click on the box drawn from its tiles (T15a, `crate::tiles::input`), taken.
     let tile_click = tile_click.and_then(|mut c| c.0.take());
-    let Some(code) = script.rt.as_ref().and_then(|rt| rt.game.menu) else { return };
+    let Some(game) = script.rt.as_ref().map(|rt| &rt.game) else { return };
+    let Some(code) = game.menu else { return };
+    if let Some(mut taken) = taken.filter(|_| game.pipboy_under_message().is_some()) {
+        taken.hold_for_message();
+    }
     if !crate::script::is_script_menu(code) {
         return;
     }

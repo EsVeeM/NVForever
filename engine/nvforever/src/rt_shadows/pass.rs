@@ -188,7 +188,7 @@ impl PassPipeline {
     }
 }
 
-/// The pass's two textures at a size, with the views the main pass binds (55, 56).
+/// The pass's two textures at a size, with the views the main pass binds (60, 61).
 pub(crate) struct Targets {
     pub(crate) size: UVec2,
     pub(crate) half_contact: bool,

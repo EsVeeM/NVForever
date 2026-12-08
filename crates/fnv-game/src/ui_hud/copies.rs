@@ -117,7 +117,7 @@ fn find(ui: &Ui, path: &str) -> Option<TileId> {
 }
 
 #[inline]
-fn find_under(ui: &Ui, parent: TileId, path: &str) -> Option<TileId> {
+pub(super) fn find_under(ui: &Ui, parent: TileId, path: &str) -> Option<TileId> {
     ui.find_child_path(parent, path).filter(|id| ui.tile(*id).get("_NVFHudTemplate").is_some())
 }
 
@@ -317,7 +317,7 @@ pub(super) fn radiation_pointer_x(rads: f64) -> f64 {
 fn write_prompt(ui: &mut Ui, root: TileId, shown: Shown, input: &Frame) {
     let prompt = input.prompt.as_ref().filter(|_| shown.info);
     let on = prompt.is_some();
-    if let Some(info) = ui.find_child_path(root, "Info") {
+    if let Some(info) = super::find_info(ui, root) {
         if let Some(prompt) = prompt {
             for (path, text) in [
                 ("justify_right_text:0", prompt.value.as_str()),

@@ -163,7 +163,7 @@ fn counts_take_the_fragment_stages_buffers_and_structures() {
 fn the_rt_bindings_are_one_structure_and_one_uniform_in_the_fragment_stage() {
     assert_eq!(rt_bindings(), RtCounts { storage: 0, uniforms: 1, structures: 1, textures: 2 }, "and since S1b the visibility and its distances");
     let entries = nvf_rt_effects_layout_entries(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS);
-    assert_eq!(entries.iter().map(|e| e.0).collect::<Vec<_>>(), [53, 54, 55, 56]);
+    assert_eq!(entries.iter().map(|e| e.0).collect::<Vec<_>>(), [58, 59, 60, 61]);
     for (b, e) in entries {
         assert_eq!(e.build(b, ShaderStages::VERTEX_FRAGMENT).visibility, ShaderStages::FRAGMENT, "binding {b}: the vertex stage's counts stay upstream's");
     }
@@ -384,8 +384,9 @@ fn only_the_world_camera_passes_the_extractions_filter() {
 /// The RT bit is the last flag, below the packed fields, and the bounce volume's keeps its place.
 #[test]
 fn the_rt_bit_is_the_last_flag_and_the_packed_fields_hold() {
-    assert_eq!(MeshPipelineKey::NVF_RT_EFFECTS.bits(), 1 << 32);
-    assert_eq!(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS.bits(), 1 << 22);
+    // Bit 34 and layout bit 24 by the slot table (#6214): 33 and 23 are held for #5963.
+    assert_eq!(MeshPipelineKey::NVF_RT_EFFECTS.bits(), 1 << 34);
+    assert_eq!(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS.bits(), 1 << 24);
     let skin = MeshPipelineViewLayoutKey::from(MeshPipelineKey::NVF_SKIN_ALBEDO);
     assert_eq!(MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO.bits(), 1 << 21);
     assert!(skin.contains(MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO));

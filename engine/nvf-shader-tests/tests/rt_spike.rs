@@ -8,9 +8,9 @@ mod support;
 use support::{Compiled, Compiler};
 
 const NIF: &str = "nvf_assets/nif_material.wesl";
-/// The view's top level structure, group 0 binding 53 (vendored bevy_pbr
+/// The view's top level structure, group 0 binding 58 (vendored bevy_pbr
 /// `NvfRtEffectsBindings`).
-const TLAS: (u32, u32) = (0, 53);
+const TLAS: (u32, u32) = (0, 58);
 
 /// Whether Naga reports static fragment usage of the global at `group`, `binding`.
 fn fragment_reads(compiled: &Compiled, (group, binding): (u32, u32)) -> bool {
