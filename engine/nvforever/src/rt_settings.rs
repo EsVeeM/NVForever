@@ -204,6 +204,9 @@ pub(crate) fn add_rows(app: &mut App, group: &'static str) {
             slider: None,
         },
     );
+    // Read once at the start ([`set`], the run's [`choice`]): a change takes effect at the next
+    // start, as the note says.
+    nvf_play::settings::set_applies_at_start(app, BOUNCE_KEY);
     set_disabled_status(app, BOUNCE_KEY, |w| refused_status(answer(), bounce_on(w)));
     set_note_now(app, BOUNCE_KEY, |w| refused_note(answer(), bounce_on(w)));
 }
@@ -342,6 +345,7 @@ mod tests {
         assert!(row.note.chars().count() <= 200 && row.note.len() <= nvf_play::settings::NOTE_BUDGET, "{} characters", row.note.len());
         assert!(!row.note.contains("--"), "no switch in the note");
         assert!(row.note.ends_with("Takes effect at the next start."), "read at the start, as the note says");
+        assert!(s.applies_at_start(BOUNCE_KEY), "marked as read at the start");
         assert!(s.choices(i).is_none(), "a switch");
         // What the note says holds in both lightings: the entry is not made under Physical
         // lighting, which the note says.

@@ -4735,7 +4735,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "smooth-terrain", "subsurface-scattering"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "smooth-terrain", "subsurface-scattering"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from
