@@ -397,7 +397,9 @@ fn glow_mask_supported(is_glow_map: bool, probe: TextureProbe) -> bool {
 }
 
 fn texture_probe(bytes: &[u8]) -> TextureProbe {
-    let Ok(dds) = Dds::parse(bytes) else { return TextureProbe::Missing };
+    // A PNG stored under a .dds name is converted first, as main's texture_look does (#6272).
+    let Ok(bytes) = fnv_dds::normalize_dds(bytes) else { return TextureProbe::Missing };
+    let Ok(dds) = Dds::parse(&bytes) else { return TextureProbe::Missing };
     if matches!(dds.format, Format::Bc4U | Format::Bc4S | Format::Bc5U | Format::Bc5S | Format::Bc7) {
         return TextureProbe::Unsupported;
     }
