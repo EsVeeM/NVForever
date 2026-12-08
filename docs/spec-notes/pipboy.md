@@ -593,6 +593,27 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
 
 ### 5.1 STATS
 
+NVForever capture (2026-12-03, 1280 × 720, screen mode): on the 255-plugin
+TTW profile with Vanilla UI Plus and Pip-Boy UI Tweaks, the page buttons
+overlapped the Stats figures and the Items carry-weight value.
+
+[documented: Vanilla UI Plus 9.48, `menus/main/stats_menu.xml` and
+`menus/main/inventory_menu.xml` in the versioned archive] The mod supplies
+its own Stats and Items headings. The Stats XML's `stats_hp_info` describes its
+sizing test as “Widest possible value: HP 333/333”. The changelog says it “Resized the heading
+stat cards at the Pip-Boy Stat and Item menus.” The XML and changelog were the
+sources for the mod layout.
+[Version 9.48 archive](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+and [changelog](https://www.moddb.com/mods/vanilla-ui-plus/news/vanilla-ui-plus-changelog).
+
+[design] The NVForever screen shell keeps its page buttons and matching
+hitboxes on the heading rule (`foot = MAIN.min.y + THICK`) for stock Stats,
+Items and Data pages so they look unchanged. Only when visible heading text
+actually intersects those on-the-line boxes (such as modded heading cards or
+long carry-weight values) does it lift the buttons and hitboxes above the
+heading rule with the tab's vertical padding as clearance (`foot = MAIN.min.y -
+TAB_VERBUF`), capping button height to the canvas top margin.
+
 Implementation: `pipboy/stats/mod.rs` (layout, keys, pointer, test aid), `model.rs` (the
 words and rules), `read.rs` (the records and the player's figures). Sources:
 `menus\main\stats_menu.xml` and the prefabs it includes (`list_box.xml`,
@@ -855,10 +876,20 @@ has the children `ListItemText`, `stats_list_template_number` and `stats_list_te
 |---|---|---|
 | `listindex` | 0 to 6 | the row's place |
 | `string` | the name | `Row::name` (AVIF FULL) |
-| `user1` | the value as text, or the template's -1 for none | `Row::value` (`model::whole`). "--" without the scripts' game: a text value keeps it (`fnv_ui::Value::text`) though it compares as 0 (`Value::num`), so a numeric write would lose it |
+| `user1` | the value as text, or the template's initial negative sentinel for none | `Row::value` (`model::whole`). "--" without the scripts' game: a text value keeps it (`fnv_ui::Value::text`) though it compares as 0 (`Value::num`), so a numeric write would lose it |
 | `user0`, `user2` | whether the mark shows, and the mark | `Row::mark` (`model::modified_mark`) |
 | `height` | a height the template gives is kept; otherwise the text's measured height + the row's `_VerticalSpacing`, or 20 where that reads 0 [hypothesis: the prefab's comment; the derived 52 above agrees at one size] | the row's text as measured |
 | `_y` | the height of the rows above | the same |
+
+[design] Restore the row template's initial finite negative no-value marker when
+a row has no display number. Use the stock -1 when the template supplies no such
+marker.
+
+[documented: Vanilla UI Plus 9.48, `menus/main/stats_menu.xml:2428–2459`]
+The mod's `user1` comment says “List item number (-999.99 means don't show)”.
+Its number tile compares `user1` against that marker to decide whether it is
+visible. Only the menu XML was consulted.
+[Version 9.48 archive](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv).
 
 Everything else about a row, the list and the highlight box: the file works this out at run time.
 The hand-built constants are not transplanted. The template gives a row no `id` and no `xup` or
@@ -911,6 +942,17 @@ string rule, LEGAL.md: a word NVForever writes, none taken from the original's s
 What the original does with it: not known; capture.
 
 **What the page needs of `screen()`**, the question menu-xml.md §4.2 leaves open for the Pip-Boy.
+[design] Measure Globals text tiles without an authored width through the
+game-font measurement path before menu updates, including when the stock HUD
+defers its writes. Stats XML can use those samples to position signed modifiers.
+For example, [Vanilla UI Plus 9.48](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+copies the `width` of `child(font1)` into `_VUI+FontW_1` in
+`menus/globals.xml:84–99`. The extra-label expression in
+`menus/main/stats_menu.xml:2475–2487` comments that it sets the modifier
+“to the left of the value for better alignment” and subtracts a spacing
+computed from the selected font's sample [documented: the distributed menu XML].
+Only the menu XML was consulted.
+
 Neither `stats_menu.xml` nor any file it includes reads `screen()`; only `globals.xml` does, for
 `_line_thickness`: 2 on a PC, times `resolutionconverter`. The canvas comes from that file's
 `_pipboy_width` and `_pipboy_height` [observed: by fnvtool bsa extract, every include searched].
@@ -1058,7 +1100,11 @@ found for them.
 Tab 0, the last of #1513, as §5.1.2. Which sub-page: `stats_status_container/user0`, 0 CND, 1 RAD,
 2 EFF, 3 H2O, 4 FOD, 5 SLP; each button's `_selected` and each page's tiles follow it by the file
 [observed: the runs]. The display is left empty. Also on the root: `user1` the meter's value, the
-rads [observed: the runs, 0, then 450; hypothesis: a need's on its own page], `user2` 1000, the maximum;
+rads [observed: the runs, 0, then 450]; `user11`, `user12`, `user13` dehydration, hunger and sleep
+deprivation, which the arrows of H2O, FOD and SLP read (`stats_h20_arrow`, `stats_hunger_arrow`,
+`stats_sleep_arrow`: their track times `StatsMenu/user11`..`user13` over `user2`) [observed:
+`menus\main\stats_menu.xml`, 2026-12-07, #6524; before, a need was written to `user1` on its own
+page and its arrow stayed at 0]; `user2` 1000, the maximum;
 `user3`, `user4`, `user9`, `user10`, `_meter_height` stay the file's.
 
 | Tile and trait | Code writes | From [design] |
@@ -1859,8 +1905,8 @@ Quests where nothing is said:
 |---|---|---|
 | The stations the Pip-Boy receives here (`crate::radio`'s list) | `MM_ListMarkerTemplate` rows under `MM_RadioStationList`, kept by the station's base FormID: `string`, `_selected` (the one playing: filled square), `_ShowEmptyMarker` 0, `_TextAlpha` 255; the list's `_enabled` 1 | The hand-built rows' words and square. Which template the original's code makes the stations from is not known [hypothesis: the marker template, as the playing station's square shows on the original's screenshots]. A click (`UseRecord`) or Enter tunes to the station, or turns the radio off on the one playing, the hand-built page's rule (`use_row`). |
 | The list's scroll | its own (`list::ListView`), as Quests' | The wheel over the page moves it. |
-| The waveform panel | `MM_WaveformRect/visible` 1 on Radio, 0 on the other tabs; `MM_Waveform/visible` 0 | Put right on every pass, as the lists' `visible`. The file's frame draws: its two tick meters and its centre line. `MM_DataRect` is hidden (`visible` 0, `_ItemType` 0). |
-| The trace while the radio plays (`data::WaveScope`) | none: painted over the tiles (`data::trace_over_tiles`), inside `MM_WaveformRect`'s box as laid out, cut to it | The hand-built trace (§5.3), its proportions scaled from the 350 square to the box measured (at 350 exactly the hand-built numbers: the line 5 short and 8 over the middle, 110 high at the loudest), in the hand-built line's colour, above the page's tiles in the Pip-Boy's image, as the hotkey panel over ITEMS (§5.2.1). No flat line of its own: the file's centre line stands under it, and alone while the radio is off. |
+| The waveform panel | `MM_WaveformRect/visible` 1 on Radio, 0 on the other tabs; `MM_Waveform/visible` 0; `MM_WaveformCenterLine/visible` 0 while playing (`Pane::Wave { on: true }`), 1 when off (`on: false`) | Put right on every pass, as the lists' `visible`. The file's frame draws its two tick meters, and its centre line only when the radio is off. `MM_DataRect` is hidden (`visible` 0, `_ItemType` 0). |
+| The trace while the radio plays (`data::WaveScope`) | none: painted over the tiles (`data::trace_over_tiles`), inside `MM_WaveformRect`'s box as laid out, cut to it | The hand-built trace (§5.3), its proportions scaled from the 350 square to the box measured (at 350 exactly the hand-built numbers: the line 5 short and 8 over the middle, 110 high at the loudest), in the hand-built line's colour, above the page's tiles in the Pip-Boy's image, as the hotkey panel over ITEMS (§5.2.1). While the radio plays, `MM_WaveformCenterLine` is hidden so the trace is the single line in the panel; when the radio is off, the file's centre line shows alone. |
 | The hints | A Tune with a controller, none with the keyboard | `tab_buttons`. |
 
 **What the code writes on the World Map** [design]: the model's (`pipboy::data::world_map`,
@@ -2028,8 +2074,10 @@ and hits on the real file; their logs cannot prove pixels, only their shots can.
 on mouseover), which the hand-built page does not draw; the file's own hint rules are not used.
 Radio's waveform: the original animates `MM_Waveform` (which animation, and whether its centre line
 shows under it, is not known); here `MM_Waveform` stays hidden and the hand-built trace is painted
-over the file's frame, its centre line standing under the trace while the radio plays (the
-hand-built panel draws no flat line then). The World Map: the picture is a piece the page paints from
+over the file's frame, while `MM_WaveformCenterLine` is hidden whenever a station plays
+(`Pane::Wave { on: true }`) so the hand-built trace is the single line in the panel (avoiding two
+parallel horizontal lines where the trace's baseline differs from the file line's `y = 166`) and
+shown again when no station plays (`on: false`). The World Map: the picture is a piece the page paints from
 the file's hotrect's traits, outside the tree; the markers are kept, not made every update; the
 arrow and the dotted lines turn by `rotateangle` as the tile painter reads it (radians, clockwise
 with y down, about the file's `rotateaxisx`/`rotateaxisy` [hypothesis: the sense]); the question boxes are

@@ -183,6 +183,15 @@ the bullet and note the ruling in the spec it links to.
   rule otherwise for the old 0.4 drone, or for silence (or ducking) while marking.
   [docs/design/vats-mode.md](design/vats-mode.md) §4.
 
+- **Does a StartCombat order end when the search gives up (#5126)?** [design conflict] Since
+  36771e3f5 (#4990) an actor a script ordered to fight keeps the order after its party's
+  complete searches find nothing, until StopCombat, death, disabling or unloading; its tests
+  require that. The smoke scenario `lost-fighter-two-searches` expects the documented rule,
+  "N complete searches … before dropping out of combat" [documented: GECK wiki Combat
+  Search], for every fight. #4990 itself (Securitrons dropping the order after 1.6 s) needs
+  the order to survive short gaps only. Recommendation: the order ends with the finished
+  searches, and survives everything shorter; then the two tests of 36771e3f5 change.
+
 ## Tier 2: movement and controls feel
 
 - **Harmless authored drops without Allow Falls (#2532).** [design, #2532]
@@ -329,6 +338,24 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **Sound occlusion: off by default, on the Sound tab, and voices muffled too (#6028).**
+  [design] Physics rays muffle placed sounds behind walls, floors and closed doors: up to
+  10.5 dB quieter through a 1 kHz low-pass. It is a new Sound tab row, Sound occlusion,
+  off by default and in no preset. Choices: (a) keep it there, off; (b) turn it on by
+  default; (c) move it to NVF Features (recommended if you count it as a gameplay change:
+  it changes how well you hear enemies behind cover). Lines said at a place are muffled
+  as well (a talking actor in a closed room); say if voices should stay clear instead.
+  The strength (10.5 dB, 1 kHz) is a first guess to tune by ear
+  ([audio §14.8](spec-notes/audio.md)).
+
+- **Quick Loot says "X added" in the corner for every take (#5498).** [design] A take
+  through the Quick Loot box is said as a script's AddItem says it: "Stimpak added" for
+  each stack, or "N items added (M in all)" for four stacks or more in one take. Two
+  player reports (0.9.0) ask for no message: the Quick Loot mod shows none, and many
+  single takes queue messages that stay in the corner for minutes. Ways to go: (a) no
+  message for Quick Loot takes (an ordinary pick-up from the world still says it);
+  (b) one summary per take, as now for four or more; (c) a setting. Until you rule,
+  nothing changes ([Quick Loot](design/quick-loot.md) §3).
 - **Killing soldiers of a side you started a fight with costs karma (#3401).** [design:
   your earlier ask that killing innocents cost karma] A Neutral NPC killed in a fight the
   player started is a murder, −25 karma each (a quarter of `fKarmaModKillingEvilActor`).
@@ -388,6 +415,8 @@ the bullet and note the ruling in the spec it links to.
   stop, overriding repeat counts. This keeps attached chamber effects and pod glow;
   disabling it restores finite-idle fade-out. Review the generalization to other
   effect idles ([idles section 10.1](spec-notes/idles.md#101-chamber-effects-and-external-kf-controllers-2685)).
+  Now held only for idles a script or package asks for: a Securitron's own fidgets
+  (CLAMP, screen-keyed) froze its body when held.
 - **Terrain smoothing: which recipe by default (#2149, #2676).** [design, #2149]
   The default is the contributor's pick from nine variants compared in game and
   screenshots on 2026-11-15, for you to confirm or change: **detail, 4 × 4, bound 8,
@@ -693,7 +722,10 @@ the bullet and note the ruling in the spec it links to.
     rules stay. The race's flag, not the actor's name, says who is a child. Two calls
     of ours: the child flees even before it is hurt (children take no damage, so the "once hurt" rule would never start it), and a
     scripted UseWeapon on a child in a fight no longer draws its weapon either. Observer
-    check 178 asks what the original does. ([combat-ai §12.2](design/combat-ai.md))
+    check 178 asks what the original does. Since 2026-12-05 (#6084, your pick "scripted
+    fights only"): a child fights the target a script's StartCombat gave it, until
+    StopCombat (Fallout 3's birthday party, Butch against the young player).
+    ([combat-ai §12.2](design/combat-ai.md))
 71. **Armour only ever worn has no look on the ground (#2439).** The two floating
     backpacks at the Fort were not the slaves' packs. They are two placed references of
     the Slave Backpack armour (0x0013732C and 0x0013732D), 565 and 913 units up with
@@ -843,15 +875,20 @@ the bullet and note the ruling in the spec it links to.
     In NCR armour on the Legion route, every NCR soldier at Hoover Dam attacked: the
     player's enemy flag with NCRFactionNV (a crime, SetPCEnemyOfFaction) won over the
     friendship the armour's script sets up with ArmorNCRFactionNV, so nobody was fooled.
-    Ours now: such a flag does not count while the actor is also in a faction that is
-    the player's ally or friend (the disguise faction); only sniffers (the rangers, MPs,
+    Ours now, as the original showed at the Mojave Outpost (#6699): the first of an
+    actor's factions in its record's order that is flagged or the player's friend
+    decides. The dam soldiers the smoke test reads list ArmorNCRFactionNV first and are fooled; the Mojave
+    Outpost's gate troopers list NCRFactionNV first and attack a disguised murderer,
+    as they did in the original; only sniffers (the rangers, MPs,
     Captain Graham) within the disguise pulse's 25 ft, about 533 units, and in sight see
     through it, and then a fight they start blows the cover for the dam. A flag on the
     disguise faction itself (a murder seen while disguised) still counts. The soldiers
     it fools take the player for a friend, so a sniffer's alarm (a glimpse or a fight)
-    no longer turns them on the player. If the disguise now seems too
-    forgiving (it fools after any crime but one done in disguise), say so. Observer
-    check 173 asks the original. ([disguises §3, §4](spec-notes/disguises.md))
+    no longer turns them on the player. That answered check 173's question. The
+    dam's pre-battle engineers list NCRFactionNV first, so with smoke `ncr-disguise-dam`'s
+    stand-in flag (SetPCEnemyOfFaction NCRFactionNV) one now turns on the disguised
+    player (marked known there). Whether the Legion route sets that flag, or only lowers
+    the reputation, decides whether that happens in play: say if you have seen it. ([disguises §3, §4](spec-notes/disguises.md))
 
 80. **Scripts cannot disable the player (#2617).** On the Legion route the intake tower
     trigger VHDIntakeTowerLegionaryDespawnScript disables whoever walks in once the

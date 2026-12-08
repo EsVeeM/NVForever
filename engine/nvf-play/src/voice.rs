@@ -54,7 +54,8 @@
 //! - **Through a helmet or a speaker** ([`crate::voice_filter`]): a speaker wearing an
 //!   armour that "modulates voice" (power armour helmets) is heard through the voice
 //!   filter (`voice: playing … through the voice filter`). A talking activator's lines play
-//!   as their files: the intercoms' files are already processed (issue #992).
+//!   through its mild EQ instead, as the original's do (`… through the intercom EQ`; issues
+//!   #992, #4486).
 //!
 //! - **In the room** ([`crate::reverb::for_voice`]): a line heard where it is said goes,
 //!   after the voice filter, into the reverb of the place the listener is in, and its
@@ -98,6 +99,8 @@ use std::time::Instant;
 /// How dialogue voice behaves; insert before the play plugins to change the defaults.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct VoiceSettings {
+    /// Set only by the pilot's silent-voice option. Keep audio off while it is active.
+    pub fast_silent: bool,
     /// Play the sounds (`--no-voice` turns it off; line lengths stay).
     pub play: bool,
     /// Linear volume, 1 = as recorded.
@@ -110,7 +113,7 @@ pub struct VoiceSettings {
 
 impl Default for VoiceSettings {
     fn default() -> Self {
-        VoiceSettings { play: true, volume: 1.0, lengths: std::env::var("NVF_PLAY_VOICE_LENGTHS").map_or(true, |v| v != "0"), reverb: true }
+        VoiceSettings { play: true, volume: 1.0, lengths: std::env::var("NVF_PLAY_VOICE_LENGTHS").map_or(true, |v| v != "0"), reverb: true, fast_silent: false }
     }
 }
 
@@ -354,7 +357,7 @@ fn voice_base(g: &Game, sim: &SimState, speaker: FormId) -> Option<FormId> {
 }
 
 /// Which response (index in record order) of a SayTo or Say line is being said: the
-/// responses follow one another in response-number order (`InfoDef::response_order`),
+/// responses follow one another in stored order (`InfoDef::response_order`, #6461),
 /// each for its length. A line of a conversation between actors is its first response
 /// only (`Speech::conversation`).
 pub fn speech_response(g: &Game, sim: &SimState, s: &Speech) -> usize {
@@ -377,6 +380,10 @@ struct Said {
     place: FormId,
     /// Said through a talking activator: no distance attenuation ([`line_gain`]).
     through: bool,
+    /// Heard through a talking activator's intercom EQ (issue #4486): a line said through
+    /// one, or a conversation held through one (`fnv_game::dialogue::Conversation::through`,
+    /// whose lines are placed on the actor and keep their distance).
+    intercom: bool,
     info: FormId,
     /// Index in record order.
     response: usize,
@@ -399,11 +406,11 @@ struct Said {
 fn said_now(g: &Game, sim: &SimState) -> Vec<Said> {
     let hosts: Vec<FormId> = g.speech.iter().filter(|s| s.remote).map(|s| s.speaker).collect();
     let mut out: Vec<Said> =
-        g.speech.iter().filter(|s| s.remote || !hosts.contains(&s.speaker)).map(|s| Said { speaker: s.speaker, place: s.place(), through: s.through.is_some(), info: s.info, response: speech_response(g, sim, s), remaining: s.remaining, conversation: false, two_d: s.two_d }).collect();
+        g.speech.iter().filter(|s| s.remote || !hosts.contains(&s.speaker)).map(|s| Said { speaker: s.speaker, place: s.place(), through: s.through.is_some(), intercom: s.through.is_some(), info: s.info, response: speech_response(g, sim, s), remaining: s.remaining, conversation: false, two_d: s.two_d }).collect();
     if let Some((c, line)) = g.dialogue.as_ref().and_then(|c| Some((c, c.line.as_ref()?))) {
         let order = g.data.infos.get(&line.info).map(|d| d.response_order()).unwrap_or_default();
         if let Some(&r) = order.get(line.response) {
-            out.push(Said { speaker: c.actor, place: c.actor, through: false, info: line.info, response: r, remaining: line.remaining, conversation: true, two_d: false });
+            out.push(Said { speaker: c.actor, place: c.actor, through: false, intercom: c.through.is_some(), info: line.info, response: r, remaining: line.remaining, conversation: true, two_d: false });
         }
     }
     out
@@ -552,7 +559,7 @@ fn play(
     (mut effects, mut by_actors): (MessageWriter<PlaySound>, MessageWriter<ActorSound>),
     (sfx, sfx_settings): (Option<Res<crate::sfx::Sfx>>, Option<Res<crate::sfx::SfxSettings>>),
     mut cut_sounds: Option<ResMut<Assets<Panned<PcmSound>>>>,
-    (mut cover, second): (Option<ResMut<crate::sound_cover::SoundCover>>, Option<Res<SecondListener>>),
+    (mut cover, second, mut occlusion): (Option<ResMut<crate::sound_cover::SoundCover>>, Option<Res<SecondListener>>, Option<ResMut<crate::occlusion::Occlusion>>),
 ) {
     let (player, second) = (player.as_deref(), second.as_deref());
     let st = &mut *state;
@@ -580,6 +587,13 @@ fn play(
     for (speaker, p) in st.playing.iter() {
         if let Some(pan) = &p.pan {
             pan.set(placed_gains(&sim, player, second, p.place, p.through));
+            // Muffled by what stands between (crate::occlusion); not a line said through a
+            // talking activator, heard from its speaker.
+            if let (Some(o), Some(pl), false) = (occlusion.as_deref_mut(), player, p.through) {
+                if let Some((at, _)) = hearing(&sim, pl, p.place) {
+                    o.track(pan, at);
+                }
+            }
             // Heard at the listener while it plays, by the voice's fall-off
             // (`crate::sound_cover`); a held line makes no sound.
             let heard = player.filter(|_| p.entity.is_some() && !p.held && now < p.ends_at && *speaker != FormId::PLAYER_REF).and_then(|pl| hearing(&sim, pl, p.place));
@@ -592,7 +606,10 @@ fn play(
     // moves on by the time held, and both go on together.
     for (speaker, p) in st.playing.iter_mut() {
         // The companion wheel's reply goes on behind it (`fnv_game::companion_wheel`).
-        let hold = if g.line_goes_on_in_menu(*speaker) { paused.0 } else { line_held(p.conversation, paused.0, g.in_menu(), g.menu.is_some()) };
+        // A co-op game where another player is in play: the scripts tick under this player's
+        // menu (`script.rs`), so the lines go on with them.
+        let pause = paused.0 && !g.world_runs_in_menu;
+        let hold = if g.line_goes_on_in_menu(*speaker) { pause } else { line_held(p.conversation, pause, g.time_held(), g.menu.is_some()) };
         if hold {
             p.ends_at += time.delta_secs_f64();
             p.held_secs += time.delta_secs_f64();
@@ -660,6 +677,9 @@ fn play(
             _ => None,
         };
         let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, second, s.place, s.through)));
+        if let (Some(pan), Some(Some((at, _))), Some(o), false) = (&pan, heard, occlusion.as_deref_mut(), s.through) {
+            o.track(pan, at);
+        }
         // A response with a sound of its own plays it instead of the voice (creatures'
         // and robots' combat lines; docs/spec-notes/combat-dialogue.md §3).
         let own_sound = g.data.infos.get(&s.info).and_then(|d| d.responses.get(k)).and_then(|r| r.sound);
@@ -718,6 +738,8 @@ fn play(
                 // Said through a helmet or a speaker: the voice filter (crate::voice_filter).
                 // The player's tweak leaves voices unfiltered [design: docs/design/tweaks.md].
                 let filtered = !g.tweaks.no_voice_filter && crate::voice_filter::speaker_filtered(&sim, s.speaker);
+                // Said through an intercom: its mild EQ (crate::voice_filter, #4486).
+                let intercom = !filtered && s.intercom;
                 // Said at a place: into the listener's room, cut at the line's end.
                 let room = sfx.as_ref().and_then(|x| x.room_reverb);
                 let reverb_on = sfx_settings.as_ref().is_some_and(|x| x.reverb);
@@ -727,7 +749,7 @@ fn play(
                     (true, Some((pcm, ..)), Some(cut_sounds)) => {
                         let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.volume.max(0.0)));
                         let pan = pan.clone().unwrap_or_else(|| Pan::new([1.0, 1.0]));
-                        let handle = cut_sounds.add(Panned { voice_filter: filtered, reverb, ..Panned::new(pcm.clone(), pan) });
+                        let handle = cut_sounds.add(Panned { voice_filter: filtered, intercom_eq: intercom, reverb, ..Panned::new(pcm.clone(), pan) });
                         Some(commands.spawn((AudioPlayer::<Panned<PcmSound>>(handle), playback, VoiceSound, SoundCategory::Voice)).id())
                     }
                     _ => match (settings.play, sounds.as_mut(), bank.read(path).and_then(|b| crate::sfx::checked(path, b))) {
@@ -736,10 +758,10 @@ fn play(
                             let volume = Volume::Linear(settings.volume.max(0.0));
                             let playback = PlaybackSettings::DESPAWN.with_volume(volume);
                             // The conversation's line, filtered, at both ears whole.
-                            let pan = pan.clone().or_else(|| filtered.then(|| Pan::new([1.0, 1.0])));
+                            let pan = pan.clone().or_else(|| (filtered || intercom).then(|| Pan::new([1.0, 1.0])));
                             match (&pan, panned.as_mut()) {
                                 (Some(pan), Some(panned)) => {
-                                    let handle = panned.add(Panned { voice_filter: filtered, reverb, ..Panned::new(source, pan.clone()) });
+                                    let handle = panned.add(Panned { voice_filter: filtered, intercom_eq: intercom, reverb, ..Panned::new(source, pan.clone()) });
                                     Some(commands.spawn((AudioPlayer::<Panned<AudioSource>>(handle), playback, VoiceSound, SoundCategory::Voice)).id())
                                 }
                                 _ => Some(commands.spawn((AudioPlayer::new(assets.add(source)), playback, VoiceSound, SoundCategory::Voice)).id()),
@@ -766,7 +788,13 @@ fn play(
                     (None, None) => " [silent: voice playback is off]".to_string(),
                     (None, Some(_)) => String::new(),
                 };
-                let filter = if filtered { " through the voice filter" } else { "" };
+                let filter = if filtered {
+                    " through the voice filter"
+                } else if intercom {
+                    " through the intercom EQ"
+                } else {
+                    ""
+                };
                 info!("voice: playing {path} ({seconds:.2} s) {who} line {} response {number}{place}{filter}{silent}", g.data.name(s.info));
                 if let Some(r) = reverb {
                     info!("voice: {who} line {} response {number} in the room's reverb: {} (send {:.2}, cut at its end)", g.data.name(s.info), r.preset.name, r.send);
@@ -817,7 +845,10 @@ impl Plugin for VoicePlugin {
                 note: "On: lines are spoken. Off: they are silent from the next line on, and still last as long as their sound.",
                 switches: "--no-voice",
                 get: |w| w.resource::<VoiceSettings>().play,
-                set: |w, on| w.resource_mut::<VoiceSettings>().play = on,
+                set: |w, on| {
+                    let mut settings = w.resource_mut::<VoiceSettings>();
+                    settings.play = on && !settings.fast_silent;
+                },
                 slider: None,
             },
         );
