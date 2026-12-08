@@ -493,8 +493,9 @@ fn batch_four_answers() {
     ] {
         assert_eq!(n(&mut g, call), want, "{call}");
     }
-    assert_eq!(n(&mut g, "ar_Size (PlayerREF.GetEligiblePerksEx PlayerREF)"), 0.0);
-    assert_eq!(n(&mut g, "ar_Size (NpcRef.GetActorCoverInfo)"), 0.0);
+    // The fixture has no PERK records, so the eligible perk list is empty.
+    assert_eq!(n(&mut g, "ar_Size (PlayerREF.GetEligiblePerksEx 0)"), 0.0);
+    assert_eq!(n(&mut g, "ar_Size (NpcRef.GetActorCoverInfo)"), 5.0);
 }
 
 // ---- #2326, batch 5: JIP ----
@@ -516,6 +517,17 @@ fn batch_five_answers() {
     for call in ["SetWindSpeedMult 1", "ResetClouds", "NpcRef.ToggleNoZPosReset 0", "SuppressQuestMessages", "EnableImprovedRecipeMenu"] {
         assert_eq!(n(&mut g, call), 0.0, "{call}");
     }
+}
+
+#[test]
+fn enable_improved_recipe_menu_defaults_false_and_sets_session_flag() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(!g.improved_recipe_menu(), "vanilla default must be false");
+    assert_eq!(n(&mut g, "EnableImprovedRecipeMenu"), 0.0);
+    assert!(g.improved_recipe_menu(), "EnableImprovedRecipeMenu should flip session flag to true");
+    assert_eq!(n(&mut g, "EnableImprovedRecipeMenu"), 0.0, "idempotent repeat call still returns 0");
+    assert!(g.improved_recipe_menu());
 }
 
 #[test]

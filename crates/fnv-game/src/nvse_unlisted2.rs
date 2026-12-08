@@ -41,6 +41,19 @@ pub struct Unlisted2State {
     /// Currently tracks script-visible toggle state/return value only; renderer visual hit-effect
     /// suppression is not yet wired [design].
     pub hit_effects_disabled: bool,
+    /// EnableImprovedRecipeMenu (JIP LN): true when the improved RecipeMenu behavior
+    /// (remembering per-category selection/filter across re-opens and skipping the quantity
+    /// prompt when only 1 item can be crafted) has been enabled for the session
+    /// [documented: https://geckwiki.com/index.php?title=EnableImprovedRecipeMenu;
+    /// design, #6766: no third-party DLL or source consulted].
+    pub improved_recipe_menu: bool,
+}
+
+impl Game<'_> {
+    /// Whether `EnableImprovedRecipeMenu` has been activated in this session (default `false`).
+    pub fn improved_recipe_menu(&self) -> bool {
+        self.other.unlisted2.improved_recipe_menu
+    }
 }
 
 #[cfg(test)]
@@ -304,13 +317,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // Lists with nothing in them here [observed: rest4.eligibleperks, pipboyradio,
         // comparenif: empty arrays; nifids.id no array].
-        "geteligibleperksex" | "getpipboyradiovoiceentrydata" | "comparenifblocks" | "getnifchildrenidsbyname" => {
+        "getpipboyradiovoiceentrydata" | "comparenifblocks" | "getnifchildrenidsbyname" => {
             XVal::Array(g.ext.new_array(fnv_script::vm::ArrayKind::List, Vec::new()))
         }
         "getnifchildrenidsbyid" => XVal::Array(0),
-        // A string map whose keys the probe did not read [observed: rest4.cover.info.doc,
-        // five keys; NVForever gives it empty].
-        "getactorcoverinfo" => XVal::Array(g.ext.new_array(fnv_script::vm::ArrayKind::StringMap, Vec::new())),
         // No form outside a SayTo [observed: rest4.sayto.*].
         "sayto_getspeakingactor" | "sayto_getquest" => XVal::Ref(0),
         "getnifstringbyid" => XVal::Str(String::new()),
@@ -328,7 +338,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Array(g.ext.new_array(fnv_script::vm::ArrayKind::List, entries))
         }
         // The answers the original gave (§8), with what each is not known to change.
-        "getactorcoverstate" | "getweapadditionalfloat" | "hudbarsetforcehide" => XVal::Num(-1.0),
+        "getweapadditionalfloat" | "hudbarsetforcehide" => XVal::Num(-1.0),
         "getextraaccuracypenaltymult" | "setextraaccuracypenaltymult" | "removeextraaccuracypenaltymult" | "getcamerashotpath"
         | "setcamerashotpath" | "setmusictypepath" | "setmedialocationcontrolleroverride" | "clearmedialocationcontrolleroverride" => XVal::Num(1.0),
         // `casino index path`: updates the casino deck texture returned by
@@ -366,7 +376,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             XVal::Num(1.0)
         }
-        "getcurrentdialogue" | "setdismemberedlimbvelocity" | "spawntempparticle" | "getswitchnodeindex" | "setweapadditionalfloat"
+        "getswitchnodeindex" | "setweapadditionalfloat"
         | "setweapadditionalflag" | "setondamagecalcflag" | "addperkentry" | "istemporaryreference" | "getlevelupmenuunspentpoints"
         | "setlevelupmenupoints" | "getnoequipshowoff" | "setnoequipshowoff" | "getliveeffectbasetrait" | "setliveeffectmagnitudemodifier"
         | "showingoffdisable" | "showingoffenable" | "setfactioncombatreactiontemp" | "getniftypebyid"
@@ -479,11 +489,19 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getobjectiveteleportlinks" => XVal::Array(0),
         "getcollisionnodes" => XVal::Array(g.ext.new_array(fnv_script::vm::ArrayKind::List, Vec::new())),
         "getbodypartvatstarget" => XVal::Str(String::new()),
+        // `EnableImprovedRecipeMenu` (JIP LN): enables improved RecipeMenu behavior for the
+        // session and returns 0 [documented: https://geckwiki.com/index.php?title=EnableImprovedRecipeMenu;
+        // 0 return recorded in docs/spec-notes/ext-unlisted-rest.md §9; design, #6766: off by
+        // default so vanilla RecipeMenu behavior is unchanged; no third-party DLL or source consulted].
+        "enableimprovedrecipemenu" => {
+            g.other.unlisted2.improved_recipe_menu = true;
+            XVal::Num(0.0)
+        }
         // The answers the original gave, effects not seen (§9).
         "getscriptblockdisabled" | "setscriptblockdisabled" | "calculateshotspersec" | "isattackqueued" | "getrecipemenunumsubcategories"
         | "toggledepthclear" | "togglenomovementcombat" | "togglenozposreset" | "togglenodecollision"
         | "suppressquestmessages" | "unlockrecipemenuquantity" | "setitemfilter" | "settexturetransformkey" | "clearmodelalttextures"
-        | "initrockitlauncher" | "enableimprovedrecipemenu" | "setwindspeedmult" | "swapobjectlod" | "scrollmousewheel"
+        | "initrockitlauncher" | "setwindspeedmult" | "swapobjectlod" | "scrollmousewheel"
         | "inititemfilter" | "initminimap" | "updateminimap" | "reloadcharcontroller" | "reloadcloudtextures"
         | "resetclouds" | "executescript" | "showlevelupmenuex" | "ccctaskpackageflags" | "gettranslatedpos"
         | "transformworldtolocal" => XVal::Num(0.0),

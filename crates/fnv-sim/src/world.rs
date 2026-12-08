@@ -215,11 +215,6 @@ pub struct RefState {
     /// UnequipItem's NoEquipFlag), by base form ([`World::lock_equip`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub equip_locks: BTreeMap<FormId, EquipLock>,
-    /// The mod flags of the unit of each item this actor last took off
-    /// ([`World::unequip`]), so a script's EquipItem of the same base puts that unit back
-    /// on rather than any other ([`World::equip_scripted`], #6145).
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
-    pub last_worn_mods: BTreeMap<FormId, u8>,
     /// A created item reference that an actor dropped as it died (its weapon): that
     /// actor. The corpse's loot menu lists it beside the body's inventory, and taking it
     /// there picks this reference up ([`World::dropped_beside`]).
@@ -363,6 +358,18 @@ pub struct Activation {
     /// The base form's script, which would receive OnActivate (Layer 5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<FormId>,
+}
+
+/// How [`World::activate_with`] activates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActivateOpts {
+    /// The scripted `Activate` function ([`World::activate_scripted`]) rather than the
+    /// actor's own activation ([`World::activate`]).
+    pub scripted: bool,
+    /// A load door reports where it leads ([`Outcome::Teleported`]) but leaves the actor
+    /// where it is: the engine moves it itself when it crosses (seamless doors,
+    /// docs/design/seamless-doors.md) [design, #5771].
+    pub defer_teleport: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1042,6 +1049,17 @@ impl<'a> World<'a> {
         self.own_lock_of(self.lock_source(id))
     }
 
+    /// Whether `target`'s lock stops `actor` now ([`World::lock_of`]), as [`World::activate`]
+    /// decides: locked, and `actor` not carrying the key that opens it (a player who ignores
+    /// keys, [`World::set_player_ignores_keys`], carries none). Read from the state `actor`
+    /// has: one never read yet carries nothing.
+    pub fn locked_against(&self, actor: FormId, target: FormId) -> bool {
+        let Some(l) = self.lock_of(target).filter(|l| l.locked) else { return false };
+        let skip_key = actor == FormId::PLAYER_REF && self.player_ignores_keys;
+        let carried = |k| self.peek(actor).and_then(|s| s.inventory.as_ref()).is_some_and(|inv| inv.count(k) > 0);
+        !l.key.is_some_and(|k| !skip_key && carried(k))
+    }
+
     /// The reference holding the applicable lock. A load door without its own lock
     /// reads its XTEL partner's [observed: capture run15b_a, 2026-11-15; #2538,
     /// docs/spec-notes/cells-refs.md section 6]. Own locks win; only one link is followed
@@ -1167,7 +1185,6 @@ impl<'a> World<'a> {
             last_restock: None,
             scale: None,
             equip_locks: BTreeMap::new(),
-            last_worn_mods: BTreeMap::new(),
             dropped_by: None,
             player_drop: false,
             made_at: None,
@@ -1924,7 +1941,6 @@ impl<'a> World<'a> {
                     outfitted: false,
                     scale: None,
                     equip_locks: BTreeMap::new(),
-                    last_worn_mods: BTreeMap::new(),
                     dropped_by: None,
                     player_drop: from == FormId::PLAYER_REF,
                     made_at: None,
@@ -1997,24 +2013,12 @@ impl<'a> World<'a> {
     /// Scripted `EquipItem`: allows equipping a 0%-condition broken weapon [observed
     /// 2026-11-25: w6d7p2_28_equip_pa_broken_unowned_settled, brk(s=2,eq=1)].
     ///
-    /// Of several units of `item` it takes one with the mods of the unit `actor` last
-    /// took off ([`World::unequip`]), when one is carried, so a script that holsters a
-    /// weapon by its base form and equips it again (UnequipItem then EquipItem, as a
-    /// handheld Pip-Boy mod does) gives back the modded copy, not a plain one (#6145)
-    /// [design: what the original picks is an open observer check,
-    /// docs/handoff/observer-checks/6145-equip-same-unit.md].
+    /// Of several units of `item` it takes any, plain units first, also right after a
+    /// script took a modded unit off: the original put the plain 9mm Pistol on after
+    /// `UnequipItem` of the scoped one, from fists, and in every order the copies came in
+    /// [observed: captures o36c_equip_6145, o36g_equip2_6145; #6145, jip-get-no-unequip.md].
     pub fn equip_scripted(&mut self, actor: FormId, item: FormId) -> Result<Equip, SimError> {
-        let at = self.last_worn_pick(actor, item).unwrap_or(Pick::ANY);
-        self.equip_at_inner(actor, item, at, true)
-    }
-
-    /// The units [`World::equip_scripted`] prefers: those with the mods of the unit of
-    /// `item` that `actor` last took off, when one of them can be put on.
-    fn last_worn_pick(&self, actor: FormId, item: FormId) -> Option<Pick> {
-        let state = self.refs.get(&actor)?;
-        let pick = Pick { condition: None, mods: Some(*state.last_worn_mods.get(&item)?) };
-        let inv = state.inventory.as_ref()?;
-        inv.can_equip_at(item, pick, self.equip_clashes_item(item, item)).then_some(pick)
+        self.equip_at_inner(actor, item, Pick::ANY, true)
     }
 
     fn equip_at_inner(&mut self, actor: FormId, item: FormId, at: Pick, allow_broken: bool) -> Result<Equip, SimError> {
@@ -2110,13 +2114,7 @@ impl<'a> World<'a> {
     pub fn unequip(&mut self, actor: FormId, item: FormId) -> Result<bool, SimError> {
         self.inventory(actor)?;
         self.unequip_check(actor, item)?;
-        let inv = self.inventory(actor)?;
-        let mods = inv.is_equipped(item).then(|| inv.equipped_mods(item));
-        let off = inv.clear_equipped(item);
-        if let Some(m) = mods.filter(|_| off) {
-            self.get(actor)?.last_worn_mods.insert(item, m);
-        }
-        Ok(off)
+        Ok(self.inventory(actor)?.clear_equipped(item))
     }
 
     /// Whether [`World::unequip`] takes `item` off `actor` (or finds it off), changing
@@ -2249,9 +2247,13 @@ impl<'a> World<'a> {
     /// The capacity also holds the game layer's bonus ([`World::set_carry_bonus`]).
     fn inventory_totals(&mut self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
         self.inventory(actor)?;
+        self.inspect_inventory_totals(actor)
+    }
+
+    fn inspect_inventory_totals(&self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
         let (forms, hardcore) = (self.forms, self.cfg.hardcore);
         let rules = self.weight_rules(actor);
-        let inv = self.refs.get(&actor).and_then(|s| s.inventory.as_ref()).ok_or(SimError::NoInventory(actor))?;
+        let inv = self.inspect_inventory(actor)?;
         Ok(inv.totals_with_overrides(forms, hardcore, &rules, |id| {
             let it = self.resolve_item(id)?;
             Some((it, self.item_override(id).and_then(|o| o.weight), self.effective_power_armor(id)))
@@ -2289,6 +2291,23 @@ impl<'a> World<'a> {
     /// The weight a reference carries, as [`World::encumbrance`] counts it.
     pub fn carried_weight(&mut self, actor: FormId) -> Result<f64, SimError> {
         Ok(self.inventory_totals(actor)?.weight)
+    }
+
+    /// An existing inventory, without materializing its reference or exposing a deleted one.
+    pub fn inspect_inventory(&self, holder: FormId) -> Result<&Inventory, SimError> {
+        if self.deleted_created.contains_key(&holder) {
+            return Err(SimError::Deleted(holder));
+        }
+        let state = self.peek(holder).ok_or(SimError::NoInventory(holder))?;
+        if state.deleted() {
+            return Err(SimError::Deleted(holder));
+        }
+        state.inventory.as_ref().ok_or(SimError::NoInventory(holder))
+    }
+
+    /// The weight already present in memory, without initializing an inventory.
+    pub fn inspect_carried_weight(&self, actor: FormId) -> Result<f64, SimError> {
+        Ok(self.inspect_inventory_totals(actor)?.weight)
     }
 
     /// What a carrier's perks do to the weight it carries (none: every item its own weight).
@@ -2859,7 +2878,6 @@ impl<'a> World<'a> {
                 outfitted,
                 scale: None,
                 equip_locks: BTreeMap::new(),
-                last_worn_mods: BTreeMap::new(),
                 dropped_by: None,
                 player_drop: false,
                 made_at: Some((cell, pos)),
@@ -3052,7 +3070,7 @@ impl<'a> World<'a> {
     /// references out of reach is the engine's job, not this function's. Otherwise the
     /// same as [`World::activate_scripted`].
     pub fn activate(&mut self, actor: FormId, target: FormId) -> Result<Activation, SimError> {
-        self.activate_as(actor, target, false)
+        self.activate_with(actor, target, ActivateOpts::default())
     }
 
     /// `target` is activated by the scripted `Activate` function with `actor` as the
@@ -3063,10 +3081,12 @@ impl<'a> World<'a> {
     /// activation gave 1 more; dropped stacks of 2 and 3 stimpaks gave 1 each;
     /// documented: GECK wiki Activate notes the loss of a stack]
     pub fn activate_scripted(&mut self, actor: FormId, target: FormId) -> Result<Activation, SimError> {
-        self.activate_as(actor, target, true)
+        self.activate_with(actor, target, ActivateOpts { scripted: true, ..ActivateOpts::default() })
     }
 
-    fn activate_as(&mut self, actor: FormId, target: FormId, scripted: bool) -> Result<Activation, SimError> {
+    /// [`World::activate`] or [`World::activate_scripted`], as `opts` say.
+    pub fn activate_with(&mut self, actor: FormId, target: FormId, opts: ActivateOpts) -> Result<Activation, SimError> {
+        let scripted = opts.scripted;
         self.get(actor)?;
         let t = self.get(target)?.clone();
         let base = self.forms.get(self.activation_base_id(t.base));
@@ -3146,10 +3166,12 @@ impl<'a> World<'a> {
                     // [observed in game: leaving Doc Mitchell's house puts the player in
                     // Goodsprings, WastelandNV grid -18,0]
                     let cell = door_cell.map(|c| self.placed.exterior_cell_at(c, tp.pos).unwrap_or(c));
-                    let a = self.get(actor)?;
-                    a.cell = cell;
-                    a.pos = tp.pos;
-                    a.rot = tp.rot;
+                    if !opts.defer_teleport {
+                        let a = self.get(actor)?;
+                        a.cell = cell;
+                        a.pos = tp.pos;
+                        a.rot = tp.rot;
+                    }
                     Outcome::Teleported { to_door: tp.door, cell, pos: tp.pos, rot: tp.rot }
                 }
                 None => {
@@ -3194,6 +3216,11 @@ impl<'a> World<'a> {
     /// is gone (`Snapshot::deleted_created`); `None` for any other FormID.
     pub fn deleted_base(&self, id: FormId) -> Option<FormId> {
         self.deleted_created.get(&id).copied()
+    }
+
+    /// Seed, stream and word position of the simulation RNG, without drawing from it.
+    pub fn simulation_rng_state(&self) -> ([u8; 32], u64, u128) {
+        (self.rng.get_seed(), self.rng.get_stream(), self.rng.get_word_pos())
     }
 
     /// The world's state for a save. A created reference that was deleted (picked up, a
@@ -3317,3 +3344,7 @@ impl<'a> World<'a> {
 #[cfg(test)]
 #[path = "non_actor_created_tests.rs"]
 mod non_actor_created_tests;
+
+#[cfg(test)]
+#[path = "activate_tests.rs"]
+mod activate_tests;

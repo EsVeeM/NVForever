@@ -1511,31 +1511,28 @@ fn a_broken_weapon_is_not_equipped() {
 }
 
 /// A script that holsters a weapon by its base form and equips it again (UnequipItem then
-/// EquipItem, as a handheld Pip-Boy mod does) gets back the modded copy it took off, not
-/// a plain copy of the same weapon (#6145); with the modded copy gone it takes any.
+/// EquipItem, as a handheld Pip-Boy mod does) gets a plain copy of the weapon, not the
+/// modded one it took off, as the original does (#6145; captures o36c_equip_6145,
+/// o36g_equip2_6145); from nothing in hand too.
 #[test]
-fn a_scripted_re_equip_puts_back_the_unit_taken_off() {
+fn a_scripted_re_equip_takes_a_plain_copy_first() {
     use fnv_sim::inventory::{Extra, Pick};
     let f = fixture();
     let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
     let p = FormId::PLAYER_REF;
     let gun = id(PISTOL);
-    w.add_item(p, gun, 1).unwrap();
     w.add_item_extra(p, gun, 1, Extra { mods: 2, ..Extra::default() }).unwrap();
+    w.add_item(p, gun, 1).unwrap();
     let mods = |w: &mut World| w.peek(p).unwrap().inventory.as_ref().unwrap().equipped_mods(gun);
     w.equip_at(p, gun, Pick::row(None, 2)).unwrap();
     assert_eq!(mods(&mut w), 2);
-    for _ in 0..3 {
-        assert!(w.unequip(p, gun).unwrap());
-        w.equip_scripted(p, gun).unwrap();
-        assert_eq!(mods(&mut w), 2, "the scoped copy comes back");
-    }
-    // Taken off and the modded copy dropped: the plain one is equipped.
     assert!(w.unequip(p, gun).unwrap());
-    assert_eq!(w.drop_item_at(p, gun, 1, Pick::row(None, 2)).unwrap().len(), 1);
+    w.equip_scripted(p, gun).unwrap();
+    assert_eq!(mods(&mut w), 0, "the plain copy, not the scoped one taken off");
+    assert!(w.unequip(p, gun).unwrap());
     w.equip_scripted(p, gun).unwrap();
     assert_eq!(mods(&mut w), 0);
-    assert_eq!(w.item_count(p, gun).unwrap(), 1);
+    assert_eq!(w.item_count(p, gun).unwrap(), 2);
 }
 
 /// A live unit (a planted explosive, `Extra::live`, #1640) stays with its holder: no
@@ -2812,12 +2809,19 @@ fn load_door_lock_key_empty_pairs_and_non_doors() {
     f.refs.refs.get_mut(&b).unwrap().lock = Some(fnv_sim::refs::Lock { level: 50, key: Some(id(KEY)), leveled: false });
     let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
     assert_eq!(w.lock_of(a).unwrap().key, Some(id(KEY)));
+    assert!(w.locked_against(p, a), "locked, the key not carried");
     w.add_item(p, id(KEY), 1).unwrap();
+    assert!(!w.locked_against(p, a), "the key carried opens it");
+    w.set_player_ignores_keys(true);
+    assert!(w.locked_against(p, a), "a player who ignores keys has none");
+    w.set_player_ignores_keys(false);
     let result = w.activate(p, a).unwrap();
     assert_eq!(result.unlocked_with, Some(id(KEY)));
     assert!(matches!(result.outcome, Outcome::Teleported { .. }));
     assert_eq!(w.lock_status(b).unwrap(), 0);
     assert_eq!(w.item_count(p, id(KEY)).unwrap(), 1);
+    w.remove_item(p, id(KEY), 1).unwrap();
+    assert!(!w.locked_against(p, a), "unlocked: nothing stops anyone");
     drop(w);
     f.refs.refs.get_mut(&a).unwrap().base = id(SAFE);
     let w = World::new(&f.forms, &f.refs, SimConfig::default());

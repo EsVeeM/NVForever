@@ -193,7 +193,7 @@ fn form_of(v: Option<XVal>) -> XVal {
     }
 }
 
-fn as_form(v: Option<&XVal>) -> Option<FormId> {
+pub(crate) fn as_form(v: Option<&XVal>) -> Option<FormId> {
     match v? {
         XVal::Ref(0) => None,
         XVal::Ref(r) => Some(FormId(*r)),
@@ -346,6 +346,43 @@ impl Game<'_> {
             XVal::Num(n) if n.is_finite() => Some((n.trunc() as i64 as u64 & 0xFF) as u8),
             _ => None,
         }
+    }
+
+    /// Session `DNAM/flags2` override for a `WEAP` (clone-first, original fallback),
+    /// from `SetWeaponFlag` (bits 8-31), `SetWeaponFlags2`, or `SetWeaponLongBursts`.
+    /// Returns `None` for non-weapons, absent edits, or non-finite values [design, #5680].
+    pub fn weapon_flags2_override(&self, weapon: FormId) -> Option<u32> {
+        let original = self.unclone(weapon);
+        if self.data.sig(original) != Some(*b"WEAP") {
+            return None;
+        }
+        let key = "DNAM/flags2";
+        let value = self.field_overrides.get(&(weapon, key.into()))
+            .or_else(|| self.field_overrides.get(&(original, key.into())))?;
+        match value {
+            XVal::Num(n) if n.is_finite() => Some((n.trunc() as i64 as u64 & 0xFFFF_FFFF) as u32),
+            _ => None,
+        }
+    }
+
+    /// Session `MOD3` scope-model path override for a `WEAP` (clone-first, original
+    /// fallback), from `SetScopeModelPath` or `RemoveScopeModelPath` (which stores an
+    /// empty string). Returns `None` for non-weapons or absent edits [design, #5680].
+    pub fn weapon_scope_model_override(&self, weapon: FormId) -> Option<&str> {
+        let original = self.unclone(weapon);
+        if self.data.sig(original) != Some(*b"WEAP") {
+            return None;
+        }
+        for key in ["MOD3/", "MOD3/model"] {
+            if let Some(XVal::Str(s)) = self
+                .field_overrides
+                .get(&(weapon, key.into()))
+                .or_else(|| self.field_overrides.get(&(original, key.into())))
+            {
+                return Some(s.as_str());
+            }
+        }
+        None
     }
 
     /// Effective `DNAM/flags1` bitmask for a `WEAP` (session override first, else
@@ -569,6 +606,7 @@ const NVSE_DISPATCHERS: &[NvseDispatchFn] = &[
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg4::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg5::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg6::call(g, ctx, name, subject, args) },
+    |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::drivables::call(g, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg7::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg8::call(g, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg9::call(g, name, subject, args) },
