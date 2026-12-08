@@ -702,6 +702,9 @@ fn rt_effects_opt_in(descriptor: &mut RenderPipelineDescriptor, surface: &NifSur
 pub(crate) fn rt_effects_opt_out(descriptor: &mut RenderPipelineDescriptor) {
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.retain(|d| *d != ShaderDefVal::from(RT_SPIKE_DEF) && *d != ShaderDefVal::from(RT_SHADOWS_DEF) && *d != ShaderDefVal::from(RT_BOUNCE_CONTACT_DEF) && *d != ShaderDefVal::from(RT_HALF_CONTACT_DEF));
+    }
+}
+
 /// The main-pass shader def under which nif_material.wesl drops blended fragments that would
 /// leave the frame exactly as it is (module notes, "Blended fragments that draw nothing")
 /// [design, #6502].
