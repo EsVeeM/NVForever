@@ -2361,7 +2361,8 @@ pub fn setup_sky(
     }
 }
 
-/// Depth bias for the sun and first-person arms shade directional lights, game units (#6216):
+/// Depth bias for the sun's directional light, game units (#6216; the first-person arms shade has
+/// its own finer `player_body::ARMS_SHADE_DEPTH_BIAS`):
 /// Bevy's metre-scale default (`0.02` m) scaled by [`crate::flashlight::UNITS_PER_METRE`]
 /// (`70.0` units/m = `1.4` game units), matching `flashlight.rs` (`SPOT_DEPTH_BIAS`) [design].
 /// The normal bias (`1.8`) already scales by `cascade.texel_size` in Bevy's shader.
