@@ -2093,6 +2093,7 @@ mod tests {
         assert!(!phys.base.flip_normal_map_y);
         assert_eq!(phys.base.perceptual_roughness, LOD_TERRAIN_ROUGHNESS);
         assert_eq!(phys.base.reflectance, LOD_TERRAIN_REFLECTANCE);
+        assert!(phys.extension.lod_terrain, "marked for the Physical macro/strata breakup (#6176)");
         assert!(!lod_terrain_material_needs_setup(&phys, true));
 
         // Display-value mode keeps its matte 0.0 reflectance and original roughness.
@@ -2105,6 +2106,9 @@ mod tests {
         apply_lod_terrain_surface(&mut disp, false);
         assert_eq!(disp.base.perceptual_roughness, 0.72);
         assert_eq!(disp.base.reflectance, 0.0);
+        // The mark is set in both modes; only Physical turns it into NVF_TERRAIN_MACRO
+        // (nif_material.rs specialize), so Display draws as before.
+        assert!(disp.extension.lod_terrain);
         assert!(!lod_terrain_material_needs_setup(&disp, false));
 
         // Authored PBR or specular-masked materials are left alone.
