@@ -42675,7 +42675,7 @@ order = [[
 expect = [
   { text = "physical PBR: on", count = 1, label = "the run's switch is on (Goodsprings)" },
   { text = "ambient occlusion: on the ambient light in the lighting (main camera)", count = 1, label = "said once: it stays in the lighting (Goodsprings)" },
-  { text = "RTGI volume: not under physical PBR yet (its hook is written for the display-value sum)", count = 1, label = "the bounce light's hook waits, and says why (Goodsprings)" },
+  { text = "lights: physical RTGI volume hook installed without the reflection gate", count = 1, label = "the bounce light's hook is in the physical light loop too, since #4985 (Goodsprings)" },
 ]
 forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error with the occlusion in the physical loop (Goodsprings)" },
@@ -42702,7 +42702,7 @@ order = [[
 expect = [
   { text = "physical PBR: on", count = 1, label = "the run's switch is on (the saloon)" },
   { text = "ambient occlusion: on the ambient light in the lighting (main camera)", count = 1, label = "said once: it stays in the lighting (the saloon)" },
-  { text = "RTGI volume: not under physical PBR yet (its hook is written for the display-value sum)", count = 1, label = "the bounce light's hook waits, and says why (the saloon)" },
+  { text = "lights: physical RTGI volume hook installed without the reflection gate", count = 1, label = "the bounce light's hook is in the physical light loop too, since #4985 (the saloon)" },
 ]
 forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error with the occlusion in the physical loop (the saloon)" },
