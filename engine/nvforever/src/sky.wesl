@@ -16,6 +16,8 @@ import bevy_pbr::{
     render::mesh_functions::get_world_from_local,
 };
 import nvf_assets::tone_input::to_tonemap_input;
+import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS) import bevy_render::bindless::{bindless_textures_2d, bindless_samplers_filtering};
 
 // sky.rs SkyLight: daylight on the sky's colours, and the sun.
 struct SkyLight {
@@ -49,19 +51,69 @@ struct SkyLight {
     preset: vec4<f32>,
 }
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var sun_texture: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(102) var sun_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(103) var glare_texture: texture_2d<f32>;
-// The glare is read with `sun_sampler` (102), and one fewer keeps the sky's pipelines within
-// 16 fragment samplers. On the cloud layers, which carry no sun texture, 102 is the fallback
-// image's sampler (repeat): only the outermost bilinear taps differ (sky.rs `SkyDisplay`).
-@group(constants::MATERIAL_BIND_GROUP) @binding(105) var atmo_lut_texture: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(106) var atmo_lut_sampler: sampler;
+// sky.rs `SkyDisplay`: bindless where the device allows it (#7096). Then the light is one entry
+// of an array for all sky parts and the textures and samplers are in Bevy's shared arrays, found
+// through the extension's index table (one row per material, one member per binding 100-105).
+// Without bindless they are the material's own bindings 100-105.
+@if(BINDLESS) struct SkyIndices {
+    light: u32,         // 100
+    sun_texture: u32,   // 101
+    sun_sampler: u32,   // 102
+    glare_texture: u32, // 103
+    atmo_lut: u32,      // 104
+    atmo_sampler: u32,  // 105
+}
+@if(BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(110) var<storage> sky_indices: array<SkyIndices>;
+@if(BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(111) var<storage> sky_lights: array<SkyLight>;
+@if(!BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky_light: SkyLight;
+@if(!BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(101) var sun_texture: texture_2d<f32>;
+@if(!BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(102) var sun_sampler: sampler;
+@if(!BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(103) var glare_texture: texture_2d<f32>;
+@if(!BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(104) var atmo_lut_texture: texture_2d<f32>;
+@if(!BINDLESS) @group(constants::MATERIAL_BIND_GROUP) @binding(105) var atmo_lut_sampler: sampler;
+
+// This fragment's sky light and its row of the index table, set once at the top of `fragment`
+// (`sky_load`); every function below reads `sky` as it read the uniform before.
+var<private> sky: SkyLight;
+var<private> sky_row: u32;
+
+fn sky_load(instance_index: u32) {
+    @if(BINDLESS) {
+        sky_row = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+        sky = sky_lights[sky_indices[sky_row].light];
+    }
+    @if(!BINDLESS) {
+        sky_row = 0u;
+        sky = sky_light;
+    }
+}
+
+// The sky's textures at level 0: `which` 0 the sun, 1 the glare (both read with the sun
+// texture's sampler, 102; on the cloud layers, which carry no sun texture, the fallback image's,
+// sky.rs `SkyDisplay`), 2 the atmosphere LUT.
+fn sky_texture(which: u32, uv: vec2<f32>) -> vec4<f32> {
+    @if(BINDLESS) {
+        let i = sky_indices[sky_row];
+        if which == 2u {
+            return textureSampleLevel(bindless_textures_2d[i.atmo_lut], bindless_samplers_filtering[i.atmo_sampler], uv, 0.0);
+        }
+        let t = select(i.sun_texture, i.glare_texture, which == 1u);
+        return textureSampleLevel(bindless_textures_2d[t], bindless_samplers_filtering[i.sun_sampler], uv, 0.0);
+    }
+    @if(!BINDLESS) {
+        if which == 2u {
+            return textureSampleLevel(atmo_lut_texture, atmo_lut_sampler, uv, 0.0);
+        }
+        if which == 1u {
+            return textureSampleLevel(glare_texture, sun_sampler, uv, 0.0);
+        }
+        return textureSampleLevel(sun_texture, sun_sampler, uv, 0.0);
+    }
+}
 
 // A texture spread over the angular square of half-size atan(half_tan) around the sun
 // (as on a billboard facing the camera), added as colour × alpha.
-fn sun_texel(t: texture_2d<f32>, s: sampler, dir: vec3<f32>, half_tan: f32, disc: vec3<f32>) -> vec3<f32> {
+fn sun_texel(which: u32, dir: vec3<f32>, half_tan: f32, disc: vec3<f32>) -> vec3<f32> {
     let sd = normalize(sky.sun_dir.xyz);
     let c = dot(dir, sd);
     if c <= 0.0 {
@@ -86,10 +138,10 @@ fn sun_texel(t: texture_2d<f32>, s: sampler, dir: vec3<f32>, half_tan: f32, disc
         let r = length(q);
         let edge = disc.x * disc.y;
         let scale = mix(1.0 / disc.x, 1.0, smoothstep(edge * 1.2, min(edge * 4.0, 0.48), r));
-        let w = textureSampleLevel(t, s, q * scale + 0.5, 0.0);
+        let w = sky_texture(which, q * scale + 0.5);
         return w.rgb * w.a * mix(1.0, disc.z, smoothstep(edge * 0.85, edge * 1.15, r));
     }
-    let texel = textureSampleLevel(t, s, uv, 0.0);
+    let texel = sky_texture(which, uv);
     return texel.rgb * texel.a;
 }
 
@@ -137,7 +189,7 @@ fn atmo_sample_transmittance(r_in: f32, mu_s_in: f32) -> vec3<f32> {
         (0.5 + u * (ATMO_LUT_W - 1.0)) / ATMO_LUT_W,
         (0.5 + v * (ATMO_TRANS_H - 1.0)) / ATMO_LUT_H,
     );
-    return textureSampleLevel(atmo_lut_texture, atmo_lut_sampler, uv, 0.0).rgb * earth_vis;
+    return sky_texture(2u, uv).rgb * earth_vis;
 }
 
 fn atmo_sample_multiscatter(h: f32, mu_s: f32) -> vec3<f32> {
@@ -147,7 +199,7 @@ fn atmo_sample_multiscatter(h: f32, mu_s: f32) -> vec3<f32> {
         (0.5 + u * (ATMO_MS_N - 1.0)) / ATMO_LUT_W,
         (ATMO_TRANS_H + 0.5 + v * (ATMO_MS_N - 1.0)) / ATMO_LUT_H,
     );
-    return textureSampleLevel(atmo_lut_texture, atmo_lut_sampler, uv, 0.0).rgb;
+    return sky_texture(2u, uv).rgb;
 }
 
 fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3<f32> {
@@ -377,6 +429,7 @@ fn night_star_factor(instance_index: u32, world_position: vec3<f32>, added: vec3
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    sky_load(in.instance_index);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     var c = pbr_input.material.base_color;
@@ -445,8 +498,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let scaled_base = select(base_rgb, base_rgb * sky.params.x, sky.params.z > 0.5);
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;
-            let sun_tex = sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
-            let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
+            let sun_tex = sun_texel(0u, dir, sky.sun.w, sky.disc.xyz);
+            let glare_tex = sun_texel(1u, dir, sky.glare.w, vec3(0.0));
             let disc_core = smoothstep(0.99978, 0.99993, dot(dir, sd)) * 18.0;
             sky_rad += sky.sun.rgb * (sun_tex * 2.4 + vec3<f32>(disc_core)) + sky.glare.rgb * glare_tex * 1.1;
             // Night sky detail: the moon's glow, drawn with the sun's disc and glare as in the
@@ -461,7 +514,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let density_gain = mix(0.65, 2.30, shaped_a);
             let cloud_gain = mix(1.0, density_gain, clear_day) * mix(1.0, 1.55, day_vis * (1.0 - phys_weight));
             let silver = 1.0 + 0.50 * pow(max(dot(dir, sd), 0.0), 8.0) * day_vis;
-            let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
+            let glare_tex = sun_texel(1u, dir, sky.glare.w, vec3(0.0));
             var cloud_rad = c.rgb * (cloud_gain * silver) + sky.glare.rgb * glare_tex * 1.1;
             // Night sky detail: moonlight on the clouds, in their own colour (the blend weighs it
             // by the cloud's alpha), as in the display-value path.
@@ -475,9 +528,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     if sky.params.w > 0.5 {
         // The sky is centred on the camera: the view ray is the fragment's direction.
-        var add = sky.glare.rgb * sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
+        var add = sky.glare.rgb * sun_texel(1u, dir, sky.glare.w, vec3(0.0));
         if sky.params.w > 1.5 {
-            add += sky.sun.rgb * sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
+            add += sky.sun.rgb * sun_texel(0u, dir, sky.sun.w, sky.disc.xyz);
         }
         // Night sky detail: the moon's glow on the dome (behind the clouds), moonlight on the
         // clouds (their colour; the blend weighs it by the texture's alpha).

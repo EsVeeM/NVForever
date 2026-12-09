@@ -6,7 +6,7 @@
 //! Clean-room implementation from the published equations; nothing from any other project.
 //!
 //! Packed into a single `256 × 96` `Rgba16Float` 2D texture so the sky material adds only one
-//! texture/sampler binding pair (`@binding(105)/(106)` on `SkyDisplay`) and Slice 3b's aerial
+//! texture/sampler binding pair (`@binding(104)/(105)` on `SkyDisplay`, in Bevy's shared binding arrays where the sky is bindless, #7096) and Slice 3b's aerial
 //! perspective compute pass shares the exact same GPU texture:
 //! - Rows `0..64` (`256 × 64`): Transmittance LUT `T(r, mu_s)` using Hillaire's horizon-focused
 //!   spherical parameterization (40-step quadrature per texel).

@@ -1148,19 +1148,25 @@ each twin.
 ### Sky material bindings (group 3)
 
 `SkyMaterial` is `ExtendedMaterial<StandardMaterial, SkyDisplay>` (nvforever `sky.rs`); the
-extension's numbers start at 100, above `StandardMaterial`'s.
+extension's numbers start at 100, above `StandardMaterial`'s. Where the device allows bindless
+(#7096) the material is bindless: the numbers 100 to 105 are then rows of the extension's index
+table (binding 110), the light is one entry of the array at binding 111, and the textures and
+samplers are in Bevy's shared binding arrays. A new sky binding joins the index table's range
+(`bindless(index_table(range(100..106), ..))` on `SkyDisplay`) and the `SkyIndices` struct in
+`sky.wesl`.
 
 | Binding | What | `SkyDisplay` field |
 |---|---|---|
-| 100 | `SkyLight` uniform | `light` |
+| 100 | `SkyLight` uniform (bindless: index into 111) | `light` (`#[data]`) |
 | 101 | the climate's sun texture | `sun_texture` |
-| 102 | its sampler | `sun_texture` |
-| 103 | the sun glare texture (read with 102's sampler, #7094) | `glare_texture` |
-| 104 | free since #7094 (was the glare's sampler) | |
-| 105 | the packed atmosphere table, 256×96 `Rgba16Float` (transmittance and multiple scattering, #6125, `atmo_luts.rs`) | `atmo_lut` |
-| 106 | its sampler | `atmo_lut` |
+| 102 | its sampler, also the glare's (#7094) | `sun_texture` |
+| 103 | the sun glare texture | `glare_texture` |
+| 104 | the packed atmosphere table, 256×96 `Rgba16Float` (transmittance and multiple scattering, #6125, `atmo_luts.rs`) | `atmo_lut` |
+| 105 | its sampler | `atmo_lut` |
+| 110 | bindless only: the extension's index table | |
+| 111 | bindless only: the `SkyLight` array | `light` |
 
-Declared in nvforever `sky.wesl`. The next free sky binding is 107.
+Declared in nvforever `sky.wesl`. The next free sky binding is 106.
 
 ### Texture budget
 
@@ -1188,7 +1194,7 @@ when it lands. These are proposals for those pull requests, not edits to them.
 |---|---|---|---|---|
 | #5963 | screen-space sun shadows | view 53, key bit 32, layout bit 22 | view 57, key bit 33, layout bit 23 | 16 |
 | #4985 (with #4992, #5004 above it; #4980 below takes none) | ray-traced effects: scene, slots uniform, visibility and depth textures | view 53 to 56, key bit 32, layout bit 22 | view 58 to 61, key bit 34, layout bit 24 | 18 |
-| #6185 | the sky's smoothed sun, a storage buffer | sky 105 | sky 107 | no change |
+| #6185 | the sky's smoothed sun, a storage buffer | sky 105 | sky 106, in the index table's range (#7096) | no change |
 | #4775 (not in #6214's order: a draft of experiments to pick from) | a screen-space sun shadow texture under the sun visibility's layout bit 17 | view 50 (main's ALCS far maps) | view 62 | 19 |
 
 With all of them in, the light volume needs 21 plus the busiest material's 12 plus the margin

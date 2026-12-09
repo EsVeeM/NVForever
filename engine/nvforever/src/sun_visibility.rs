@@ -1824,7 +1824,9 @@ pub(crate) mod tests {
     /// on a device without binding arrays; StandardMaterial's 8 with `pbr_specular_textures`, the
     /// NIF material's 12, the folded terrain's 28 with #3322's and #3846's height maps, drawn where it is bindless
     /// only (its textures are in binding arrays then), and 10
-    /// for the largest material that stays non-bindless when the rest are (the sky's 8 + 2).
+    /// for the largest material that stays non-bindless when the rest are (the sky's 8 + 2). Since
+    /// #7096 the sky is bindless where the rest are, so on such a device that count is a
+    /// conservative bound: the largest left is the grass's 9 [observed 2026-12-09, M5 Pro].
     #[test]
     fn cloud_volume_room_decides_the_layout() {
         assert_eq!(CLOUD_VOLUME_ROOM_MARGIN, 4);
@@ -1954,8 +1956,8 @@ pub(crate) mod tests {
         assert!(textures(full | K::TONEMAP_IN_SHADER) > textures(full), "the left-out list holds a bit that does add one");
     }
 
-    /// The sky's pipelines on a 16-sampler device (Metal, WebGPU's default): the sky material stays
-    /// non-bindless (`SkyDisplay` has no binding arrays), so its samplers add to the view's.
+    /// The sky's pipelines on a 16-sampler device (Metal, WebGPU's default) without bindless: the
+    /// sky material's samplers add to the view's.
     /// [observed 2026-12-09, M5 Pro] With the atmosphere LUT's sampler (#6125's sky part) the
     /// default Graphics' main view (depth and motion prepasses, fog, transmission, sun visibility,
     /// ambient occlusion: shadows 3, 4, 6, 7, transmission 25, sun visibility 42) plus the sky's
@@ -1982,7 +1984,13 @@ pub(crate) mod tests {
         let device = world.resource::<RenderDevice>().clone();
         let layouts = world.resource::<MeshPipelineViewLayouts>();
         let (sky, bindless) = material_counts::<crate::sky::SkyMaterial>(&device);
-        assert!(!bindless, "a bindless sky would keep its samplers in binding arrays: this test can go");
+        // #7096: where the device allows bindless (Metal), the sky keeps its samplers in Bevy's
+        // shared binding arrays, which this limit doesn't count; the no-op device doesn't, so
+        // this counts the fallback layout.
+        if bindless {
+            assert_eq!(sky.samplers, 0, "bindless: the sky's samplers are in binding arrays");
+            return;
+        }
         assert_eq!(sky.samplers, 10, "StandardMaterial's 8, the sun's and the atmosphere LUT's");
         let default_view = K::from(
             MeshPipelineKey::DEPTH_PREPASS

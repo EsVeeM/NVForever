@@ -424,9 +424,20 @@ pub(crate) fn light_unit() -> f32 {
 /// camera's tonemapper so the display value reaches the image-space grade (sky.wesl).
 pub type SkyMaterial = ExtendedMaterial<StandardMaterial, SkyDisplay>;
 
+/// The extension part of [`SkyMaterial`]: the sky's light ([`SkyLight`]) and its three textures.
+///
+/// Bindless where the device allows it, as `StandardMaterial` and the NIF materials are
+/// (#7096): the light goes to one array for all sky parts (binding 111, index 100 of the
+/// extension's index table at binding 110) and the textures and samplers to Bevy's shared
+/// binding arrays. Binding-array entries don't count against wgpu's
+/// `max_samplers_per_shader_stage` (16 on Metal and WebGPU's default), so the sky's pipelines
+/// no longer add StandardMaterial's 8 samplers and these 2 to the view's (17 and more under
+/// Physical lighting, with the environment map and the aerial LUT) [observed 2026-12-09].
+/// Without bindless the light is a uniform at binding 100 and the textures at 101 to 105.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[data(100, SkyLight, binding_array(111))]
+#[bindless(index_table(range(100..106), binding(110)))]
 pub struct SkyDisplay {
-    #[uniform(100)]
     pub light: SkyLight,
     /// The climate's sun texture (drawn on the dome only, so clouds pass in front).
     #[texture(101)]
@@ -441,8 +452,8 @@ pub struct SkyDisplay {
     #[texture(103)]
     pub glare_texture: Option<Handle<Image>>,
     /// Packed 256×96 Rgba16Float Hillaire 2020 transmittance + multi-scattering LUT (atmo_luts.rs).
-    #[texture(105)]
-    #[sampler(106)]
+    #[texture(104)]
+    #[sampler(105)]
     pub atmo_lut: Option<Handle<Image>>,
 }
 
@@ -514,6 +525,13 @@ impl Default for SkyLight {
             twilight_upper: Vec4::ZERO,
             preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
         }
+    }
+}
+
+/// What [`SkyDisplay`]'s `#[data]` binding holds: the light, as sky.wesl reads it.
+impl From<&SkyDisplay> for SkyLight {
+    fn from(d: &SkyDisplay) -> Self {
+        d.light
     }
 }
 

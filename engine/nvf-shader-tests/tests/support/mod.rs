@@ -98,10 +98,21 @@ impl Compiler {
                 };
                 let module = naga::front::wgsl::parse_str(&wgsl)
                     .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
-                let info = naga::valid::Validator::new(
-                    naga::valid::ValidationFlags::all(),
-                    naga::valid::Capabilities::default(),
-                )
+                // A module composed with `BINDLESS` reads Bevy's shared binding arrays
+                // (bevy_render bindless.wgsl), with indices from the material's index table;
+                // validate it with the capabilities a bindless device has. Every other module
+                // keeps the default ones.
+                let capabilities = if wgsl.contains("binding_array<") {
+                    naga::valid::Capabilities::default()
+                        | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
+                        | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING
+                        | naga::valid::Capabilities::BUFFER_BINDING_ARRAY
+                        | naga::valid::Capabilities::STORAGE_TEXTURE_BINDING_ARRAY
+                        | naga::valid::Capabilities::STORAGE_BUFFER_BINDING_ARRAY
+                } else {
+                    naga::valid::Capabilities::default()
+                };
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
                 .validate(&module)
                 .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
                 Ok(Compiled { module, info })
