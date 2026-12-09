@@ -6194,3 +6194,137 @@ GPU time is the `nvf_underwater_caustics` span in either placement.
   the row Terrain shadows (experimental) (`terrain-shadows`, Graphics › Shadows, after Cloud
   shadows), off by default and in both presets until its softness and bias are tuned
   ([terrain-shadows.md](terrain-shadows.md)).
+
+## 8. Roadmap decisions (#6214, 2026-12-09)
+
+The graphics roadmap (#6214) listed decisions that the open work waits on. These are the
+ones taken on 2026-12-09, each with its reason and what follows from it
+[design: spooknik, 2026-12-09, for the maintainer's review; none is a fact about the
+original game]. A decision here is the default until a later one replaces it in this
+section. Numbers checked against main `5ed22b630` unless a line says otherwise.
+
+### 8.1 The Graphics tab's new order lands first (#5534)
+
+The tab's reorder (most-used rows first, the rest under an Advanced heading that starts
+closed, #5521) lands before any further pull request that adds a Graphics row.
+
+- Why: the queue of row-adding work is at its emptiest (the Physical lighting slices are on
+  main; what still adds rows is a draft or parked), so every later pull request adds its
+  row into the new order once. Waiting would mean waiting on the bounce light stack.
+- Follows: open pull requests that add a row rebase onto the new order once, and place
+  their row under a most-used heading or under Advanced by the rules of
+  docs/design/settings-page.md, not where a merge leaves it.
+
+### 8.2 The bounce light stack lands as its four pull requests, in order (#4980, #4985, #4992, #5004)
+
+No re-cut into smaller slices; #6471 (the re-cut plan) closes as not needed.
+
+- Why: the drafts are days old; main already carries the foundation they continue
+  (`nvf-rtgi`, `nvf-rtgi-live`, the volume binding); the approaches the plan of 2026-12-03
+  dropped are not in the code; what is out of date is mechanical (merge conflicts with
+  main, and the slots they claim).
+- The gate for landing is "off means off": each of the four shows the pixel-identical
+  guard view and no frame-time change with its rows off. Frame time with the rows on is
+  posted as a record. The look is not the gate.
+- Both rows stay marked experimental until the look is signed off. The look (the contrast
+  curve and amount, whether the combined local look is the Enhanced one, how a light is
+  split among spread lamps) gets its own issue and is refined after landing.
+- The stack moves to the slots free after #6125 and #6128 (engine/vendor/README.md's slot
+  table); the design call on #4985 (main's reflection pairing in place of its gated
+  Physical hook) is made before the first of the four leaves draft.
+
+### 8.3 Lighting hooks move into vendored conditional blocks (#6219), right after the stack
+
+The six stages that patch `pbr_functions.wesl` by text at run time become `@if(NVF_*)`
+blocks in the vendored shader, in one change, as the first thing after §8.2 has landed.
+
+- Why: a block that no longer fits breaks the build or a test, where a text anchor that no
+  longer matches only gives the player a wrong picture and a log line. Lighting features
+  stop depending on the text their neighbours leave, which is why the Physical slices had
+  a fixed order. After the stack is the first point where nothing large anchors on the old
+  text.
+- Cost, accepted: more vendored Bevy to carry into an upgrade. Text patches would break on
+  an upgrade as well, and silently.
+- Follows: no hook changes outside the stack until it lands; then one pull request moving
+  all six stages, with a shader test for each block and its vendor README entry; nothing
+  else that touches lighting merges while it is open.
+
+### 8.4 One sun contact term a frame (#5963)
+
+Where the Bend screen-space sun shadows row (#5963) is on, it replaces the existing
+sun contact of the occlusion pass under Physical lighting (§3.25); the two never both darken a pixel.
+
+- Why: nothing darkens twice, by rule. Neither is a superset of the other: the occlusion pass's contact is
+  nearly free but exists only under Physical lighting with ambient occlusion on; Bend is a
+  row of its own.
+- Follows: #5963 skips that contact while its row is on and carries a test that the two never
+  darken twice; docs/design/sun-visibility.md names the rule (its §9).
+- Not checked here: that #5963 works under both lighting modes.
+
+### 8.5 One grass shadow implementation, behind one row (#6127, #4193)
+
+Grass shadows are the cascade route of #6127, behind one new row "Grass shadows", off by
+default, under both lighting modes.
+
+- Why: the cascade route is on main (#6127 for #6075, its follow-up #6500), but main has
+  no row for it, so it cannot be switched, against the rule that every effect is a row
+  that is off in both looks.
+- Accepted: under Physical lighting, grass shadows go off until the row is switched on.
+- Follows: #4193 (the Grass shadows row draft) is reworked onto the cascade route, by its
+  author or with credit to them.
+
+### 8.6 Dust haze lives in the froxel grid; near dust is a later pass of its own
+
+- Why: the ground dust on main (#6130) starts 320 units from the camera
+  (`HAZE_NEAR_FADE`, engine/nvforever/src/medium_air_local.rs) and is the "far dust in the
+  grid" half of the #3032 design; nothing draws near dust, so the two were never in
+  conflict.
+- Follows: near dust is a separate depth-sliced pass with its own issue, under Later: it
+  is a new feature, and none starts until the roadmap's Now column is landed or parked.
+
+### 8.7 The sun's depth bias in game units (#6325)
+
+Goes in as reviewed: the stills at 07:00 and noon (Gaussian and Temporal) show no shadow
+detaching. Its follow-up, telling spot lights from cascades by a flag instead of a float
+comparison, is #7061.
+
+### 8.8 A 32-bit HDR target (#3973), in two steps
+
+1. The Pip-Boy screen's mark moves out of the main target's alpha channel
+   (`SCREEN_MARK`, engine/nvforever/src/imagespace.wesl), since `Rg11b10Ufloat` has none.
+2. The format becomes a row that is off by default. Pictures come before it is made a
+   default anywhere.
+
+- Why: #3973 measured 1.1 to 1.5 ms less at 1080p on a Steam Deck, at the price of a small
+  picture change, so it is offered, not imposed.
+
+### 8.9 The scene cube for authored reflections (#6035, #6056)
+
+1. Wanted. The existing row "Reflections on authored materials" becomes a choice (Off /
+   Sky and room / Scene) instead of gaining a second row: one cube fits a view.
+2. Sun shadows are left out of the capture in the first pull request, with a picture pair;
+   the main camera's cascades are shared only if the pictures show the difference matters.
+3. The refresh distance of 256 units is a constant [design]; it becomes a quality step
+   only if a measurement on an integrated GPU shows the capture's cost matters.
+4. The first pull request is the capture, the refresh rules, the setting, the spec note
+   and a smoke scenario. Parallax correction indoors and anything screen-space are later
+   issues.
+
+### 8.10 Presets by hardware (#5197)
+
+1. A top-level choice, or the first start, may set Display rows (render scale,
+   anti-aliasing, the upscaler), for rows the player has not changed by hand.
+2. The tiers' values are NVForever's own, from its own measurements, not read from the
+   install's four preset files. This changes what the Quality row does today.
+3. The tiers are Low, Medium, High and Ultra; a machine that is not recognised starts on
+   Medium; the budgets wait for the settings sweep's data (#5229).
+4. Enhanced starts at Medium; there is no Enhanced at Low.
+
+### 8.11 Left with the maintainer
+
+- The Bevy 0.21 upgrade: when it happens is engine-wide and the maintainer's call. The
+  graphics side's wish is only this: not before §8.2 and §8.3 have landed, and with a short
+  freeze on vendored changes while it happens.
+- Irradiated storms (#6874, part c): gameplay, not graphics. The renderer needs nothing new
+  for it (storm colours already follow the weather's own); nothing is built before the
+  maintainer answers there.

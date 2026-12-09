@@ -296,7 +296,42 @@ pub struct Character {
     held: Option<Held>,
     /// Steps held so far ([`Self::hold_when_stuck`], a count for reports).
     pub held_steps: u32,
+    /// Put this character on the nearest free spot when it is pinned by the feet
+    /// ([`PhysWorld::move_character`], [`PINNED_SECS`]): on the ground, asked to move or
+    /// jump, it neither moves nor has room to rise because an edge overhangs its bottom
+    /// cone (issue #6935). Off by default; the game turns it on for the player.
+    pub free_when_pinned: bool,
+    /// Seconds the character has been pinned by the feet so far.
+    pinned_for: f32,
+    /// The last time it was freed ([`Self::free_when_pinned`]), for the caller to report
+    /// and take: where it was pinned and where it was put.
+    pub freed: Option<Freed>,
 }
+
+/// A character freed from a pin by the feet ([`Character::free_when_pinned`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Freed {
+    /// Where its feet were pinned.
+    pub from: [f32; 3],
+    /// Where they were put.
+    pub to: [f32; 3],
+    /// How far above the feet the edge that held it down was met, game units.
+    pub overhang: f32,
+}
+
+/// How long a character asked to move stays pinned by the feet before it is put on the
+/// nearest free spot ([`Character::free_when_pinned`]), seconds [design, #6935: long enough
+/// that a step against a wall under a ledge does not count, short of the player giving up].
+pub const PINNED_SECS: f32 = 0.5;
+/// A step that moves the feet less than this, game units, makes no headway [design].
+const PINNED_HEADWAY: f32 = 0.25;
+/// The rings searched for a free spot around a pinned character, game units: every
+/// [`FREE_RING`] out to [`FREE_REACH`] [design, #6935: a few body widths; the boulder
+/// hollow's way out lies a ring or two away].
+const FREE_RING: f32 = 8.0;
+const FREE_REACH: f32 = 96.0;
+/// Directions tried on each ring.
+const FREE_DIRECTIONS: usize = 16;
 
 /// A character held where it got stuck ([`Character::hold_when_stuck`]): rapier's
 /// controller sweeps the shape at most [`CONTROLLER_SWEEPS`] times a move, sliding along
@@ -476,6 +511,9 @@ impl PhysWorld {
             hold_when_idle_static: false,
             held: None,
             held_steps: 0,
+            free_when_pinned: false,
+            pinned_for: 0.0,
+            freed: None,
         };
         let body =
             self.insert_body(RigidBodyBuilder::kinematic_position_based().translation(c.center(self.k)).user_data(owner.encode()));
@@ -603,6 +641,7 @@ impl PhysWorld {
         c.air_top_z = None;
         c.held = None;
         c.perch_base = None;
+        c.pinned_for = 0.0;
         let center = c.center(self.k);
         self.w.bodies[c.body].set_translation(center, true);
         // A body that had gone to sleep (a character not moved for a while) stayed where
@@ -679,9 +718,126 @@ impl PhysWorld {
     /// (see [`wedged`]).
     pub fn move_character(&mut self, c: &mut Character, input: CharacterInput) -> CharacterStep {
         self.update_queries_for(crate::world::QueryConsumer::Controller);
-        let (step, push) = self.plan_move(c, input);
+        let start = c.feet;
+        let (mut step, push) = self.plan_move(c, input);
         self.apply_move(c, push);
+        if c.free_when_pinned {
+            self.free_if_pinned(c, &input, start, &mut step);
+        }
         step
+    }
+
+    /// [`Character::free_when_pinned`]: count the steps the character spends pinned by
+    /// the feet, and after [`PINNED_SECS`] put it on the nearest free spot.
+    ///
+    /// Pinned by the feet: on the ground, out of the water, asked to move or jump, the
+    /// step made no headway, the shape cannot rise [`MIN_STEP_UP`] because what is above
+    /// it meets it in its lower half (an edge leaning over it), and at the end a step in
+    /// no direction makes headway ([`Self::boxed_in`]). Two
+    /// boulders tilted against each other north-west of Goodsprings (0x00122057,
+    /// 0x00122058, `NVNRockCanyon12`) leave such a slot over the landscape: a fall between
+    /// them put the cone's tip on the ground under both lifted edges, where every sweep,
+    /// a step up and a jump met one of them, and the player needed the console [observed:
+    /// player report R-966B2865, `fnvtool phys walk` 2026-12-09, issue #6935]. Whether the
+    /// original's controller can be caught so is not known; its player walks out of such
+    /// places [hypothesis: no report of the trap in the original]. A head against a low
+    /// ceiling is met in the upper half and never counts [design].
+    fn free_if_pinned(&mut self, c: &mut Character, input: &CharacterInput, start: [f32; 3], step: &mut CharacterStep) {
+        let dt = self.params.dt;
+        let asked = input.jump || input.velocity[0].hypot(input.velocity[1]) > 1e-3;
+        let headway = (c.feet[0] - start[0]).hypot(c.feet[1] - start[1]).max((c.feet[2] - start[2]).abs());
+        let overhang = (asked && c.grounded && !c.swimming && headway < PINNED_HEADWAY).then(|| self.caught_under(c, c.feet)).flatten();
+        let Some(overhang) = overhang else {
+            c.pinned_for = 0.0;
+            return;
+        };
+        c.pinned_for += dt;
+        if !secs_reached(c.pinned_for, PINNED_SECS, dt) {
+            return;
+        }
+        c.pinned_for = 0.0;
+        // Only when no way leads off: a character pressed against a leaning face can walk away.
+        if !self.boxed_in(c) {
+            return;
+        }
+        let Some(to) = self.free_spot(c, input.velocity) else { return };
+        let from = c.feet;
+        self.place_character(c, to);
+        let k = self.k;
+        self.w.bodies[c.body].set_next_kinematic_translation(c.center(k));
+        c.freed = Some(Freed { from, to, overhang });
+        step.feet = c.feet;
+        step.grounded = c.grounded;
+    }
+
+    /// How far above `feet` an edge overhanging `c`'s lower half stops its shape from
+    /// rising [`MIN_STEP_UP`] (what holds it down by the bottom cone, see
+    /// [`Self::free_if_pinned`]); `None` with room to rise, or when what is above meets
+    /// the upper half (a ceiling over the head).
+    fn caught_under(&self, c: &Character, feet: [f32; 3]) -> Option<f32> {
+        let k = self.k;
+        let solid = solid_for(c.ignore_layers, c.passes_characters);
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
+        let q = self.w.query_pipeline_with_filter(filter);
+        let offset = c.gap.min(WALL_GAP).max(c.params.skin);
+        let opts = ShapeCastOptions {
+            max_time_of_impact: (MIN_STEP_UP + offset) * k,
+            target_distance: offset * k,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let at = Pose::from_translation((vec3(feet) + Vector::Z * (c.params.height / 2.0)) * k);
+        let (_, hit) = q.cast_shape(&at, Vector::Z, c.shape.as_ref(), opts)?;
+        if hit.time_of_impact / k - STEP_UP_MARGIN >= MIN_STEP_UP {
+            return None;
+        }
+        let above = hit.witness1.z / k - feet[2];
+        (above < c.params.height / 2.0).then_some(above)
+    }
+
+    /// Whether the controller moves `c` nowhere: a step of [`FREE_RING`] in each of
+    /// [`FREE_DIRECTIONS`] directions makes no headway ([`Self::free_if_pinned`]).
+    fn boxed_in(&self, c: &Character) -> bool {
+        let k = self.k;
+        let solid = solid_for(c.ignore_layers, c.passes_characters);
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
+        let q = self.w.query_pipeline_with_filter(filter);
+        let kcc = c.controller(k);
+        let pos = Pose::from_translation(c.center(k));
+        (0..FREE_DIRECTIONS).all(|i| {
+            let a = i as f32 * std::f32::consts::TAU / FREE_DIRECTIONS as f32;
+            let want = Vector::new(a.cos(), a.sin(), 0.0) * (FREE_RING * k);
+            let m = kcc.move_shape(self.params.dt, &q, c.shape.as_ref(), &pos, want, |_| {});
+            m.translation.x.hypot(m.translation.y) / k < PINNED_HEADWAY
+        })
+    }
+
+    /// The nearest place to put a pinned character `c` ([`Self::free_if_pinned`]): on
+    /// rings [`FREE_RING`] apart out to [`FREE_REACH`], each tried first in the direction
+    /// asked (`velocity`), a spot [`Self::character_spot`] gives at the feet's level or a
+    /// little above (the top of what pins it), where the character is not caught under an
+    /// edge again [design, #6935].
+    fn free_spot(&mut self, c: &Character, velocity: [f32; 2]) -> Option<[f32; 3]> {
+        let ahead = velocity[1].atan2(velocity[0]);
+        let mut turns: Vec<f32> = (0..FREE_DIRECTIONS).map(|i| i as f32 * std::f32::consts::TAU / FREE_DIRECTIONS as f32).collect();
+        // Nearest to the direction asked first.
+        let off = |a: f32| (a - std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        turns.sort_by(|a, b| off(*a).abs().total_cmp(&off(*b).abs()));
+        let rings = (FREE_REACH / FREE_RING).round() as usize;
+        for ring in 1..=rings {
+            let r = ring as f32 * FREE_RING;
+            for &t in &turns {
+                let a = ahead + t;
+                let [x, y] = [c.feet[0] + r * a.cos(), c.feet[1] + r * a.sin()];
+                for rise in [0.0, SPOT_UP] {
+                    let Ok(feet) = self.character_spot(c, [x, y, c.feet[2] + rise]) else { continue };
+                    if self.caught_under(c, feet).is_none() {
+                        return Some(feet);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// [`Self::move_character`]'s work that only reads the world: the character's new

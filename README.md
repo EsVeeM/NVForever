@@ -27,6 +27,7 @@ from NVIDIA: see [docs/dlss.md](docs/dlss.md).
   **Run**, then **<Edit…>**) and start it from there. It loads the plugins ticked in MO2,
   in MO2's order, and the game folder MO2 manages. See
   [docs/mod-organizer-2.md](docs/mod-organizer-2.md). `--mo2` only reads that instance.
+  Started from MO2, NVForever leaves out the launcher's own mods folder.
 - **Without a mod manager:** put the mod in the game's `Data` folder, then turn its plugin
   on in `Documents\My Games\NVForever\plugins.txt` with a `*` in front of its line. The
   order of the lines is the load order. NVForever keeps its own list, so the original

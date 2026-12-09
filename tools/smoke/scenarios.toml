@@ -211,6 +211,22 @@ paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
 cmd = ["cargo", "test", "--release", "--locked"]
 cwd = "engine"
 
+# nvforever's library unit tests, left out of the plain `cargo test` above (`test = false`,
+# #6725) and run by CI's engine-game-tests job.
+[[check]]
+name = "engine game library tests"
+paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
+cmd = ["cargo", "test", "--release", "--locked", "-p", "nvforever", "--lib"]
+cwd = "engine"
+
+# nvf-play's library unit tests, left out of the plain `cargo test` above too (`test = false`,
+# #6725), with the features the workspace build gives them; CI's engine-play-tests job.
+[[check]]
+name = "engine play library tests"
+paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
+cmd = ["cargo", "test", "--release", "--locked", "-p", "nvf-play", "--lib", "--features", "nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support"]
+cwd = "engine"
+
 [[check]]
 name = "engine clippy"
 paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
@@ -2003,6 +2019,29 @@ forbid = [
 ]
 
 [[scenario]]
+name = "third-person-motion-left"
+source = "owner 2026-12-07 and 2026-12-08, #6536 (engine/nvforever/src/player_body.rs, player_body/mirror_legs.rs, third_motion.rs; docs/design/player-body.md §1.4a.5): with Third-person body motion on, going to the left is the mirror image of going to the right. The original's unarmed walk and run left turn the whole body a quarter turn and the right ones step sideways square (91 degrees apart, measured as the clips' hips face), so going left unarmed the body plays the right clips mirrored, the arms unmirrored; a weapon drawn plays its own clips (the rifle's run left is already the mirror image of its run right, 5 degrees apart); a strafe to the left at a run leans the body 4 degrees to the left, and a run ahead and to the left turns the legs (at most 40 degrees)"
+note = "the varmint rifle is given at the start and stays away until 10.5 s; the view goes to third person at 3 s; the run is to the left from 5 s, ahead and to the left from 7.5 s, a stop at 10 s, the rifle drawn at 10.5 s and a run to the left again 12-14.5 s. Shots mid-strafe, mid-diagonal and mid-strafe with the rifle (third_motion_left_strafe.png, third_motion_left_diagonal.png, third_motion_left_rifle.png), to compare flipped with a strafe to the right and with third-person-motion's third_motion_diagonal.png"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/player_body/mirror_legs.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_CONTROL = "3:view,10.5:weapon", NVF_PLAY_TEST_LOOK = "4:0:0", NVF_PLAY_TEST_MOVE = "5:0:-1,7.5:1:-1,10:0:0,12:0:-1,14.5:0:0", NVF_PLAY_TEST_SHOTS = "7:third_motion_left_strafe.png,9.5:third_motion_left_diagonal.png,13.5:third_motion_left_rifle.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--third-person-motion"]
+run_seconds = 16
+expect = [
+  { text = "third-person motion: on", label = "the main switch is on from the command line" },
+  { re = 'player Third rig: MoveMirrored\(Stand, false, true, Left, None, false, false\) plays \S+\\mtfastright\.kf mirrored, the arms its own \(\S+\\mtfastleft\.kf faces (?P<n>\d+)° off its mirror image\)', range = [80, 100], label = "unarmed, the strafe to the left runs on the strafe to the right, mirrored but for the arms: the run left's hips face 91 degrees off the run right's mirror image" },
+  { re = 'player Third rig: MoveMirrored\(Stand, false, true, Forward, None, false, false\) plays \S+\\mtfastforward\.kf mirrored, the arms its own', label = "ahead and to the left the forward run is mirrored too: the blend is the mirror image of ahead and to the right" },
+  { re = 'player Third rig: MoveMirrored\(Stand, false, true, Left, Some\("2hr"\), false, false\): a weapon drawn, the way.s own plays', label = "with the rifle drawn the run to the left is the rifle's own" },
+  { re = 'third-person motion: lean -?[\d.]+ -(?P<n>[\d.]+) deg, diagonal 0\.0 deg', range = [3.5, 4.5], label = "strafing to the left at a run the body leans 4 degrees to the left, as a strafe to the right leans it 4 to the right" },
+  { re = 'third-person motion summary: (?P<n>\d+) frames', range = [100, 1e9], label = "the motion was active in third person going to the left" },
+  { re = 'third-person motion summary: .*most lean (?P<n>[\d.]+) degrees', range = [2, 12.01], label = "the body leans into the runs to the left, within the 12 degree limit" },
+  { re = 'third-person motion summary: .*most diagonal (?P<n>[\d.]+) degrees', range = [5, 40.01], label = "the run ahead and to the left turns the legs, within the 40 degree limit" },
+]
+forbid = [
+  { re = 'MoveMirrored\(.*Some\("2hr"\).* plays \S+ mirrored', label = "no rifle clip is mirrored: the arms would swing the rifle across the body" },
+]
+
+[[scenario]]
 name = "first-person-pistol-step-rate"
 source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace; docs/spec-notes/animation.md §9.5): with the 9mm Pistol out, the first-person movement clips step at the original's rate, 1.94 a second walking forward and 2.81-2.91 running; the exit summary counts the arms rig's steps (the start is on the main street clear of the rough ground by the west houses, so the run is one steady stretch)"
 areas = ["player-body"]
@@ -2441,7 +2480,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
   { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 36$', label = "thirty-six lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance and Third-person body motion's eight); lines 1 to 11 drawn (the note)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 37$', label = "thirty-seven lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance, Third-person body motion's eight and Seamless doors, #6118); lines 1 to 11 drawn (the note)" },
   { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
@@ -2647,7 +2686,7 @@ paths = ["engine/nvforever/src/hdr.rs", "engine/nvforever/src/hdr_calibrate.rs",
 env = { NVF_HDR = "1", NVF_PLAY_TEST_SDR_SURFACE = "1" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 12
-expect = ["hdr: this surface offers no Rgba16Float; staying SDR", "hdr: HDR asked for, but this screen offers no HDR (Windows HDR off?)"]
+expect = ["hdr: this surface offers no Rgba16Float; staying SDR", { re = 'hdr: HDR asked for, but (this screen|an X11 window) offers no HDR', label = "the corner text says HDR was asked for and the screen offers none (its reason by window system, #6667)" }]
 forbid = ["hdr: window surface Rgba16Float (scRGB)", "hdr: output on (scRGB)", "Caught rendering error"]
 
 [[scenario]]
@@ -3434,7 +3473,7 @@ expect = [
   { text = "settings: fps-counter-graph on", label = "the frame graph row is turned on" },
   { re = 'fps counter: first graph drawn \(\d+ x \d+ pixels\)', label = "the frame graph is drawn" },
   { text = "settings: fps-counter-split on", label = "the frame split row is turned on" },
-  { re = 'fps counter: first split reading main [\d.]+ ms, render [\d.]+ ms \(wait [\d.]+ ms\)(, GPU [\d.]+ ms)?$', label = "the frame split's first reading (main, render with its wait for the window's image; GPU where timestamps were taken)" },
+  { re = 'fps counter: first split reading main [\d.]+ ms( \(extract [\d.]+ ms\))?, render [\d.]+ ms \(wait [\d.]+ ms\)(, GPU [\d.]+ ms)?$', label = "the frame split's first reading (main with its extraction wait, render with its wait for the window's image; GPU where timestamps were taken)" },
   { text = "settings: fps-counter-loaded on", label = "the loaded row is turned on" },
   { re = 'fps counter: first loaded reading \d+ cells, [1-9]\d* references drawn, \d+ actors, [1-9]\d* entities', label = "the loaded row's first counts, Goodsprings loaded" },
   { text = "settings: fps-counter-low Slowest frame", label = "the frame rate row's last figure is the slowest frame" },
@@ -3453,7 +3492,7 @@ run_seconds = 17
 expect = [
   { text = "pause menu: settings back to their defaults", label = "Defaults turns the split row off" },
   { text = "settings: fps-counter-split on", label = "the split row is turned on and stored" },
-  { re = 'fps counter: first split reading main [\d.]+ ms, render [\d.]+ ms \(wait [\d.]+ ms\)', label = "the split row reads" },
+  { re = 'fps counter: first split reading main [\d.]+ ms( \(extract [\d.]+ ms\))?, render [\d.]+ ms \(wait [\d.]+ ms\)', label = "the split row reads" },
 ]
 order = [["pause menu: settings back to their defaults", "settings: fps-counter-split on"]]
 
@@ -3469,8 +3508,8 @@ run_seconds = 14
 expect = [
   { text = "fps counter: the frame split row is on: GPU timestamps are taken for its GPU time", count = 1, label = "the INI's split row adds the GPU timestamps at the start" },
   { re = 'fps counter: GPU timestamps are taken (only while the frame split shows|all the time)', count = 1, label = "the split row's timestamps are taken: only while it shows when the overlay alone added them, all the time where a measuring path or a Tracy build added them too" },
-  { re = 'fps counter: first split reading main [\d.]+ ms, render [\d.]+ ms \(wait [\d.]+ ms\)(, GPU [\d.]+ ms)?$', label = "the split's first reading" },
-  { re = '(fps counter: first split reading main [\d.]+ ms, render [\d.]+ ms \(wait [\d.]+ ms\), GPU [\d.]+ ms$|fps counter: frame split without GPU time: the graphics device offers no timestamp queries$)', label = "the first split reading has its GPU time, or the device has no timestamp queries and says so" },
+  { re = 'fps counter: first split reading main [\d.]+ ms( \(extract [\d.]+ ms\))?, render [\d.]+ ms \(wait [\d.]+ ms\)(, GPU [\d.]+ ms)?$', label = "the split's first reading" },
+  { re = '(fps counter: first split reading main [\d.]+ ms( \(extract [\d.]+ ms\))?, render [\d.]+ ms \(wait [\d.]+ ms\), GPU [\d.]+ ms$|fps counter: frame split without GPU time: the graphics device offers no timestamp queries$)', label = "the first split reading has its GPU time, or the device has no timestamp queries and says so" },
 ]
 forbid = [{ text = "GPU timestamps were not taken from the start", label = "the timestamps were added at the start" }, { text = "fps counter: frame split without GPU time: no render pass has had a GPU time yet", label = "GPU times were taken but none reached the split" }, { text = "Caught rendering error", label = "a rendering (validation) error with the timestamps" }]
 
@@ -7398,6 +7437,188 @@ run_seconds = 24
 expect = [
   "crosshair: the third-person camera's line",
   { re = 'world sounds summary:.*impacts by material: glass 3 \(0 on collision without a material\)', label = "the three bottles hit (glass 3)" },
+]
+
+[[scenario]]
+name = "third-person-shots-close"
+source = "owner 2026-12-07, #6536 (the third-person aim check; engine/nvf-play/src/control.rs Crosshair::ray, aim_from; combat.rs fire; crates/fnv-combat/src/shot.rs leaving): in third person with the camera over the right shoulder the player's shots land under the crosshair at close range too: Sunny's bottles shot from about 110 units (third-person-shots shoots them from about 260)"
+note = "At 110 units the eye's line to a bottle is 20 degrees off the camera's line, so a shot along the eye's own view would pass each bottle about 40 units to its left. The debug line gives each shot's aim distance: what the line from the eye to the point under the crosshair meets first, the bottle itself when nothing stands between. Tracers stay 3 s; the shot at 11 s shows the first one, from the muzzle to the crosshair"
+areas = ["combat", "controls"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/combat.rs", "crates/fnv-combat/src/shot.rs"]
+env = { RUST_LOG = "info,nvf_play::combat=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_TRACERS = "3", NVF_PLAY_TEST_GOTO = "1:-68375:4946:8600", NVF_PLAY_TEST_SCRIPT = "3:start:VCG02,4:info:0x0010A1E6:SunnyRef", NVF_PLAY_TEST_CONTROL = "6:view,7:weapon,10:aimref=0010A202,10.5:fire,10.7:fire,13:aimref=0010A203,13.5:fire,13.7:fire,16:aimref=0010A204,16.5:fire,16.7:fire", NVF_PLAY_TEST_SHOTS = "11:third_person_shots_close.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4946,8700", "--no-messages"]
+run_seconds = 24
+expect = [
+  { re = "crosshair: the third-person camera's line \\(shoulder \\[(?P<n>[-\\d.e]+),", range = [39, 41], label = "the crosshair is the camera's line, 40 units right of the pivot" },
+  { re = 'combat: shot aimed from the eye \([^)]*\) at \([^)]*\) \((?P<n>\d+) units\)', range = [80, 160], all = true, label = "each shot aims at the point under the crosshair 110-140 units off, nothing between the eye and the bottle" },
+  { re = 'world sounds summary:.*impacts by material: glass 3 \(0 on collision without a material\)', label = "the three bottles hit (glass 3)" },
+]
+
+[[scenario]]
+name = "holstered-camera"
+source = "owner 2026-12-07, #6536 (engine/nvf-play/src/control.rs place_camera, ease_spot; player.rs; Gameplay › Camera): with Holstered camera spot on, the third-person camera sits straight behind the player (sideways 0, height -10) with the weapon away and over the right shoulder (40, -10) with it drawn, moving between the two as the weapon is drawn and put away"
+note = "In a home of its own so the shared one keeps the switch off: on from the start (NVF_PLAY_TEST_START_SETTINGS, so a run cut short before its end leaves nothing to undo), off on the settings page at 17 s. Third person at 6 s; the 9mm pistol drawn at 9 s and put away at 13 s. Shots: holstered_camera_holstered.png at 8 s (behind the player), holstered_camera_drawn.png at 12 s (over the right shoulder), holstered_camera_again.png at 15.5 s"
+areas = ["controls", "settings"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs"]
+env = { NVFOREVER_HOME = "holstered-camera-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "holstered-camera", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_PAUSE = "16:18", NVF_PLAY_TEST_SETTINGS = "17:holstered-camera", NVF_PLAY_TEST_CONTROL = "6:view,9:weapon,13:weapon", NVF_PLAY_TEST_SHOTS = "8:holstered_camera_holstered.png,12:holstered_camera_drawn.png,15.5:holstered_camera_again.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 21
+order = [[
+  { re = 'settings: holstered-camera on|NVF_PLAY_TEST_START_SETTINGS: holstered-camera is on already', label = "the switch is on from the start" },
+  { re = "crosshair: the third-person camera's line \\(shoulder \\[(?P<n>[-\\d.e]+),", range = [-1, 1], label = "third person with the weapon away: the camera's line passes straight behind the pivot" },
+  "camera: shoulder eased to drawn (40, -10)",
+  "camera: shoulder eased to holstered (0, -10)",
+  "settings: holstered-camera off",
+  "camera: shoulder eased to drawn (40, -10)",
+]]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'panicked', label = "nothing panics" },
+]
+
+[[scenario]]
+name = "aim-shoulder-camera"
+source = "owner 2026-12-08, #6536 (engine/nvf-play/src/control.rs place_camera, wanted_spot, ease_spot; player.rs; Gameplay › Camera): with Closer camera while aiming on, aiming a gun in third person brings the camera in close behind the right shoulder (35 right, 5 up, 70 behind) and letting go takes it back over the shoulder (40, -10, the wheel's 170); the crosshair is the camera's line there, so a shot with no spread lands on the man under it; off, the camera stays put while aiming"
+note = "The 9mm pistol at Easy Pete, held 500 units (7 m) north. In a home of its own: the switch on from the start (NVF_PLAY_TEST_START_SETTINGS), off on the settings page at 11.5 s and on again at 16.5 s. Third person at 4 s, drawn at 5 s; aimed at 8 s with a shot at 9.3 s, let go at 10 s; aimed with the switch off 13-14.5 s; aimed again 18-19.5 s. Shots: aim_shoulder_pistol_drawn.png (7.5 s, not aiming), aim_shoulder_pistol_on.png (9 s, the aiming spot), aim_shoulder_pistol_off.png (14 s, aiming as before), aim_shoulder_pistol_on_again.png (19 s)"
+areas = ["controls", "combat", "settings"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs"]
+env = { NVFOREVER_HOME = "aim-shoulder-camera-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_START_SETTINGS = "aim-shoulder-camera", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:20", NVF_PLAY_TEST_SCRIPT = "2.5:call:EasyPeteRef:SetRestrained:1,3:moveto:EasyPeteRef:player:0:500:0", NVF_PLAY_TEST_CONTROL = "4:view,5:weapon,6.5:aimnpc,8:aim,8.4:aimnpc,9.3:fire,9.5:fire,10:aim,13:aim,13.4:aimnpc,14.5:aim,18:aim,18.4:aimnpc,19.5:aim", NVF_PLAY_TEST_PAUSE = "11:12.5,16:17.5", NVF_PLAY_TEST_SETTINGS = "11.5:aim-shoulder-camera,16.5:aim-shoulder-camera", NVF_PLAY_TEST_SHOTS = "7.5:aim_shoulder_pistol_drawn.png,9:aim_shoulder_pistol_on.png,14:aim_shoulder_pistol_off.png,19:aim_shoulder_pistol_on_again.png" }
+args = ["--cell", "Goodsprings", "--play", "--hour", "12", "--no-voice", "--no-messages", "--size", "1920x1080"]
+run_seconds = 21
+order = [[
+  "camera: shoulder eased to aiming (35, 5), 70 behind",
+  { re = "test aid: aiming at actor 00104C80 \\(\\d+ units away, the third-person crosshair's line (?P<n>\\d+) right and 5 up of the pivot\\)", range = [34, 36], label = "the crosshair is built from the aiming spot: its line 35 right and 5 up of the pivot (pistol)" },
+  { re = 'combat: hit 0x00104C80 on ', label = "the shot with no spread lands on the man under the crosshair (pistol)" },
+  "camera: shoulder eased to drawn (40, -10), 170 behind",
+  "settings: aim-shoulder-camera off",
+  { re = "test aid: aiming at actor 00104C80 \\(\\d+ units away, the third-person crosshair's line (?P<n>\\d+) right and -10 up of the pivot\\)", range = [39, 41], label = "with the switch off the camera stays over the shoulder while aiming (pistol)" },
+  "settings: aim-shoulder-camera on",
+  "camera: shoulder eased to aiming (35, 5), 70 behind",
+]]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood (pistol)" },
+  { re = 'panicked', label = "nothing panics (pistol)" },
+]
+
+[[scenario]]
+name = "aim-shoulder-camera-rifle"
+source = "owner 2026-12-08, #6536 (engine/nvf-play/src/control.rs place_camera, wanted_spot, ease_spot): as aim-shoulder-camera with the varmint rifle, whose sights zoom the view further: the aiming spot frames the head, the shoulder and the rifle at the lower left with the crosshair clear of them"
+note = "The varmint rifle at Easy Pete, held 500 units north, in aim-shoulder-camera's home: the switch on from the start, off at 11.5 s, on again at 16.5 s. Third person at 4 s, drawn at 5 s; aimed 8-10 s, aimed with the switch off 13-14.5 s. Shots: aim_shoulder_rifle_drawn.png (7.5 s), aim_shoulder_rifle_on.png (9 s, the aiming spot), aim_shoulder_rifle_off.png (14 s, aiming as before)"
+areas = ["controls", "settings"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs"]
+env = { NVFOREVER_HOME = "aim-shoulder-camera-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "aim-shoulder-camera", NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_SCRIPT = "2.5:call:EasyPeteRef:SetRestrained:1,3:moveto:EasyPeteRef:player:0:500:0", NVF_PLAY_TEST_CONTROL = "4:view,5:weapon,6.5:aimnpc,8:aim,8.4:aimnpc,10:aim,13:aim,13.4:aimnpc,14.5:aim", NVF_PLAY_TEST_PAUSE = "11:12.5,16:17.5", NVF_PLAY_TEST_SETTINGS = "11.5:aim-shoulder-camera,16.5:aim-shoulder-camera", NVF_PLAY_TEST_SHOTS = "7.5:aim_shoulder_rifle_drawn.png,9:aim_shoulder_rifle_on.png,14:aim_shoulder_rifle_off.png" }
+args = ["--cell", "Goodsprings", "--play", "--hour", "12", "--no-voice", "--no-messages", "--size", "1920x1080"]
+run_seconds = 19
+order = [[
+  "camera: shoulder eased to aiming (35, 5), 70 behind",
+  { re = "test aid: aiming at actor 00104C80 \\(\\d+ units away, the third-person crosshair's line (?P<n>\\d+) right and 5 up of the pivot\\)", range = [34, 36], label = "the crosshair is built from the aiming spot: its line 35 right and 5 up of the pivot (rifle)" },
+  "camera: shoulder eased to drawn (40, -10), 170 behind",
+  "settings: aim-shoulder-camera off",
+  "settings: aim-shoulder-camera on",
+]]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood (rifle)" },
+  { re = 'panicked', label = "nothing panics (rifle)" },
+]
+
+[[scenario]]
+name = "free-turn-sneak"
+source = "owner 2026-12-07, #6536 (engine/nvf-play/src/control.rs detach_camera, free_mode; player.rs; Gameplay › Camera): with Detached third-person camera on, sneaking with the weapon away turns the body to the way it sneaks (360 while sneaking is Full by default), so sneaking back towards the camera and to the right plays the forward sneak; set to Off on the page, crouched, the body turns to face where the camera looks, the camera goes behind it, and sneaking back plays the backward sneak"
+note = "In a home of its own: the page changes a row there (set to Full first, in case an earlier run left Off). Detached third-person camera on from the start; third person at 4 s, crouched at 5 s; sneaking back from 6 s, to the right from 9 s, stopped at 11 s; 360 while sneaking Off at 12.5 s; back again from 15 s to 17.5 s. Shots: free_turn_sneak_back.png at 8.5 s (facing the camera, sneaking towards it), free_turn_sneak_right.png at 10.5 s (side on), free_turn_sneak_off.png at 17 s (its back to the camera, sneaking backwards)"
+areas = ["controls", "player-body", "settings"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVFOREVER_HOME = "free-turn-sneak-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "detached-camera", NVF_PLAY_TEST_PAUSE = "2:3.5,12:14", NVF_PLAY_TEST_SETTINGS = "2.5:detached-camera-sneak=Full,12.5:detached-camera-sneak=Off", NVF_PLAY_TEST_CONTROL = "4:view,5:sneak", NVF_PLAY_TEST_MOVE = "6:-1:0,9:0:1,11:0:0,15:-1:0,17.5:0:0", NVF_PLAY_TEST_SHOTS = "8.5:free_turn_sneak_back.png,10.5:free_turn_sneak_right.png,17:free_turn_sneak_off.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 19
+order = [[
+  "third-person camera: detached, the player turns to the way they move",
+  { re = 'player Third rig: Move\(Sneak, \w+, \w+, Forward, None, false, false\) plays', label = "sneaking back and to the right plays the forward sneak" },
+  "settings: detached-camera-sneak Off",
+  { text = "detached camera: the body turns to face where the camera looks (sneaking, weapon away)", label = "360 while sneaking Off: crouched, the body turns to the camera's way" },
+  { re = "detached camera: the body faces the camera's way after (?P<n>[\\d.]+) s", range = [0.15, 0.9], label = "a quarter turn at a fifth each 60th of a second (about 0.4 s)" },
+  "third-person camera: behind the player again",
+  { re = 'player Third rig: Move\(Sneak, \w+, \w+, Backward, None, false, false\) plays', label = "the backward sneak is first wanted now: with 360 every way played the forward one" },
+]]
+expect = [
+  { re = 'detached camera summary: travel turns \d+ frames \(sneaking (?P<n>\d+),', range = [120, 1e9], label = "crouched, the body turned to the way it went (Full)" },
+  { re = "detached camera summary: .*most off the camera's way while moving \\d+ degrees \\(sneaking (?P<n>\\d+),", range = [170, 181], label = "sneaking back towards the camera the body faced it" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'NVF_PLAY_TEST_SETTINGS: \S+ is greyed now', label = "the detached camera is on before its list is set" },
+  { re = 'panicked', label = "nothing panics" },
+]
+
+[[scenario]]
+name = "free-turn-weapon-out"
+source = "owner 2026-12-07, #6536 (engine/nvf-play/src/control.rs detach_camera, free_mode; Gameplay › Camera): with Detached third-person camera on and 360 with the weapon out off (the default), drawing the 9mm pistol while running back towards the camera turns the body to face where the camera looks (Turn speed, weapon out or aiming: a fifth of the turn left each 60th of a second, a half turn in about half a second) and the camera goes behind it; with the pistol out the body keeps facing the aim and runs back with the pistol's backward run; put away, the body turns to the way it runs again"
+note = "In a home of its own (the start's switch is kept in the INI). Detached third-person camera on from the start; third person at 3 s; running back towards the camera from 5 s (the body turns to face it), the pistol drawn at 7 s, put away at 11 s, stopped at 13 s. Shots: free_turn_weapon_away.png at 6.5 s (running back, facing the camera), free_turn_weapon_out.png at 9.5 s (running back with the pistol, its back to the camera), free_turn_weapon_away_again.png at 12.5 s (facing the camera again)"
+areas = ["controls", "player-body"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs"]
+env = { NVFOREVER_HOME = "free-turn-weapon-out-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_START_SETTINGS = "detached-camera", NVF_PLAY_TEST_CONTROL = "3:view,7:weapon,11:weapon", NVF_PLAY_TEST_MOVE = "5:-1:0,13:0:0", NVF_PLAY_TEST_SHOTS = "6.5:free_turn_weapon_away.png,9.5:free_turn_weapon_out.png,12.5:free_turn_weapon_away_again.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 15
+order = [[
+  "third-person camera: detached, the player turns to the way they move",
+  { text = "detached camera: the body turns to face where the camera looks (standing, weapon out)", label = "drawn, the body turns to the camera's way" },
+  { re = "detached camera: the body faces the camera's way after (?P<n>[\\d.]+) s \\(a turn of (17\\d|18\\d) degrees\\)", range = [0.25, 0.9], label = "a half turn at a fifth each 60th of a second (about 0.5 s)" },
+  "third-person camera: behind the player again",
+  { text = "detached camera: 360-degree movement, the body turns to the way it moves (standing, weapon away)", label = "put away, the body turns to the way it runs again" },
+]]
+expect = [
+  { re = 'player Third rig: Move\(Stand, \w+, \w+, Backward, Some\("1hp"\), false, false\) plays', label = "with the pistol out the backward run plays: the body faces the aim" },
+  { re = 'detached camera summary: travel turns \d+ frames \(sneaking \d+, weapon out (?P<n>\d+)\)', range = [0, 0], label = "never turned to the way it ran with the pistol out" },
+  { re = 'detached camera summary: .*camera behind \d+ frames \(weapon out (?P<n>\d+)\)', range = [60, 1e9], label = "with the pistol out the camera was behind the player" },
+  { re = "detached camera summary: .*while moving \\d+ degrees \\(sneaking \\d+, weapon out (?P<n>\\d+)\\)", range = [0, 1], label = "running with the pistol out the body faced where the camera looks" },
+  { re = "detached camera summary: .*while moving (?P<n>\\d+) degrees", range = [170, 181], label = "running back with the weapon away the body faced the camera" },
+]
+forbid = [
+  { re = 'panicked', label = "nothing panics" },
+]
+
+[[scenario]]
+name = "free-turn-lean"
+source = "owner 2026-12-08, #6536 (engine/nvforever/src/third_motion.rs accel lean; player_body.rs; settings.rs detached-camera-lean; docs/design/player-body.md §1.4; Gameplay › Camera): with Detached third-person camera on and Lean into starts, stops and turns on (its default), Third-person body motion left off, the third-person body running with the weapon away leans forward into a start (at most 50 degrees, about 29 shown), back against a stop (at most 35, about 21 shown), and into the half turn of a reversal (at most 25, about 24 shown)"
+note = "In a home of its own (the start's switches are kept in the INI). Detached third-person camera on from the start; third person at 3 s, the camera zoomed to 250 at 3.2 s; a run to the camera's right from 5 s (the body turns a quarter turn to it, so the camera sees its side), a stop at 7 s, the run to the right again from 8.5 s, reversed to the left at 10 s (a half turn), a stop at 12 s. Shots mid-lean: free_turn_lean_start.png at 5.25 s, free_turn_lean_stop.png at 7.2 s, free_turn_lean_turn.png at 10.3 s"
+areas = ["player-body", "controls", "settings"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/control.rs"]
+env = { NVFOREVER_HOME = "free-turn-lean-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "detached-camera,detached-camera-lean", RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_CONTROL = "3:view,3.2:zoom=250", NVF_PLAY_TEST_MOVE = "5:0:1,7:0:0,8.5:0:1,10:0:-1,12:0:0", NVF_PLAY_TEST_SHOTS = "5.25:free_turn_lean_start.png,7.2:free_turn_lean_stop.png,10.3:free_turn_lean_turn.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 13.5
+expect = [
+  { text = "detached camera: 360-degree movement, the body turns to the way it moves (standing, weapon away)", label = "the body turns to travel with the weapon away" },
+  { re = 'detached camera lean summary: (?P<n>\d+) frames', range = [100, 1e9], label = "the lean showed with Third-person body motion off" },
+  { re = 'detached camera lean summary: .*most lean ahead (?P<n>[\d.]+) degrees', range = [20, 40], label = "a start at a run leans the body forward, within the 50 degree most" },
+  { re = 'detached camera lean summary: .*back (?P<n>[\d.]+) degrees', range = [12, 30], label = "a stop leans it back, within the 35 degree most" },
+  { re = 'detached camera lean summary: .*to the side (?P<n>[\d.]+) degrees', range = [15, 25.01], label = "the half turn of the reversal leans it into the turn, within the 25 degree most" },
+]
+forbid = [
+  { re = 'third-person motion summary', label = "Third-person body motion stays off: the lean needs no main switch" },
+  { re = 'panicked', label = "nothing panics" },
+]
+
+[[scenario]]
+name = "vanity-camera-key"
+source = "owner 2026-12-07, #6536 (engine/nvf-play/src/vanity.rs key; bindings.rs KeyTaps; control.rs place_camera; Gameplay › Camera): with Vanity camera on a key on, in third person a double tap of the Vanity Camera key (Z, shared with Grab) starts the vanity camera, the circling camera held, no farther from the player than Vanity camera distance (300 by default) however far the wheel zoomed; a second double tap ends it, the camera behind the player again at the wheel's zoom; a single tap does nothing, and Z held past the double tap's window (0.3 s) grabs"
+note = "In a home of its own (the start's switch is kept in the INI). Vanity camera on a key on from the start; third person at 3 s, the wheel's zoom at its farthest (450) at 4 s; a single tap of Z at 4.5 s (nothing), a double tap at 6 s (the vanity camera on), the orbit aid swings it round to 160 degrees, 10 down, at 9 s, a double tap at 14 s (off), Z held 0.6 s at 16 s (Grab). The mouse's swing (the turn and tilt speed rows) is not driven: the look aid turns the view, not the orbit. Shots: vanity_camera_key_orbit.png at 11 s (the player seen from nearly in front, 300 units off), vanity_camera_key_after.png at 15.5 s (behind the player again, 450 units off)"
+areas = ["controls"]
+paths = ["engine/nvf-play/src/vanity.rs", "engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/grab.rs"]
+env = { NVFOREVER_HOME = "vanity-camera-key-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "vanity-camera-key", NVF_PLAY_TEST_CONTROL = "3:view,4:zoom=450,9:orbit=160:-10", NVF_PLAY_TEST_KEYS = "4.5:z:0.05,6:z:0.05,6.15:z:0.05,14:z:0.05,14.15:z:0.05,16:z:0.6", NVF_PLAY_TEST_SHOTS = "11:vanity_camera_key_orbit.png,15.5:vanity_camera_key_after.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 19
+order = [[
+  { text = "vanity: on (key): no farther than 300 units (the zoom at 450)", label = "a double tap of Z starts the vanity camera, no farther than 300 units with the wheel's zoom at 450" },
+  { text = "vanity: off (key)", label = "a second double tap ends it" },
+  { re = 'grab: (nothing under the crosshair to pick up|picked up |.* is too heavy to pick up)', label = "Z held past the double tap's window grabs" },
+]]
+expect = [
+  { text = "vanity: on (key)", count = 1, label = "the single tap starts nothing" },
+  { re = 'vanity: (off|not on) ', count = 1, label = "the vanity camera ends once, by its key" },
+  { re = 'grab: (nothing under the crosshair to pick up|picked up |.* is too heavy to pick up)', count = 1, label = "only the hold grabs: neither the single tap nor the double taps" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_START_SETTINGS: (no row|.* is not a switch)', label = "the switch is understood" },
+  { re = 'panicked', label = "nothing panics" },
 ]
 
 [[scenario]]
@@ -11757,6 +11978,22 @@ expect = [
 forbid = ["world: the start's read-ahead begins under", "world: the start's cells drawn:"]
 
 [[scenario]]
+name = "travel-pool-prep"
+source = "PR #6900 (#6887): exterior travel cells wait for the read pool under the loading screen so their models and terrain/water textures are prepared off the main thread instead of stalling the arrival frames"
+note = "Starts in GSDocMitchellHouse, travels via cow to FreesideWorld (-2, -3) at 4 s, and checks that Freeside's exterior cells are drawn with their models and textures prepared on the read pool before the loading screen drops"
+areas = ["loading", "streaming"]
+paths = ["engine/nvforever/src/world.rs", "engine/nvforever/src/terrain.rs", "engine/nvf-assets/src/model.rs", "engine/nvf-assets/src/texture.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "4:cow FreesideWorld -2 -3;4.3:close" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--plugins", "FalloutNV.esm", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 10
+order = [[
+  "travel to worldspace 0010BEEA (FreesideWorld)",
+  { re = "world: the travel's cells drawn: (?P<n>\\d+) with their models and textures prepared on the read pool, 0 before", range = [9, 100], label = "Freeside's exterior travel cells are drawn with models and textures prepared on the read pool" },
+  "loading screen down after",
+]]
+forbid = ["test aid NVF_STREAM_POOL_WAIT=0"]
+
+[[scenario]]
 name = "holmes-comes-from-far"
 source = "owner 2026-10-24 (actors heading for the player from outside the loaded area): Malcolm Holmes after the first star cap, as the original's observer capture holmes_far_travel showed (fnv_ai::process, docs/spec-notes/ai-observer.md §13)"
 note = "the player stands on Holmes's observed route, about 15,000 units west of SSHQMalcolmHolmesMarker; at 1 s AddItem gives the first star cap, whose OnAdd script (NVStarBottleCapScript) moves him to the marker out of the loaded area and enables him. His Dialogue package (Always Run, the player) walks him at the Low level, every 120 s, and the walk stops at the edge of the loaded area; from there he runs in and talks"
@@ -13249,6 +13486,39 @@ expect = [
 ]
 
 [[scenario]]
+name = "save-temp-clone-write"
+source = "issue #6808: once a mod placed a reference of a TempCloneForm clone, every save failed (saving reference ... of temporary cloned base ... is not supported yet). The save now leaves the reference out as a tombstone, as for temporary MISC clones (docs/spec-notes/temporary-scene-bases.md), and writes the rest. The first half; save-temp-clone-load loads the save, so run them together"
+note = "the console clones the scriptless STAT XMarkerHeading with TempCloneForm, places the clone at the player, then saves; NVFOREVER_HOME keeps the run off the real saves"
+areas = ["save", "console"]
+paths = ["crates/fnv-game/src/retired_scene.rs", "crates/fnv-game/src/game.rs", "engine/nvf-play/src/save.rs"]
+# The console waits past the add-on packs' message boxes (each held 0.3 s), which run to about 13 s.
+env = { NVFOREVER_HOME = "save-temp-clone-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:ref tc6808 = TempCloneForm XMarkerHeading 1;20.5:player.placeatme tc6808 1;21:player.setav luck 8;22:save smoke-temp-clone;23:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 26
+expect = [
+  { re = 'console: ref tc6808 = TempCloneForm XMarkerHeading 1 >> 0x00FE', label = "TempCloneForm makes the clone" },
+  { re = 'console: player\.placeatme tc6808 1 >> 0xFF[0-9A-F]{6}', label = "the clone is placed at the player" },
+  { text = "save: left out 1 placed reference(s) of temporary cloned bases", label = "the save says it left the clone's reference out" },
+  { re = 'save: wrote .*smoke-temp-clone\.nvfsave \(manual', label = "the save is written" },
+  { text = "is not supported yet", count = 0, label = "no save refused over the clone" },
+]
+order = [["console: player.placeatme tc6808 1 >>", "save: left out 1 placed reference", "save: wrote"]]
+
+[[scenario]]
+name = "save-temp-clone-load"
+source = "issue #6808: the second half of save-temp-clone-write's round trip: the save made while a TempCloneForm clone's reference stood loads, and the rest of the game state came back"
+areas = ["save"]
+paths = ["crates/fnv-game/src/retired_scene.rs", "crates/fnv-game/src/game.rs", "engine/nvf-play/src/save.rs"]
+env = { NVFOREVER_HOME = "save-temp-clone-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "12:player.getav luck;12.5:save smoke-temp-clone-again;13:close" }
+args = ["--play", "--load", "smoke-temp-clone", "--no-voice"]
+run_seconds = 16
+expect = [
+  { re = 'load: restored .*smoke-temp-clone\.nvfsave: \d+ changed references', label = "the game state is restored" },
+  { re = 'console: GetActorValue on player >> 8\.00', label = "the player's Luck came back" },
+  { re = 'save: wrote .*smoke-temp-clone-again\.nvfsave \(manual', label = "the loaded game saves again" },
+]
+
+[[scenario]]
 name = "fort-vulpes-write"
 note = "Caesar's tent is in TheFortWorld's cell 0,0 (0x0013C715); Vulpes stands at (1588, 2022, 2184), the player a little west of him"
 source = "issue #2560: in Caesar's tent at The Fort, Caesar, Lucius, the Praetorians and the mongrels went into combat with Vulpes Inculta half a second after a load and killed him. Vulpes is in VCaesarsLegionFaction and ArmorNCRFactionNVEnemy, which VCaesarsLegionFaction names an Enemy; the Legion faction names itself an Ally, and an ally is never attacked (docs/spec-notes/factions.md §4). The first half: a save in the tent; fort-vulpes-load loads it, so run them together"
@@ -13817,6 +14087,26 @@ expect = [
   { re = 'save: wrote .*systemsave\.nvfsave \(system, ', min = 2, label = "the system slot is written each time" },
   { re = 'save: ForceSave asked by a script: "Save \d+"', label = "ForceSave names a new save" },
   { re = 'save: wrote .*Save \d+\.nvfsave \(manual, ', label = "ForceSave's save is written" },
+]
+
+[[scenario]]
+name = "load-origin-fall"
+source = "#6805: reports from four installs found the player at the world origin of WastelandNV, (0, 0, 2), in a session's first seconds, and the fall-through rule put them on the terrain there; the rule now waits for the game's placement (the start's or the save's, a travel's arrival) and puts a player found at the origin back where the game put them. A save in Goodsprings loaded while playing (the new run starts from it) places the player at the save both times, never at the origin"
+areas = ["save", "physics"]
+paths = ["engine/nvf-play/src/player.rs", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/save.rs", "engine/nvforever/src/handoff.rs"]
+# The save waits past the add-on packs' message boxes (each held 0.3 s), as load-handoff's.
+env = { NVFOREVER_HOME = "origin-fall-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:save origin-fall-test;22:load origin-fall-test", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 90
+ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
+expect = [
+  { re = 'save: wrote .*origin-fall-test\.nvfsave', label = "the save is written" },
+  { re = 'load: restored .*origin-fall-test\.nvfsave: \d+ changed references', label = "the new run restores the save" },
+  { re = 'player placed: feet \(-68\d{3}, \d{4}, ', min = 2, label = "the start and the loaded save both place the player in Goodsprings, where the save was made" },
+  { re = 'player placed: feet \(-?0, -?0, ', count = 0, label = "no placement at the world origin" },
+  { re = 'player fell through at \(-?0, -?0, ', count = 0, label = "the fall-through rule never puts the player on the ground at the world origin" },
+  { text = "player stood at the world origin", count = 0, label = "the player is never found at the world origin" },
+  { text = "the new run took over and its world is in; ending it", label = "the new run's world comes in" },
 ]
 
 [[scenario]]
@@ -14993,6 +15283,20 @@ expect = [
 ]
 
 [[scenario]]
+name = "boulder-hollow-walk-out"
+source = "issue #6935 (player report R-966B2865, docs/spec-notes/physics.md §6.9.4): north-west of Goodsprings (cell -13,1) the player stood in the slot between the boulders 0x00122057 and 0x00122058 (NVNRockCanyon12), where no sweep, step up or jump moved it, and needed the console; the report's snapshot has the feet at (-50903, 7008, 8339), where the arrival puts --pos. Pinned by the feet for half a second while asked to move, the player is put on the nearest free spot (fnv-phys `free_when_pinned`) and runs on north"
+areas = ["physics", "controls"]
+paths = ["crates/fnv-phys/src/character.rs", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/player.rs"]
+env = { NVF_PLAY_TEST_MOVE = "8:1:0,13:0:0" }
+args = ["--play", "--pos=-50903,7008,8460", "--heading", "0", "--hour", "12", "--no-actors", "--no-voice", "--no-messages"]
+run_seconds = 15
+expect = [
+  { re = 'player placed: feet \(-50903, 7008, 83(3\d|4\d)\.\d\)', label = "put in the slot between the boulders, as in the report" },
+  { re = 'physics: the player was pinned by the feet at \(-5090\d, 700\d, 83\d\d\) under an edge \d+\.\d units up; put at', label = "pinned there, then freed" },
+  { re = 'physics: the player stepped up \d+ times, feet at \(-5\d{4}, (7[2-9]\d\d|[89]\d{3}), \d+\)', label = "ran north out of the boulders (before the fix the feet stayed at (-50903, 7008, 8340))" },
+]
+
+[[scenario]]
 name = "repconn-catwalk-stairs"
 source = "owner's playtest 2026-10-23 (docs/spec-notes/physics.md §6.9.1): the REPCONN Facility's catwalk stairs up to Chris Haversam's and Jason Bright's intercom (RocketLabMid); walking east up the 312-448 flight (24-unit risers and treads), then left up the 450-504 flight onto the intercom catwalk, without a jump (the feral ghouls left out: they block the stairs and fight)"
 areas = ["physics", "controls"]
@@ -16004,7 +16308,8 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
+  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -16423,7 +16728,7 @@ order = [[
   { text = "pause menu: list Changed; selected difficulty", label = "the Changed list opens on its first row" },
   { text = "pause menu: changed 3 row(s); keys difficulty,crosshair-style,god-mode", label = "exactly the three rows set, in the page's order" },
   "pause menu: inspect: Changed, keys on the rows, selected difficulty, lines 1-8 of 8",
-  { text = "pause menu: inspect: shown [Gameplay > Game], difficulty, , [Display > Interface], crosshair-style, , [Debug], god-mode", label = "each under where it lives, an empty line between places" },
+  { text = "pause menu: inspect: shown [Gameplay > Game], difficulty, , [Display > Crosshair], crosshair-style, , [Debug], god-mode", label = "each under where it lives, an empty line between places (crosshair-style under Display > Crosshair since #6663)" },
   { text = "pause menu: changed defaults; keys difficulty,crosshair-style,god-mode", label = "Defaults on the list puts back those rows" },
   "settings: difficulty Normal",
   "settings: crosshair-style Cross",
@@ -16648,7 +16953,8 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
+  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -16722,7 +17028,8 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
+  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -17673,6 +17980,43 @@ expect = [
   { text = "foot ik: … actors stood on uneven ground (the player)", label = "the player's feet placed on the hillside" },
   { re = 'foot ik: .*largest body drop (?P<n>[\d.]+) units', range = [0.5, 28.0], label = "the body lowered, within the limit" },
   { re = 'foot ik: .*foot raise (?P<n>[\d.]+) units', range = [0.5, 40.0], label = "a foot raised, within the limit" },
+]
+
+[[scenario]]
+name = "npc-diagonal-movement"
+source = "owner decision 2026-12-08, #6536 (engine/nvforever/src/npc_diagonal.rs; Graphics › World and Animation; docs/design/combat-ai.md §12.6.3): an NPC plays one walk or run clip of four ways, so a fighter going at an angle while it faces its target stepped up to 45° off its way and its feet slid; with NPC diagonal movement on its hips and legs turn toward its way (at most 40°, eased over 0.2 s of game time) and its upper body stays on the target. Off by default; the row is switched on the page mid-run"
+note = "the Searchlight Airport runway (melee-chases-backing-player's spot, the radscorpions killed first), god mode, a 30° field of view; four NCR troopers with their guns are put 750-850 units along the runway at 3 s and set on the player at 5 s, who strafes left and right every 2.5 s so they move round; the row is off from the command line (the shared test home's INI may hold it on), turned on on the page at 25 s and off again at 42.7 s, so the INI is left off. Each shot follows an aim at one trooper (0015CE0A, 000F36F6 in turn), npc_diag_off_* with the row off, npc_diag_on_* with it on; the debug lines `npc diagonal movement: … at <t> s goes …° to the … of its … clip's way, its legs turned …°` say which shots caught a trooper going at an angle and how far its legs were turned"
+areas = ["animation", "combat", "settings"]
+paths = ["engine/nvforever/src/npc_diagonal.rs", "engine/nvforever/src/locomotion.rs", "crates/fnv-actor/src/locomotion.rs"]
+env = { RUST_LOG = "info,nvforever::npc_diagonal=debug", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "1:killall;1.3:close", NVF_PLAY_TEST_LOOK = "2:75:0", NVF_PLAY_TEST_SCRIPT = "3:moveto:0x000F36F5:player:831:-10:0,3:moveto:0x000F36F6:player:792:135:0,3:moveto:0x0015CE0A:player:754:279:0,3:moveto:0x0015CE08:player:715:424:0,5:combat:0x000F36F5:player,5:combat:0x000F36F6:player,5:combat:0x0015CE0A:player,5:combat:0x0015CE08:player", NVF_PLAY_TEST_MOVE = "9:0:1,11.5:0:-1,14:0:1,16.5:0:-1,19:0:1,21.5:0:-1,24:0:0,27:0:1,29.5:0:-1,32:0:1,34.5:0:-1,37:0:1,39.5:0:-1,42:0:0", NVF_PLAY_TEST_PAUSE = "24.5:26,42.4:43.2", NVF_PLAY_TEST_SETTINGS = "25:npc-diagonal-movement,42.7:npc-diagonal-movement", NVF_PLAY_TEST_CONTROL = "9.9:aimnpc=0.5:0015CE0A,10.9:aimnpc=0.5:000F36F6,11.9:aimnpc=0.5:0015CE0A,12.9:aimnpc=0.5:000F36F6,13.9:aimnpc=0.5:0015CE0A,14.9:aimnpc=0.5:000F36F6,15.9:aimnpc=0.5:0015CE0A,16.9:aimnpc=0.5:000F36F6,17.9:aimnpc=0.5:0015CE0A,18.9:aimnpc=0.5:000F36F6,19.9:aimnpc=0.5:0015CE0A,20.9:aimnpc=0.5:000F36F6,21.9:aimnpc=0.5:0015CE0A,22.9:aimnpc=0.5:000F36F6,27.9:aimnpc=0.5:0015CE0A,28.9:aimnpc=0.5:000F36F6,29.9:aimnpc=0.5:0015CE0A,30.9:aimnpc=0.5:000F36F6,31.9:aimnpc=0.5:0015CE0A,32.9:aimnpc=0.5:000F36F6,33.9:aimnpc=0.5:0015CE0A,34.9:aimnpc=0.5:000F36F6,35.9:aimnpc=0.5:0015CE0A,36.9:aimnpc=0.5:000F36F6,37.9:aimnpc=0.5:0015CE0A,38.9:aimnpc=0.5:000F36F6,39.9:aimnpc=0.5:0015CE0A,40.9:aimnpc=0.5:000F36F6", NVF_PLAY_TEST_SHOTS = "10:npc_diag_off_01.png,11:npc_diag_off_02.png,12:npc_diag_off_03.png,13:npc_diag_off_04.png,14:npc_diag_off_05.png,15:npc_diag_off_06.png,16:npc_diag_off_07.png,17:npc_diag_off_08.png,18:npc_diag_off_09.png,19:npc_diag_off_10.png,20:npc_diag_off_11.png,21:npc_diag_off_12.png,22:npc_diag_off_13.png,23:npc_diag_off_14.png,28:npc_diag_on_01.png,29:npc_diag_on_02.png,30:npc_diag_on_03.png,31:npc_diag_on_04.png,32:npc_diag_on_05.png,33:npc_diag_on_06.png,34:npc_diag_on_07.png,35:npc_diag_on_08.png,36:npc_diag_on_09.png,37:npc_diag_on_10.png,38:npc_diag_on_11.png,39:npc_diag_on_12.png,40:npc_diag_on_13.png,41:npc_diag_on_14.png" }
+args = ["--cell", "Goodsprings", "--pos=39511,-116487,6180", "--play", "--god", "--hour", "12", "--no-voice", "--no-messages", "--fov", "30", "--no-grass", "--no-npc-diagonal-movement"]
+run_seconds = 44
+manual = "npc_diag_off_*.png against npc_diag_on_*.png, at the shots the debug lines put a trooper 15° or more off its clip's way: with the row off the hips and legs stay square to the torso whatever way it goes; with it on they are turned toward its way while the chest and the gun still face the camera (the player, its target)"
+order = [[
+  "npc diagonal movement: off (--npc-diagonal-movement)",
+  "settings: npc-diagonal-movement on",
+  "npc diagonal movement: on (--npc-diagonal-movement)",
+  "settings: npc-diagonal-movement off",
+  "npc diagonal movement: off (--npc-diagonal-movement)",
+]]
+expect = [
+  { text = 'npc diagonal movement: meshes\characters\_male\skeleton.nif: turns Bip01 NonAccum (the hips and the legs) and Bip01 Spine back (a person)', label = "the people's skeleton turns its hips and legs at NonAccum and its spine back" },
+  { re = 'fight move summary: .* moved [\d.]+ s forward, (?P<n>[\d.]+) s sideways', range = [5, 100000], label = "the troopers strafe, facing the player" },
+  { re = "npc diagonal movement: Actor \\S+ LvlNCRTrooper\\S* goes \\d+° to the (left|right) of its \\w+ clip's way: its feet slide \\(the row is off\\)", label = "with the row off a trooper goes at an angle to its clip's way: its feet slide" },
+  { re = 'npc diagonal movement: Actor \S+ LvlNCRTrooper\S* turns its legs toward its way, (?P<n>\d+)° to the', range = [10, 40], label = "with the row on a trooper turns its legs toward its way, within the 40° limit" },
+  { re = 'npc diagonal movement summary: .*while off (?P<n>[\d.]+) s at an angle', range = [1, 100000], label = "the troopers went at an angle with the row off" },
+  { re = 'npc diagonal movement summary: .*while off [\d.]+ s at an angle \([^)]*\), the clips [\d.]+° off it, the feet (?P<n>[\d.]+)°', range = [12, 45], label = "with the row off the feet go as far off the way as the clips: they slide (25° on average in the runs of 2026-12-08)" },
+  { re = 'npc diagonal movement summary: .*while on (?P<n>[\d.]+) s,', range = [1, 100000], label = "the troopers went at an angle with the row on" },
+  { re = 'npc diagonal movement summary: .*while on [\d.]+ s, the clips (?P<n>[\d.]+)° off it', above = 'npc diagonal movement summary: .*while on [\d.]+ s, the clips [\d.]+° off it, the feet (?P<n>[\d.]+)°', label = "with the row on the feet are nearer the way than the clips (9.4° against 25.9° on 2026-12-08)" },
+  { re = 'npc diagonal movement summary: .*while off [\d.]+ s at an angle \([^)]*\), the clips [\d.]+° off it, the feet (?P<n>[\d.]+)°', above = 'npc diagonal movement summary: .*while on [\d.]+ s, the clips [\d.]+° off it, the feet (?P<n>[\d.]+)°', label = "the feet are nearer the way with the row on than with it off" },
+  { re = 'npc diagonal movement summary: .*legs turned in (?P<n>\d+) actors, at most', range = [1, 10], label = "the troopers' legs turned" },
+  { re = 'npc diagonal movement summary: .*legs turned in \d+ actors, at most (?P<n>[\d.]+)°', range = [10, 40.01], label = "at most 40° (the limit)" },
+  { re = 'npc diagonal movement summary: .*the standing foot slid [\d.]+ units/s going straight along the clip.s way, (?P<n>[\d.]+) at an angle with the row off', above = 'npc diagonal movement summary: .*at an angle with the row off, (?P<n>[\d.]+) with it on', label = "measured on the drawn skeleton, the standing foot slides faster at an angle with the row off than with it on (148 against 127 units/s on 2026-12-08, 128 going straight)" },
+  { re = 'npc diagonal movement summary: .*; (?P<n>[\d.]+) µs a frame', range = [0, 100], label = "cheap: microseconds a frame for every actor" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'the player died', label = "the player dies" },
 ]
 
 [[scenario]]
@@ -18890,12 +19234,12 @@ forbid = [
 [[scenario]]
 name = "vats-mysterious-stranger"
 source = "perk audit 2026-10-23 §3.1, owner 2026-10-24: Mysterious Stranger appears in VATS mode and finishes off the mark (docs/design/vats-mode.md §18)"
-note = "vats-mode-hit-chance's setup (the Goodsprings dogs set on the player, god mode, a .357) with the perk MysteriousStranger given at 3 s; the helper forced to the Stranger for every mark his odds allow (NVF_PLAY_TEST_VATS_HELPER=stranger: a dog has at most iVATSStrangerMaxHP 150 health) and the player's own roll forced to miss, so the kill is his: his .44 (MysteriousStranger44Magnum) does 9,000. Both dogs' health is set to 100 at 3.2 s, under iVATSStrangerMaxHP (150): the first run marked Violetta, whose health is above it, and the Stranger rightly did not come. One mark, E"
+note = "vats-mode-hit-chance's setup (the Goodsprings dogs set on the player, god mode, a .357) with the perk MysteriousStranger given at 3 s; the helper forced to the Stranger for every mark his odds allow (NVF_PLAY_TEST_VATS_HELPER=stranger: a dog has at most iVATSStrangerMaxHP 150 health) and the player's own roll forced to miss, so the kill is his: his .44 (MysteriousStranger44Magnum) does 9,000. Both dogs' health is set to 100 at 3.2 s, under iVATSStrangerMaxHP (150): the first run marked Violetta, whose health is above it, and the Stranger rightly did not come. One mark, E. Since #6815 the dead-eye style rolls the helper before the round and lets their shot go first (vats-helper-fires-first); this run is the classic style (the queue keys of vats-classic-queue, one attack), whose rule is unchanged: the roll comes with the round"
 areas = ["combat", "vats", "perks"]
 paths = ["engine/nvf-play/src/vats_mode.rs", "crates/fnv-game/src/vats.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_HELPER = "stranger", NVF_PLAY_TEST_VATS_ROLL = "miss", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3:perk:MysteriousStranger,3.2:set_av:0x000F573F:Health:100,3.2:set_av:0x0013E5BB:Health:100", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,10.3:aimvats", NVF_PLAY_TEST_KEYS = "10:v,10.32:mouse-left,10.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_HELPER = "stranger", NVF_PLAY_TEST_VATS_ROLL = "miss", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3:perk:MysteriousStranger,3.2:set_av:0x000F573F:Health:100,3.2:set_av:0x0013E5BB:Health:100", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimvats", NVF_PLAY_TEST_KEYS = "10:v,11:s,11.5:mouse-left,12.5:e", NVF_PLAY_TEST_VATS_STYLE = "classic" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
-run_seconds = 18
+run_seconds = 20
 order = [[
   { re = 'vats mode: the Mysterious Stranger appears \(0x[0-9A-F]{8}\)', label = "his reference is placed as the mark's attack starts" },
   { re = 'vats mode: the Mysterious Stranger comes for mark 1 \(0x[0-9A-F]{8}\), 164 units from the player', label = "the Stranger comes, 164 units away" },
@@ -18911,16 +19255,58 @@ expect = [
 [[scenario]]
 name = "vats-miss-fortune"
 source = "perk audit 2026-10-23 §3.1, owner 2026-10-24: Miss Fortune appears in VATS mode and her gun's object effect strikes the mark (docs/design/vats-mode.md §18)"
-note = "as vats-mysterious-stranger with the perk MissFortunePerk and the helper forced to her: her gun (WeapNVMissFortuneGun) carries VMissFortuneGunObjectEffect, whose spell's script knocks the target down, paralyses or cripples it, or blows up what it carries"
+note = "as vats-mysterious-stranger with the perk MissFortunePerk and the helper forced to her: her gun (WeapNVMissFortuneGun) carries VMissFortuneGunObjectEffect, whose spell's script knocks the target down, paralyses or cripples it, or blows up what it carries. The classic style since #6815, as vats-mysterious-stranger (vats-miss-fortune-first is the dead-eye style)"
 areas = ["combat", "vats", "perks"]
 paths = ["engine/nvf-play/src/vats_mode.rs", "crates/fnv-game/src/vats.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_HELPER = "fortune", NVF_PLAY_TEST_VATS_ROLL = "miss", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3:perk:MissFortunePerk", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,10.3:aimvats", NVF_PLAY_TEST_KEYS = "10:v,10.32:mouse-left,10.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_HELPER = "fortune", NVF_PLAY_TEST_VATS_ROLL = "miss", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3:perk:MissFortunePerk", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimvats", NVF_PLAY_TEST_KEYS = "10:v,11:s,11.5:mouse-left,12.5:e", NVF_PLAY_TEST_VATS_STYLE = "classic" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
-run_seconds = 18
+run_seconds = 20
 order = [[
   { re = 'vats mode: Miss Fortune comes for mark 1 ', label = "Miss Fortune comes" },
   { re = 'vats mode: Miss Fortune fires at ', label = "she fires at the mark" },
   { re = 'hit effect: VMissFortuneGunObjectEffect on ', label = "her gun's object effect lands on it" },
+  { re = 'vats mode: Miss Fortune leaves', label = "and she leaves" },
+]]
+forbid = [{ re = 'vats mode: the Mysterious Stranger comes', label = "the Stranger comes without his perk" }]
+
+[[scenario]]
+name = "vats-helper-fires-first"
+source = "issue #6815 (player report): in the dead-eye style Mysterious Stranger and Miss Fortune came only after the player's rounds had killed the mark, fired at a body and left (docs/design/vats-mode.md 18.2)"
+note = "vats-mysterious-stranger's setup in the dead-eye style with the player's roll forced to hit and both dogs at 1 health from 3.2 s: before #6815 the player's round killed the dog and the Stranger, rolled with it, fired 0.3 game s later at the body. Now he is rolled before the round, fires first and kills it, and the player's round on the dead dog is dropped unspent"
+areas = ["combat", "vats", "perks"]
+paths = ["engine/nvf-play/src/vats_mode.rs", "crates/fnv-game/src/vats.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_HELPER = "stranger", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3:perk:MysteriousStranger,3.2:set_av:0x000F573F:Health:1,3.2:set_av:0x0013E5BB:Health:1", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,10.3:aimvats", NVF_PLAY_TEST_KEYS = "10:v,10.32:mouse-left,10.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 18
+order = [[
+  "vats mode: firing 1 marked shots",
+  { re = 'vats mode: the Mysterious Stranger comes for mark 1 \(0x[0-9A-F]{8}\), 164 units from the player', label = "the Stranger is rolled as the queue starts firing" },
+  { re = 'vats mode: the Mysterious Stranger fires at 0x[0-9A-F]{8} from \d+ units(?!, not)', label = "he fires first, at his own living mark" },
+  { re = 'combat: hit 0x(?!00000014)[0-9A-F]{8} on .*health 0/', label = "his shot kills the dog" },
+  { re = 'vats mode: .* is dead: 1 queued attacks dropped', label = "the player's round on it is dropped" },
+  { re = 'vats mode: the Mysterious Stranger leaves', label = "and he leaves" },
+]]
+expect = [{ re = 'vats mode summary: .* 0 shots, .* 1 helpers', label = "no round of the player's left, one helper came" }]
+forbid = [
+  { re = 'vats mode: shot 1 of 1 at ', label = "the player's round left before the Stranger's shot" },
+  { text = "has no living mark in sight to fire at", label = "the Stranger found no mark" },
+]
+
+[[scenario]]
+name = "vats-miss-fortune-first"
+source = "issue #6815 (player report): in the dead-eye style Miss Fortune came only after the mark was dead (docs/design/vats-mode.md 18.2)"
+note = "vats-helper-fires-first with Miss Fortune (MissFortunePerk) and both dogs at 500 health from 3.2 s, so neither her gun nor the player's .357 kills: she is rolled before the player's round, her shot and its object effect land on the living dog, then the player's round leaves"
+areas = ["combat", "vats", "perks"]
+paths = ["engine/nvf-play/src/vats_mode.rs", "crates/fnv-game/src/vats.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_HELPER = "fortune", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3:perk:MissFortunePerk,3.2:set_av:0x000F573F:Health:500,3.2:set_av:0x0013E5BB:Health:500", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,10.3:aimvats", NVF_PLAY_TEST_KEYS = "10:v,10.32:mouse-left,10.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 18
+order = [[
+  "vats mode: firing 1 marked shots",
+  { re = 'vats mode: Miss Fortune comes for mark 1 ', label = "Miss Fortune is rolled as the queue starts firing" },
+  { re = 'vats mode: Miss Fortune fires at 0x[0-9A-F]{8} from \d+ units(?!, not)', label = "she fires first, at her own living mark" },
+  { re = 'hit effect: VMissFortuneGunObjectEffect on ', label = "her gun's object effect lands on it" },
+  { re = 'vats mode: shot 1 of 1 at .*, 26 AP spent; \d+% to hit: hit', label = "then the player's round leaves" },
   { re = 'vats mode: Miss Fortune leaves', label = "and she leaves" },
 ]]
 forbid = [{ re = 'vats mode: the Mysterious Stranger comes', label = "the Stranger comes without his perk" }]
@@ -18981,6 +19367,38 @@ order = [[
 expect = [
   { re = 'vats mode summary: entered 1 times, 1 marks, 1 shots, 26 AP spent', label = "one mark, one shot" },
 ]
+forbid = [{ re = 'vats mode: unmarked', label = "a held right click is no unmark" }]
+
+[[scenario]]
+name = "vats-mode-aim-realtime"
+source = "#6873 (owner): while VATS mode marks, the player's own aim down the sights runs on real time, not the slowed clock, for long shots and scopes (docs/design/vats-mode.md §4, §11.5)"
+note = "vats-mode-unmark's setup (a .357 among the Goodsprings dogs on their packages, god mode), first person, no mark: V at 10 s; the right button goes down at 10.25 (after the swipe, on the 0.05 clock) and is held 0.1 s of game time (2 s real, past the 0.25 s tap), so the aim is taken while marking; V at 10.4 leaves. The sights (aim clips, zoom, true iron sights) must be up within the usual raise time in real seconds: on the slowed clock it took 20 times as long (4 s and more)"
+areas = ["combat", "vats"]
+paths = ["engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/aim_zoom.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/scope_view.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload", NVF_PLAY_TEST_KEYS = "10:v,10.25:mouse-right:0.1,10.4:v", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 22
+order = [[
+  { re = 'vats mode: on \(WeapNV357Revolver', label = "V enters VATS mode, first person" },
+  { re = 'vats mode: sights up while marking in (?P<n>[\d.]+) s real time \(\S+ s game time, first person\)', range = [0, 1.5], label = "the sights come up at their usual pace in real time while marking" },
+  { re = 'vats mode: off \(0 shots fired', label = "V leaves without firing" },
+]]
+forbid = [{ re = 'vats mode: unmarked', label = "a held right click is no unmark" }]
+
+[[scenario]]
+name = "vats-mode-aim-realtime-third"
+source = "#6873 (owner): while VATS mode marks, the player's own aim down the sights runs on real time, the aim clips in third person too (docs/design/vats-mode.md §4, §11.5)"
+note = "vats-mode-aim-realtime in third person (view at 3.2 s), where the body's aim clips cross over to the sights clips: V at 10 s, the right button held from 10.25 for 0.1 s of game time (2 s real) while marking, V at 10.4 leaves. On the slowed clock the cross-over took 20 times its usual time"
+areas = ["combat", "vats"]
+paths = ["engine/nvf-play/src/vats_mode.rs", "engine/nvforever/src/player_body.rs", "engine/nvf-assets/src/anim_blend.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,3.2:view,4.5:reload", NVF_PLAY_TEST_KEYS = "10:v,10.25:mouse-right:0.1,10.4:v", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 22
+order = [[
+  { re = 'vats mode: on \(WeapNV357Revolver', label = "V enters VATS mode in third person" },
+  { re = 'vats mode: sights up while marking in (?P<n>[\d.]+) s real time \(\S+ s game time, third person\)', range = [0, 1.5], label = "the body's aim clips cross over at their usual pace in real time while marking" },
+  { re = 'vats mode: off \(0 shots fired', label = "V leaves without firing" },
+]]
 forbid = [{ re = 'vats mode: unmarked', label = "a held right click is no unmark" }]
 
 [[scenario]]
@@ -21585,6 +22003,20 @@ expect = [
 ]
 
 [[scenario]]
+name = "blood-under-corpse"
+source = "issue #6939 (player report R-2KT3HLHS): blood on the ground was drawn over the corpses lying in it, a ground-flat red mark across the body so it looked see-through, and the blood looked too bright. A world decal now fades out within a few units in front of its plane (decals.rs WORLD_FRONT_FADE) instead of its whole depth, and a grey blood texture's brightest texel, not its median, shows the DODT colour (docs/spec-notes/impact-decals.md §2)"
+note = "God mode in the Goodsprings general store: Chet is brought in front of the player at 4 s and killed from the console at 6 s; looking down at his body, the 10mm pistol with no spread shoots it three times from 10 s, so the blood splatters on the floor under him (the shot's line goes through the body into the floor). The frame at 13 s shows the corpse lying in the blood"
+areas = ["combat", "render"]
+paths = ["engine/nvforever/src/decals.rs", "engine/vendor/bevy_pbr/src/decal/forward.rs", "engine/vendor/bevy_pbr/src/decal/forward.wesl"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:20", NVF_PLAY_TEST_SCRIPT = "4:moveto:0x00104C79:player:0:120:0", NVF_PLAY_TEST_CONSOLE = "6:GSChetRef.kill;6.3:close", NVF_PLAY_TEST_CONTROL = "8:weapon,10:aimcorpse,10.1:fire,10.6:aimcorpse,10.7:fire,11.2:aimcorpse,11.3:fire,12:aimcorpse", NVF_PLAY_TEST_SHOTS = "13:blood_under_corpse.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 16
+expect = [
+  { re = 'decals: \w+ splatters blood \(\w+\) on the world behind a shot actor at \([-0-9]+, [-0-9]+, [-0-9]+\), facing \([-0-9.]+, [-0-9.]+, (0\.9\d|1\.00)\): side \d+, front fade 3$', label = "a shot through Chet's body splatters blood on the floor under him; what stands over it shows it only within 3 units" },
+]
+manual = "blood_under_corpse.png: Chet's body drawn solid over the blood, no red mark lying flat across his clothes; the blood dark red, not a flat bright red"
+
+[[scenario]]
 name = "blood-spray"
 source = "issue #1074: blood spray was not seen on hits to living actors nor on dismemberment though its particles were born; every particle system faded towards the surface behind it over 160 units, so the blood mist a few units off a body drew at a few percent. Particles now fade over a quarter of their width (docs/spec-notes/nif.md §6 \"Soft intersections of particles\")"
 note = "the impact-decals-blood setup: God mode in the Goodsprings general store, the 10mm pistol with no spread shoots the living Chet in the chest four times from 14.1 s (BallisticOrganicImpact, its add-on node 11 = MPSBloodSplat01); then the hit aid explodes his head with a sniper rifle at 17 s and the console has KillActor explode his left leg at 19 s. Frames just after the third shot and the head for a look"
@@ -21657,6 +22089,23 @@ expect = [
   "rooms: 00081D1F: 17 rooms, 31 portals",
   { re = 'rooms: 00081D1F: camera in room 0008D44A, (?P<n>\d+) of 17 rooms in view', range = [2, 16], label = "some rooms are out of view from the start" },
   { re = 'rooms summary: \d+ frames culled by rooms and portals, at most (?P<n>\d+) meshes hidden', range = [500, 1e9], label = "meshes of the rooms out of view are hidden" },
+]
+
+[[scenario]]
+name = "rooms-repconn-basement-catwalk"
+source = "issue #6938 (player report R-3YKB37DX; docs/spec-notes/level-design.md §3.1): in the REPCONN basement the camera on the catwalk stands where the hall's room box 0008D54B and the catwalk's 000CD148 overlap; only the hall's portals were followed, so the rooms past the catwalk were culled and the fog colour showed through"
+note = "RocketLabBasement 0x0007EA61, the report's spot (-1266, -2756, 8129) looking south along the catwalk (portals 000CD162 to 000CD815 and 000CD163 to 000CD150 ahead). Before the fix the log read 'camera in room 0008D54B, 1 of 22 rooms in view'. Unseen, so the Nightkin stay where they are; one frame in target/smoke (repconn_basement_catwalk.png)"
+areas = ["renderer"]
+paths = ["engine/nvforever/src/rooms.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_SHOTS = "9:repconn_basement_catwalk.png" }
+args = ["--cell", "RocketLabBasement", "--pos=-1266,-2756,8129", "--heading", "180", "--play", "--no-voice", "--no-messages"]
+run_seconds = 12
+expect = [
+  { re = 'rooms: 0007EA61: 22 rooms, \d+ portals', label = "the basement's rooms are read" },
+  { re = 'rooms: 0007EA61: camera in room 0008D54B, (?P<n>\d+) of 22 rooms in view.*, camera also in room 000CD148', range = [3, 22], label = "the camera is in the hall and the catwalk; the rooms past the catwalk are in view" },
+]
+forbid = [
+  { re = 'rooms: 0007EA61: camera in room 0008D54B, 1 of 22 rooms in view', label = "never the hall's room alone from the catwalk (#6938)" },
 ]
 
 [[scenario]]
@@ -22004,6 +22453,24 @@ forbid = [
   { re = 'dropped 0x[0-9A-F]{8} fell through the world', label = "no stand-in Hunting Rifle falls through the ground (#2753)" },
   { re = 'dropped 0x[0-9A-F]{8} sank:', label = "no stand-in Hunting Rifle sinks under the terrain (#2753)" },
   { re = 'ragdoll: actor [0-9A-F]{8} (fell through at|sank:)', label = "no corpse falls through or sinks under the terrain near the Lever-Action Shotgun spot (#2753)" },
+]
+
+[[scenario]]
+name = "interior-drop-against-wall"
+source = "#6804: dropped items fell through interior floors (players' logs, 0.8.1-0.9.2; BisonSteve01 and 02 top the reports). A drop goes 50 units ahead of its holder with no look at what is there; a holder facing a wall put the item into or behind the wall, where an interior has no floor, and it fell out of the world [observed: this scenario before the fix]. A dropped item still where the drop put it is now pulled back from a wall between it and where it was dropped from (engine/nvf-play/src/phys.rs pull_back_from_wall; RefState::dropped_from; docs/spec-notes/physics.md §4.3)"
+note = "BisonSteve01, the player faces the north wall of the room west of the lobby (its face at y -655.8, about 40 units thick, nothing under the far side from y -615 [observed: fnvtool phys cell rays]); scripted drops (the game's drop, as an NPC's death drop) of a Hunting Rifle 50 units ahead and 30 up from 700, 690, 680 and 675 south of the wall line (675 is where the player's capsule touches the wall) put its box into the wall; then a hand drop of a 10mm Pistol (chest height, the ring's first place ahead) from 660 (the player is pushed out of the wall first). Before the fix the rifles put at y -625 (from 675) and -605 (from 655, inside the wall) fell through the world [observed: 2026-12-09]; the drop from inside the wall was left out after the fix: its rifle, pulled back onto the wall's lower ledge, did not always come to rest in 20 s [observed: 2026-12-09]"
+areas = ["physics", "items"]
+paths = ["engine/nvf-play/src/phys.rs", "engine/nvf-play/src/dropped.rs", "crates/fnv-sim/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_GIVE = "0000434F:1", NVF_PLAY_TEST_DROP = "12.1:0000434F", NVF_PLAY_TEST_SCRIPT = "3:call:player:AddItem:WeapHuntingRifle:4,4:call:player:SetPos:Y:-700,4:call:player:Drop:WeapHuntingRifle:1,6:call:player:SetPos:Y:-690,6:call:player:Drop:WeapHuntingRifle:1,8:call:player:SetPos:Y:-680,8:call:player:Drop:WeapHuntingRifle:1,10:call:player:SetPos:Y:-675,10:call:player:Drop:WeapHuntingRifle:1,12:call:player:SetPos:Y:-660,14:call:player:SetPos:Y:-800" }
+args = ["--cell", "BisonSteve01", "--play", "--pos=-1100,-800,10", "--heading", "0", "--no-voice", "--no-messages"]
+run_seconds = 32
+expect = [
+  { re = 'collision of dropped 0xFF[0-9A-F]{6} added: .*\(dynamic\)', min = 5, label = "the four rifles and the pistol get dynamic collision" },
+  { re = 'collision of dropped 0xFF[0-9A-F]{6} pulled back [\d.]+ units towards where it was dropped from', min = 2, label = "the items put into and beyond the wall are pulled back in front of it" },
+  { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 5, label = "every dropped item comes to rest" },
+]
+forbid = [
+  { re = 'dropped 0x[0-9A-F]{8} fell through the world', label = "no dropped item falls through the world (#6804)" },
 ]
 
 [[scenario]]
@@ -36248,10 +36715,10 @@ expect = [
 [[scenario]]
 name = "strip-entry-calm"
 source = "issue #2456: entering the Strip by the north gate starts the scripted scene VStripSS3 (VFSVegasDoorSCRIPT sets VStreetSS3.bstarts and starts the quest): its four NCR troopers (VStripSS3Girl01/02REF, VStripSS3Watcher01/02REF) are enabled 2,900 units from the player. They are also in ArmorVCaesarsLegionFaction, so a Legionary's murder made them attack the player on sight, and House's messenger Securitron and the street Securitrons joined, for good; a crime's faction flag now lasts 0.18 game hours, as in the original (crime::FACTION_FLAG_DAYS, crates/fnv-game/src/crime.rs; observer check 203; owner's ruling on #2498)"
-note = "the scene is started from the console at 4 s as the gate door's script starts it; at 12 s the player stands 500 units south of it (at the gate, 2,900 units off, the troopers do not see the player at noon); nobody may fight the player or alarm others about the player over the 45 s"
+note = "the scene is started from the console at 4 s as the gate door's script starts it, and VStreetFluffNPC.iPlayerInArea is set to 1 as that script sets it (VFSVegasDoorSCRIPT, SCPT 0x00119787): the scene's quest script disables its troopers when it is not 1, so without it they went as soon as the player came within 1,024 units and the notice below raced that (issue #6946, [observed] runs of 2026-12-08); at 12 s the player stands 500 units south of it (at the gate, 2,900 units off, the troopers do not see the player at noon); nobody may fight the player or alarm others about the player over the 45 s"
 areas = ["crime", "combat-groups", "detection"]
 paths = ["crates/fnv-game/src/crime.rs", "crates/fnv-game/src/combat_group.rs", "crates/fnv-game/src/awareness.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "4:set VStreetSS3.bstarts to 1;startquest VStreetSS3;setquestdelay VStreetSS3 0.1;4.3:close", NVF_PLAY_TEST_GOTO = "12:-420:5250:1030" }
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "4:set VStreetFluffNPC.iPlayerInArea to 1;set VStreetSS3.bstarts to 1;startquest VStreetSS3;setquestdelay VStreetSS3 0.1;4.3:close", NVF_PLAY_TEST_GOTO = "12:-420:5250:1030" }
 args = ["--play", "--world", "TheStripWorldNew", "--pos=-112,3100,1030", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 45
 order = [[
@@ -37641,6 +38108,48 @@ expect = [
 ]
 
 [[scenario]]
+name = "softlock-psych-test"
+source = "issue #6807 (players' reports 0.8.1-0.9.2: controls_held at VCG01 80 in Doc Mitchell's house, 4 installs): the psych test's own path. Stage 80 sends Doc to his chair (VCG01DocMitchellTravelToExamSpot); the couch trigger VCG01DocMitchellCouchTriggerREF (SCPT 0x001055B4) completes objective 40 and turns movement, Pip-Boy, fighting, rollover and sneaking off when the player sits on the couch; Doc's chair trigger (SCPT 0x00105BCB) or the couch's own check starts the test (StartConversation) once both sit; the test's last answer sets stage 85 and stage 110 gives movement back [observed: fnvtool script decompile FalloutNV.esm]. The players' hold is not reproduced by this path (see the issue)"
+note = "A full new game, the opening's menus answered. After stage 55 the player is put in the Vigor Tester's trigger and uses the tester, as a player does; Doc's lines take the quest to stage 80, and a second later the player sits on the couch, before Doc reaches his chair. Every answer of the test is the first offered"
+areas = ["quests", "scripts", "dialogue", "chargen"]
+paths = ["crates/fnv-game/src/softlock.rs", "crates/fnv-game/src/ai.rs", "engine/nvf-play/src/script_trigger.rs", "engine/nvforever/src/furniture.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SOFTLOCK_SECS = "20", NVF_PLAY_TEST_TALK = "0@VCG01=80:*=0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0", NVF_PLAY_TEST_SCRIPT = "3@VCG01=55:moveto:player:0x00104C16,12@VCG01=60:activate:0x00104C13,1@VCG01=80:activate:0x00103E55" }
+args = ["--play", "--new-game", "--no-voice"]
+run_seconds = 260
+order = [[
+  "VCG01 stage 80 set",
+  { text = "furniture: the player uses 00103E55", label = "the player sits on the couch" },
+  { text = "player controls: movement, Pip-Boy, fighting, rollover text, sneaking disabled by scripts", label = "the couch trigger holds the player" },
+  { text = "furniture: 00104C0F is on 001055B8", label = "Doc sits in his chair" },
+  { text = "conversation with DocMitchellREF started (topic GREETING)", label = "the psych test starts" },
+  { text = "VCG01 stage 85 set", label = "the last answer ends the test" },
+  { text = "VCG01 stage 110 set", label = "the tag skill and trait menus and Doc's lines take the opening on" },
+  { text = "player controls: Pip-Boy, fighting, sneaking disabled by scripts", label = "movement is given back" },
+]]
+forbid = [{ re = 'softlock: controls_held', label = "the player is never left held" }]
+
+[[scenario]]
+name = "softlock-angela-williams"
+source = "issue #6807 (players' reports 0.9.2: controls_held in CampMCTermInt02, 4 installs): V22AngelaWilliamsTalkTriggerREF (SCPT 0x0017B776, OnTrigger player) turns the controls off every frame the player is in it while Angela Williams's current package is V22WilliamsTalkToPlayerPackage (a Dialogue package of her list, VMS06 stage 10); only her greeting (INFO 0x000F1B05, end script) gives them back [observed: fnvtool script decompile, esm decode]. The package stayed current after the conversation, so the trigger took the controls again at once and nothing gave them back. Now the conversation's end lets the Dialogue package go and she does not take it up again while its conditions hold (Game::let_go_talked_package) [hypothesis, from the data: GECK wiki Category:Packages, a finished package is not immediately selected again; REPCONN's HarlandResetTrigger calls ResetAI to have a Dialogue package greet again]"
+note = "Camp McCarran terminal, the player put inside the trigger box; VMS06 is started and set to 10 (Hildern's job) at 3 s, so Angela takes up her package and greets. The unattended run leaves the conversation at her choices; the player stays in the box for the rest of the run"
+areas = ["quests", "scripts", "dialogue", "ai"]
+paths = ["crates/fnv-game/src/ai.rs", "crates/fnv-game/src/dialogue.rs", "crates/fnv-game/src/softlock.rs", "crates/fnv-ai/src/carry.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SOFTLOCK_SECS = "10", NVF_PLAY_TEST_SCRIPT = "3:start:VMS06,3.2:stage:VMS06:10" }
+args = ["--play", "--cell", "CampMCTermInt02", "--pos=4800,-60,18240", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 60
+order = [[
+  "VMS06 stage 10 set",
+  { text = "player controls: movement, Pip-Boy, fighting disabled by scripts", label = "the trigger holds the player while her package runs" },
+  { text = "conversation with AngelaWilliamsREF started (topic GREETING)", label = "her Dialogue package starts the conversation" },
+  { text = "player controls: all enabled", label = "her greeting's end script gives the controls back" },
+  { text = "conversation with AngelaWilliamsREF ended", label = "the conversation ends" },
+]]
+expect = [
+  { text = "player controls: movement, Pip-Boy, fighting disabled by scripts", count = 1, label = "the trigger does not take the controls again after the conversation" },
+]
+forbid = [{ re = 'softlock: controls_held', label = "the player is not left held" }]
+
+[[scenario]]
 name = "vats-classic-melee-reach"
 source = "#2656 (GECK wiki VATS Settings: fVATSMeleeReachMult 2, fVATSMeleeMaxDistance 300; crates/fnv-combat/src/damage.rs vats_melee_reach): in the classic style a melee or unarmed weapon's targets are within the swing's reach doubled, at most 300, not Dead Eye's flat 350"
 note = "the Fists, no fight. Easy Pete is put 320 units in front of the player at 4 s and held: inside the old 350, outside the Fists' 214 plus the capsule (236 from the eye to his body), so V at 8 s is refused. He is put 150 units in front at 10 s: V at 13 s starts on him; V at 15 s leaves"
@@ -37873,7 +38382,7 @@ args = ["--cell", "Lucky38ControlRoom", "--play", "--pos=1024,-2400,8010", "--he
 run_seconds = 72
 expect = [
   { re = 'idle: NVCRMrHouse01REF plays MrHouseOpen', label = "unseal idle starts" },
-  { re = 'anim object: 0014B095 holds .*hchamberfx\.nif on Bip01 \(hChamberFXAmin, idle 0013A23A\)', count = 1, label = "chamber ANIO attaches once" },
+  { re = 'anim object: 0014B095 holds .*hchamberfx\.nif on Bip01 NonAccum \(hChamberFXAmin, idle 0013A23A\)', count = 1, label = "chamber ANIO attaches once" },
   { re = 'playgroup: hChamberGroundFogREF (plays Forward \(once, 52\.\d+ s\), flag 1|drawn \(enabled at run time\), plays Forward from)', label = "enabled fog starts its Forward sequence" },
   { re = 'vertex morphs: .* GroundFog:0 plays Forward on rig clock', label = "fog geometry receives its Forward sample" },
   { re = 'particles: 0014B095 .*hchamberfx\.nif emits as its SpecialIdle_Wakeup says: 5 of 5 systems', label = "idle KF reaches all five ANIO particle systems" },
@@ -39798,10 +40307,10 @@ manual = "glance_items.png: the ITEMS page's list and the selected item's card o
 [[scenario]]
 name = "pipboy-glance-live"
 source = "[design, #5023: the whole Pip-Boy usable while walking] engine/nvf-play/src/pipboy/glance.rs: the glance is the whole Pip-Boy, live. STATS and its tabs open, DATA's Quests tab opens and a quest is selected, the map is dragged by the pointer, an item is equipped, W held moves the player while it is up, the game is never paused, and Tab makes it the full, paused Pip-Boy"
-note = "First person on the Goodsprings road at noon, looking east (heading 90) so W walks +X. The settings aid binds the glance to G (pause 2 to 4 s); G at 6 s, W held 6.5 to 11 s. The Pip-Boy aid then shows STATS (F1) and its Skills tab, DATA's Quests tab (a click on its name at the foot, then Down and Use: the active quest), the World Map (tab 1) dragged by (-150, 60), ITEMS' Apparel tab with a use of the first row (an equip: no aid item is used, so the glance stays up), then Tab at 12.5 s makes it the full Pip-Boy (the state goes to Menu: its `menu: close` follows Esc at 14.5 s). X before and after the walk are printed on the console"
+note = "First person on the Goodsprings road at noon, looking east (heading 90) so W walks +X. The settings aid binds the glance to G (pause 2 to 4 s); G at 6 s, W held 6.5 to 11 s. The Pip-Boy aid then shows STATS (F1) and its Skills tab, DATA's Quests tab (a click on its name at the foot, then Down and Use: the active quest; the quest is given first, an objective of VCG02 at 5.8 s, so the tab has a row in any home), the World Map (tab 1) dragged by (-150, 60), ITEMS' Apparel tab with a use of the first row (an equip: no aid item is used, so the glance stays up), then Tab at 12.5 s makes it the full Pip-Boy (the state goes to Menu: its `menu: close` follows Esc at 14.5 s). X before and after the walk are printed on the console"
 areas = ["pipboy"]
 paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy.rs", "engine/nvf-play/src/menu.rs", "engine/nvf-play/src/pad/device.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/stats/mod.rs", "engine/nvf-play/src/pipboy/items.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_LOOK = "5:90:0", NVF_PLAY_TEST_CONSOLE = "5.5:PrintC \"nvf glance x0 %g\", player.GetPos X;5.7:close;11.5:PrintC \"nvf glance x1 %g\", player.GetPos X;11.7:close", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:4.5,7:f1,12.5:tab,14.5:esc", NVF_PLAY_TEST_PIPBOY = "7.3:tab=2,7.6:page=data,7.9:tab=2,8.2:key=down,8.5:key=use,8.8:tab=1,9.1:drag=-150:60,9.6:page=items,9.9:tab=1,10.2:key=use", NVF_PLAY_TEST_SHOTS = "7.2:live_stats.png,8.3:live_quests.png,9.4:live_map_dragged.png,10.8:live_apparel.png,13:live_full.png" }
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_LOOK = "5:90:0", NVF_PLAY_TEST_CONSOLE = "5.5:PrintC \"nvf glance x0 %g\", player.GetPos X;5.7:close;11.5:PrintC \"nvf glance x1 %g\", player.GetPos X;11.7:close", NVF_PLAY_TEST_SCRIPT = "5.8:objective:VCG02:3", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:4.5,7:f1,12.5:tab,14.5:esc", NVF_PLAY_TEST_PIPBOY = "7.3:tab=2,7.6:page=data,7.9:tab=2,8.2:key=down,8.5:key=use,8.8:tab=1,9.1:drag=-150:60,9.6:page=items,9.9:tab=1,10.2:key=use", NVF_PLAY_TEST_SHOTS = "7.2:live_stats.png,8.3:live_quests.png,9.4:live_map_dragged.png,10.8:live_apparel.png,13:live_full.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
 run_seconds = 16
 expect = [
@@ -39862,10 +40371,10 @@ manual = "tfc_glance_up.png: the parked free camera watching the player walk wit
 [[scenario]]
 name = "pipboy-glance-equip-holds-arm"
 source = "[observed: a recording]: an outfit put on from ITEMS > Apparel while the glance was up rebuilt the arm (`player_body::ensure_body`), and the new arm's screen, read before it was posed, threw the screen-facing turn out: the arm vanished and jumped for a third of a second. engine/nvforever/src/pipboy_arm.rs `FaceSettle`, nvf-play glance `FACE_STEP`: the turn holds until the new arm is posed"
-note = "First person in NCR trooper armour on the Goodsprings road at noon (the settings aid binds G during a pause from 2 to 4 s; the outfit is added by the console). G at 6 s, W held 6.5 to 12 s, Apparel at 8.4 s, the second row put on at 10 s, G at 13 s; shots at every tenth of a second around the equip"
+note = "First person on the Goodsprings road at noon, wearing nothing, so the outfit the console adds at 5 s is the only row of ITEMS > Apparel and the first use on it puts it on (no row is picked by its place in a list: the list's order is the player's own tweak and differs between homes). G at 6 s, W held 6.5 to 12 s, Apparel at 8.4 s, its row put on at 10 s, G at 13 s; shots at every tenth of a second around the equip"
 areas = ["pipboy", "animation"]
 paths = ["engine/nvforever/src/pipboy_arm.rs", "engine/nvforever/src/player_body.rs", "engine/nvf-play/src/pipboy/glance.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONSOLE = "5:player.additem OutfitMerc01 1;5.3:close", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:5.5,13:g", NVF_PLAY_TEST_PIPBOY = "8:page=items,8.4:tab=1,9:key=down,10:key=use", NVF_PLAY_TEST_SHOTS = "9.8:equip_before.png,10.1:equip_1.png,10.2:equip_2.png,10.3:equip_3.png,10.5:equip_5.png,11:equip_after.png" }
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONSOLE = "5:player.additem OutfitMerc01 1;5.3:close", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:5.5,13:g", NVF_PLAY_TEST_PIPBOY = "8:page=items,8.4:tab=1,10:key=use", NVF_PLAY_TEST_SHOTS = "9.8:equip_before.png,10.1:equip_1.png,10.2:equip_2.png,10.3:equip_3.png,10.5:equip_5.png,11:equip_after.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
 run_seconds = 15
 expect = [
@@ -41303,6 +41812,21 @@ expect = [
 ]
 
 [[scenario]]
+name = "companion-trade-rearms-click"
+source = "issue #6940 (player report): Raul's Metal Armor, Reinforced stored back on him by a mouse click stayed off. A click on the selected row (Command::Select) moves the item as the activate key does, but only the key commands marked the menu's items moved, so the close-menu review (#6092) never ran. engine/nvf-play/src/menu.rs command_moves_items"
+note = "as companion-trade-rearms, but the menu test aid stores the row back with a click on it (NVF_PLAY_TEST_MENU_CLICK=1: Select on the selected row) instead of the activate key"
+areas = ["followers", "menus"]
+paths = ["crates/fnv-game/src/functions/items.rs", "engine/nvf-play/src/menu.rs", "engine/nvf-play/src/menu/test_aid.rs"]
+env = { RUST_LOG = "info", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:moveto:CraigBooneREF:player:0:100:0,3:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_CONSOLE = "5:player.removeallitems;5.3:close", NVF_PLAY_TEST_MENU = "00096BCE", NVF_PLAY_TEST_MENU_CLICK = "1", NVF_PLAY_TEST_DELAY = "8" }
+args = ["--cell", "FreesideMickandRalphs", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 22
+expect = [
+  { re = 'menu: open Container\(0x00096BCE\)', min = 2, label = "his inventory opened twice by the aid" },
+  { re = 'menu: Select\(Player, \d+\): Stored 1st Recon Beret', label = "his beret stored back on him with a click" },
+  { re = 'equipment review: .* (0x)?00096BCE equips \S+ 0x000CCEBF \(his inventory changed in the container menu\)', count = 1, label = "he wears it again once the menu closes (HatNCR1stReconBeret, #6940)" },
+]
+
+[[scenario]]
 name = "stall-watch-dump"
 source = "#5370 (engine/nvforever/src/stall_watch.rs, exit_watch.rs): a player's main loop froze for 30 s and the run log only showed a gap. A main loop that draws no frame for 10 s is logged, the exit watcher is asked for a minidump of the game from its own process, and frames coming back are logged with the stall's length"
 note = "the main thread sleeps 13 s, 6 s after the first frame (NVF_PLAY_TEST_STALL); the dump itself lands in <home>/logs/crash-<time>-<pid>.dmp (checked by hand: 729 KB)"
@@ -41317,6 +41841,38 @@ expect = [
   { re = 'stall: the main loop has drawn no frame for 1\d s \(after frame \d+\); the exit watcher is asked for a dump of the game \(crash-\d{8}-\d{6}-\d+\.dmp\)', label = "the stall logged, and a dump asked of the exit watcher" },
   { re = 'stall: frames again after 1[2-4]\.\d s without one', label = "frames again, with the stall's length" },
   "run log: the game exited normally",
+]
+
+[[scenario]]
+name = "split-screen-opens-to-online-players"
+source = "[design] docs/design/split-screen.md (the lobby for this PC only, opened to online players on its own action): split screen's lobby asks the matchmaking service for no code; the Co-op page's Open to online players (`LobbyRequest::OpenOnline`) asks for one the normal online way, an online guest joins beside player 2, and Close to online players (`CloseOnline`) closes it again with player 2 staying"
+note = "The in-game matchmaking service (NVF_COOP_SIGNAL=local), its own online port (NVF_COOP_ONLINE_PORT) and a test guest (NVF_COOP_TEST_GUEST). Player 1's log only. The lobby aid opens the page at 20 s, the action runs at 30 s, the host admits the guest at 36 s and the close runs at 45 s; the guest joins in between and is told when the lobby closes online. Windows only, as split-screen-p2-joins"
+areas = ["coop", "split"]
+paths = ["engine/nvforever/src/coop.rs", "engine/nvforever/src/coop/connect.rs", "engine/nvf-coop/src/seam.rs", "engine/nvf-coop/src/net.rs", "engine/nvf-play/src/lobby.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "split-screen-online-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_SIGNAL = "local", NVF_COOP_ONLINE_PORT = "27973", NVF_COOP_TEST_GUEST = "SmokeGuest", NVF_PLAY_TEST_LOBBY = "20:open,30:open-online,36:admit,45:close-online" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
+run_seconds = 75
+expect = [
+  { re = 'co-op: hosting for this PC only \(127\.0\.0\.1:\d+, split screen\)', label = "the lobby for player 2 is local" },
+  { text = "co-op: Player 2 joined", label = "player 2 joins the loopback lobby" },
+  { text = "co-op: split screen's lobby opened to online players", label = "the action asks for a code", count = 1 },
+  { re = 'co-op: lobby code [A-Z0-9-]+ \(online', label = "the service gives a code" },
+  { text = "co-op test guest: SmokeGuest welcomed as player", label = "an online guest joins beside player 2" },
+  { text = "co-op: split screen's lobby closed to online players (player 2 stays)", label = "closed to online again" },
+  { re = '''split: player 2's game \(pid \d+\) exited''', label = "player 2's game quits only when the game does" },
+]
+order = [[
+  { text = "co-op: Player 2 joined", label = "player 2 joins first" },
+  { text = "co-op: split screen's lobby opened to online players", label = "then the lobby opens online" },
+  { text = "co-op test guest: SmokeGuest welcomed as player", label = "the online guest joins" },
+  { text = "co-op: split screen's lobby closed to online players (player 2 stays)", label = "then it closes online" },
+  { re = '''split: player 2's game \(pid \d+\) exited''', label = "player 2 stayed until the end" },
+]]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { text = "co-op: online code:", label = "the service did not fail" },
+  { text = "split: no lobby for player 2", label = "the loopback lobby opens" },
 ]
 
 [[scenario]]
@@ -41350,3 +41906,57 @@ order = [[
   { text = "console: Actors' AI off", label = "second script statement (tai) runs after tcg without stalling" },
   { text = "console: close", label = "console closes cleanly after the mixed line" },
 ]]
+
+[[scenario]]
+name = "ai-jean-baptiste-marker-moveto"
+source = "#6806 (docs/spec-notes/packages.md §11.3): Jean-Baptiste's last package, VFSJeanBaptisteStandInPlacePackage, goes to VFSJeanBaptisteMarkerREF at (0, 0, 0) in FreesideSilverRush, off the navmesh; the data's own script (SCPT 0x001270A5, the final fight's state 7) puts him there with MoveTo, as the console does here at the player's wake-up marker 0x0017460D. Before the move he cannot reach it from his placement (the players' path_failure reports); after it he is at his package's place and stands there, without another failure"
+areas = ["ai"]
+paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-ai/src/goal.rs", "crates/fnv-nav/src/path.rs", "crates/fnv-game/src/functions/refs.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "4:0010D8E5.moveto 0012411E;0010D8E5.evaluatepackage;4.5:close;30:0010D8E5.getpos x;0010D8E5.getpos y;0010D8E5.getpos z;30.5:close" }
+args = ["--cell", "FreesideSilverRush", "--play", "--pos=3792,-2938,710", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "all,VFSJeanBaptisteCuttingREF"]
+run_seconds = 60
+expect = [
+  { re = 'VFSJeanBaptisteCuttingREF: cannot reach the place of VFSJeanBaptisteStandInPlacePackage: no navmesh triangle near the goal \(0, 0, 0\) in FreesideSilverRush', count = 1, label = "from his placement the marker cannot be reached, once: not again after the move" },
+  { text = "console: GetPos on VFSJeanBaptisteCuttingREF >> 0.00", count = 3, label = "26 s after the move he is still at (0, 0, 0)" },
+]
+order = [[
+  { re = 'VFSJeanBaptisteCuttingREF: put at \(0, 0, 0\) in FreesideSilverRush by a script \(MoveTo\)', label = "the MoveTo puts him on his marker" },
+  { re = 'VFSJeanBaptisteCuttingREF: package VFSJeanBaptisteStandInPlacePackage', label = "his package taken up again there" },
+  { re = 'VFSJeanBaptisteCuttingREF: is where its package wants it', label = "he is at his package's place" },
+]]
+
+[[scenario]]
+name = "ai-follower-door-player-unlocked"
+source = "#6806 (docs/spec-notes/packages.md §11.3): Boone following the player in Vault 11's lower level; the player stands in the 282-triangle pocket that only the locked in-place door 0x000E6A7C (VDoor01, level 50, no key) joins to the rest of Vault11c, Boone on the other side of it. While it is locked his follow cannot reach the player, the players' reported line exactly; once it is unlocked (Unlock, as a picked lock or a key does) he opens it, walks through and catches up, without another failure"
+areas = ["ai"]
+paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-nav/src/path.rs", "crates/fnv-nav/src/graph.rs", "crates/fnv-nav/src/doors.rs", "crates/fnv-sim/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "4:00096BCE.moveto player -400 0 0;00096BCE.addscriptpackage 000B1609;4.5:close;15:000E6A7C.unlock;15.5:close;45:00096BCE.getdistance player;45.5:close" }
+args = ["--cell", "Vault11c", "--play", "--pos=-100,-3584,5390", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "all,CraigBooneREF"]
+run_seconds = 60
+expect = [
+  { re = 'CraigBooneREF: cannot reach the place of FollowersBooneFollowPlayerDEFAULT: the goal cannot be reached \(\d+ triangles searched\); the way is closed by door 0x000E6A7C \(locked, level 50\)', count = 1, label = "locked, the door closes his way to the player (the reported line), once: not again after the unlock" },
+  { re = 'GetDistance on CraigBooneREF >> (\d+)', range = [0, 400], label = "30 s after the unlock he is near the player" },
+]
+order = [[
+  { text = "console: Unlock on 0x000E6A7C", label = "the door is unlocked" },
+  { re = 'CraigBooneREF: opens door 000E6A7C', label = "Boone opens it" },
+  { re = 'CraigBooneREF: walks through door 000E6A7C', label = "and walks through" },
+  { re = 'CraigBooneREF: has caught up with 0x00000014', label = "and catches up with the player" },
+]]
+
+[[scenario]]
+name = "meal-flat-on-table"
+source = "issue #6944 (player report: eating NPCs' food floats in Goodsprings), docs/spec-notes/idles.md §10: the table eating idles' meal (aogenericmeal.nif, Prn Bip01) hangs from Bip01 NonAccum, which the eating clip poses; under Bip01's bind (#3626) the plate stood tilted 50° and 70 units out, off the edge of Easy Pete's booth table in the Prospector Saloon"
+note = "At noon Easy Pete's EasyPeteEat12x2 seats him in his booth (00107D4A) and the furniture branch plays SitTableChairEatB. [observed 2026-12-08, these arguments with NVF_PLAY_TEST_GOTO 10:-420:-640:3460 and NVF_PLAY_TEST_LOOK 11:170:-25 and a shot at 14 s: the plate lies flat on the table in front of him; before, it stood on its edge at the far side of the table]"
+areas = ["idles", "residents"]
+paths = ["engine/nvforever/src/anim_objects.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 30
+expect = [
+  { re = 'idle: EasyPeteRef plays SitTableChairEatB ', label = "Easy Pete eats at his booth table" },
+  { re = 'anim object: 00104C80 holds meshes\\animobjects\\aogenericmeal\.nif on Bip01 NonAccum \(aoTableChairEatingGenericMeal', label = "the meal hangs from Bip01 NonAccum" },
+  { re = 'anim object: \S+ holds meshes\\animobjects\\aogenericmeal\.nif on Bip01 \(', count = 0, label = "no meal on the held Bip01" },
+  { re = 'anim object: 00104C80 holds meshes\\animobjects\\aoeatingtablespork\.nif on Bip01 R Hand', label = "the spork in his right hand" },
+]
+

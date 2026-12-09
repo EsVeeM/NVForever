@@ -77,7 +77,7 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   (NVForever's own `plugins.txt`: turn a plugin on and off with the box or a click on the name;
   FalloutNV.esm stays first; the plugin backup row sits above the list), **Conflicts** (each
   loose file two enabled mods both have, winner and losers, for every mod or the selected ones
-  only, a line expanded to its paths), **Overwrite**, **Downloads**, **Saves**,
+  only, a line expanded to its paths), **Overwrite**, **Downloads**, **Saves**, **Tools**,
   **Profile** (the profiles as a list a left click picks from, with add, load, duplicate,
   rename and delete),
   **FAQ**, **Resources** and **Log**
@@ -189,6 +189,16 @@ Segoe UI, Semibold for titles; Linux: Noto Sans or DejaVu Sans when installed), 
 built-in fonts. Their taller lines, a 16-point news body and wider paragraph spacing answer the
 contributors' note that the news read "very squished together" (2026-11-15). egui has no
 line-height setting for Markdown text, so the room comes from the font and its size.
+
+## Themes
+
+Three looks, picked from a small dropdown under the top bar's "NVForever" title and switched
+live: **Classic** (the site's gold on dark blue, the default), **Mojave amber** and
+**Phosphor green** (square corners, capital headings, a soft glow and optional scanlines)
+[design: launcher-themes.md, #6749]. The same dropdown holds **Scanlines** (Off, Subtle,
+Strong), greyed in Classic. Both are kept in `NVForever.ini`: `[Launcher] Theme=classic|mojave|phosphor`
+(unknown or missing: Classic) and `[Launcher] Scanlines=0|1|2` (default 2). Every theme
+passes the same contrast tests (`src/theme.rs`); the Android launcher stays Classic.
 
 ## Rules it keeps
 

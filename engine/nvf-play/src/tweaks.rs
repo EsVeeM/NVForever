@@ -263,6 +263,7 @@ pub struct TweakSettings {
     pub repair_all_threshold: f32,
     /// `bHideEquippedItemsInBarter`: equipped items are not offered in barter.
     pub hide_equipped_barter: bool,
+    pub menu_list_virtualization: bool,
     /// `bHideEquippedItemsInContainers`: equipped items are not listed in containers.
     pub hide_equipped_containers: bool,
     /// `bNoCapitaliseContainerCategories`: category titles in title case.
@@ -915,6 +916,7 @@ impl Default for TweakSettings {
             repair_all_confirm: false,
             repair_all_threshold: 0.0,
             hide_equipped_barter: false,
+            menu_list_virtualization: false,
             hide_equipped_containers: false,
             title_case_categories: false,
             no_right_click_drop: false,
@@ -1752,6 +1754,20 @@ impl Plugin for TweaksPlugin {
         switch!(app, "repair-all-confirm", "Repair All Confirmation", "Repair All at a vendor asks first; press it again to pay. (Stewie's Tweaks bRepairAllConfirmation)", repair_all_confirm);
         amount!(app, "repair-all-threshold", "Repair All Confirmation: From This Price", "Repair All asks only when it costs at least this many caps. (Stewie's Tweaks bRepairAllConfirmation, iPriceThreshold)", 5000.0, f32, repair_all_threshold);
         switch!(app, "take-all-stays", "Take All Stays Open", "Take All leaves the container open. (Stewie's Tweaks bContainerTakeAllDoesntCloseMenu)", take_all_stays);
+        add_setting(app, Setting {
+            key: "menu-list-virtualization",
+            group: GROUP,
+            label: "Virtualize long menu lists",
+            note: "On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available.",
+            switches: "",
+            get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.menu_list_virtualization),
+            set: |w, on| {
+                if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+                    t.menu_list_virtualization = on;
+                }
+            },
+            slider: None,
+        });
         switch!(app, "hide-equipped-barter", "Hide Worn Items in Barter", "Equipped items are not offered in barter. (Stewie's Tweaks bHideEquippedItemsInBarter)", hide_equipped_barter);
         switch!(app, "hide-equipped-containers", "Hide Worn Items in Containers", "Equipped items are not listed on the player's side of a container. (Stewie's Tweaks bHideEquippedItemsInContainers)", hide_equipped_containers);
         switch!(app, "title-case-categories", "Quiet Category Titles", "Container category titles in title case, not capitals. (Stewie's Tweaks bNoCapitaliseContainerCategories)", title_case_categories);
@@ -2138,7 +2154,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "mark-notes-unread", "Mark Notes Unread", "A right click on a note in the Pip-Boy marks it unread again. (Stewie's Tweaks bMarkNotesUnread)", game.mark_notes_unread);
         switch!(app, "full-barter-total", "Barter Total Past the Merchant's Caps", "Barter shows the whole total past the merchant's caps, though it pays only those. (Stewie's Tweaks bShowBarterTotalWhenOverSellLimit)", full_barter_total);
         switch!(app, "compass-fade-left", "Compass Fades on the Left", "Marks on the compass fade toward its left end (quest marks stay whole), for a compass seen from its middle. (Stewie's Tweaks bCompassFadeLeftSide)", compass_fade_left);
-        switch!(app, "custom-dead-zones", "Controller Dead Zones", "The sticks use the dead zones below instead of the game's (12% of a push); 0% takes every movement. (Stewie's Tweaks bDisableControllerDeadzones)", custom_dead_zones);
+        switch!(app, "custom-dead-zones", "Controller Dead Zones", "The sticks use the dead zones below, not the game's (left 24%, right 12%); 0% takes every movement. (Stewie's Tweaks bDisableControllerDeadzones)", custom_dead_zones);
         part!(app, "left-dead-zone", "Left Stick Dead Zone", "The share of a push the left stick ignores, with Controller Dead Zones on. (Stewie's Tweaks iControllerDeadzone)", left_dead_zone);
         part!(app, "right-dead-zone", "Right Stick Dead Zone", "The share of a push the right stick ignores, with Controller Dead Zones on. (Stewie's Tweaks iControllerDeadzoneRS)", right_dead_zone);
         switch!(app, "custom-trigger-dead-zones", "Trigger Dead Zones", "LT and RT count as pressed at the points below instead of three quarters down. (Stewie's Tweaks bControllerTriggerDeadzones)", custom_trigger_dead_zones);

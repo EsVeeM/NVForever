@@ -10,6 +10,8 @@ use fnv_world::land::SIDE;
 use fnv_world::WorldIndex;
 use prepare::{Entry, RefShapes};
 
+mod travel;
+
 fn sim() -> SimState {
     let forms: &'static FormStore = Box::leak(Box::default());
     let refs: &'static RefTable = Box::leak(Box::default());
@@ -1472,6 +1474,7 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
     // Through, to the arrival a little above the ground: put down on it, standing still.
     let t = staged.terrain_z(far[0], far[1]).expect("terrain at the arrival");
     let feet = here.swap_place(&mut staged, SwapArrival { feet: [far[0], far[1], t + 20.0], heading_deg: 90.0 });
+    assert_eq!(here.placed_at, Some(feet), "the crossing's arrival is where the game put the player (#6805)");
     let c = here.player.as_ref().expect("the player's character");
     assert!(c.velocity == [0.0, 0.0] && feet[2] > t && feet[2] < t + 10.0, "put down by the arrival rule: {feet:?}, terrain {t}");
     assert_eq!(here.stepper, clock, "the step clock stays with the player");
@@ -1491,4 +1494,25 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
     let floor = here.terrain_z(start[0], start[1]).expect("terrain at the start");
     let c = here.player.as_ref().expect("the player's character");
     assert!(c.grounded && c.velocity == [0.0, 0.0] && back[2] > floor && back[2] < floor + 10.0, "put down on the ground by the arrival rule: {back:?}, terrain {floor}");
+}
+
+/// #6805: a character at the world origin under the terrain before the game has placed
+/// the player is left to the placement (the fall-through rule waits); once the game has
+/// put the player elsewhere, it goes back there instead of onto the origin's terrain.
+#[test]
+fn a_character_at_the_origin_waits_for_the_placement() {
+    use crate::player::{fall_rule, FallRule};
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = state(false);
+    assert_eq!(p.placed_at, None, "nothing placed in a new physics state");
+    p.load(&ctx, PhysCell::Exterior(0, 0));
+    let t = p.terrain_z(0.0, 0.0).expect("terrain at the origin");
+    p.place_player([0.0, 0.0, t - 5000.0], 0.0, 0.0);
+    let feet = p.player.as_ref().expect("a character").feet;
+    assert!(p.ready_at(feet), "its cell is in: only the placement holds the rule back");
+    assert_eq!(fall_rule(feet, p.terrain_z(feet[0], feet[1]), p.placed_at), FallRule::Stay);
+    let start = centre(0, 0);
+    p.placed_at = Some(start);
+    assert_eq!(fall_rule(feet, p.terrain_z(feet[0], feet[1]), p.placed_at), FallRule::BackToPlaced(start, t));
 }

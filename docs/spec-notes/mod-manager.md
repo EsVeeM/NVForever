@@ -50,6 +50,16 @@ keeps three text files in the home:
   Tags column and its Tags window read it; that window writes it, and so does a
   rename, which carries the mod's tags to its new name [design] (code:
   `fnv_install::mod_tags`, `App::write_mod_tags`).
+- `tools.txt`: the Tools tab's outside programs, one a line:
+  `name<TAB>path<TAB>arguments<TAB>folder`. A path inside the game folder is
+  stored relative to it, forward slashes and all; arguments are split where
+  whitespace is outside double quotes [design] (code: `crate::tools`,
+  `App::run_tool`).
+- `tools-ack.txt`: the programs whose first Run showed the notice that they may
+  change files in the game's `Data` folder and then started, one stored path (as
+  in `tools.txt`) a line, sorted. A program not listed, or one whose path
+  changed, is asked about again [design] (code: `tools::read_acks`,
+  `App::tool_ask_window`).
 
 The home also keeps the Downloads tab's archives in `downloads/`: a copy of each archive
 (or single file, such as a plugin, installed by itself) whose install succeeded, so it can
@@ -109,7 +119,12 @@ game it passes each enabled folder as `--mod-layer`, lowest priority first
 
 A start that was not given `--mod-layer` still layers every mod folder, in
 name order. Folder on/off is not applied on that path
-(code: `plugins::mod_folder_layers`).
+(code: `plugins::mod_folder_layers`). A start from Mod Organizer 2 (its virtual
+file system loaded) is the exception: it layers no launcher mod folder, as
+`--mo2` does, unless `--mod-layer` names some [design, #6738] (code:
+`setup::launcher_mods_used`). Every start other than `--mo2` and the stock
+benchmark logs which: `setup: launcher mods folder: N folder(s) layered (…)` or
+`… not used (Mod Organizer 2 start: …)`.
 
 `--mo2` is not this path. It still only reads another program's instance.
 The launcher does not write that instance.

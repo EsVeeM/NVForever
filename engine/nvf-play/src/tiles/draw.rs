@@ -158,10 +158,13 @@ pub(crate) fn string_measure_with_fonts(
 }
 
 /// A text tile's size as the code writes it into a tile-drawn menu (T15a,
-/// `super::menus::write_text_sizes`): [`measure`], an empty string one space wide [observed:
-/// hud_menus capture 2026-10-31, the empty `MM_Title` (font 6) 14 x 38 at three sizes, font
-/// 6's space advancing 14 and its tallest glyph 38; hypothesis: the rule]. Only the message
-/// box's title is measured empty (`write_text_sizes` gives other empty texts 0 x 0).
+/// `super::menus::write_text_sizes`): [`measure`], an empty string one space wide and one
+/// line high for every `<text>` tile [observed: hud_menus capture 2026-10-31, the empty
+/// `MM_Title` (font 6) `14 x 38` at three sizes; Fallout: New Vegas 1.4.0.525 with
+/// xNVSE 6.4.9, JIP LN 57.30, and JohnnyGuitar 5.28, 2026-12-08, `GSDocMitchellHouse`,
+/// pure vanilla `FalloutNV.esm`, isolated staging copy, `tools/capture/text_metrics_probe.py`:
+/// `P6856_EmptyText` (font 3, empty string) `w=14.000000 h=31.000000`, matching
+/// `P6856_FullText` (`A`, font 3) `w=14.000000 h=31.000000`].
 pub fn measure_written(font: &Font, number: u8, text: &str, wrap: Option<f64>) -> (f64, f64) {
     let (width, height) = measure(font, number, text, wrap);
     if text.is_empty() {
@@ -260,6 +263,7 @@ pub(crate) struct FontKit<'w> {
     formats: Option<Res<'w, CompressedImageFormatSupport>>,
     /// The pictures the code made (`super::runtime_images`).
     runtime: Option<Res<'w, super::runtime_images::RuntimeImages>>,
+    tweaks: Option<Res<'w, crate::tweaks::TweakSettings>>,
 }
 
 /// Path passed to [`interface::face`] for resolved slot `n`: vanilla slots `1..=9` pass the
@@ -278,7 +282,36 @@ fn face_slot_path(slot: u8, extra: Option<&BTreeMap<u8, String>>) -> &str {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TextMetricsRevision {
+    loaded_faces: usize,
+    extended_slots: bool,
+    game_data_available: bool,
+    cjk: u32,
+}
+
+#[cfg(test)]
+impl TextMetricsRevision {
+    pub(super) fn for_test(loaded_faces: usize) -> Self {
+        Self { loaded_faces, ..Self::default() }
+    }
+}
+
 impl FontKit<'_> {
+    pub(super) fn virtualize_lists(&self) -> bool {
+        self.tweaks.as_deref().is_some_and(|settings| settings.menu_list_virtualization)
+    }
+
+    pub(super) fn text_metrics(&self) -> TextMetricsRevision {
+        // Faces and extended slot mappings are populated lazily and retained.
+        TextMetricsRevision {
+            loaded_faces: self.fonts.faces.len(),
+            extended_slots: self.fonts.extra.is_some(),
+            game_data_available: self.data.is_some(),
+            cjk: crate::cjk_font::revision(),
+        }
+    }
+
     fn ensure_xfonts(&mut self) {
         if self.fonts.extra.is_none() {
             if let Some(data) = self.data.as_deref() {
@@ -898,6 +931,12 @@ fn system_colour(v: &Value) -> Option<[f32; 3]> {
         // [observed: private jobs hud_jip file_0032, hud_hardcore2 hc4-hc5]
         Value::Num(n) if *n == 1.0 => Some(rgb(interface::hud_rgb())),
         Value::Num(n) if *n == 2.0 => Some(alt()),
+        // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md §3.1.2]
+        Value::Num(n) if *n == 4.0 => Some(rgb(interface::pipboy_rgb())),
+        // Fixed colours, the same whatever `uHUDColor` / `uPipboyColor` say [observed:
+        // FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md §3.1.2]: 3 green, 5 amber.
+        Value::Num(n) if *n == 3.0 => Some(rgb([33, 231, 121])),
+        Value::Num(n) if *n == 5.0 => Some(rgb([255, 182, 66])),
         // Other nonzero IDs retain the HUD colour [hypothesis: menu-xml.md §3.1.2].
         Value::Num(n) if *n != 0.0 => Some(rgb(interface::hud_rgb())),
         _ => None,
@@ -1017,8 +1056,12 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
     let mut alpha = (item.alpha / 255.0).clamp(0.0, 1.0) as f32;
     // A faint fill reads as the hand-built highlights' does, whose alpha is put through
     // the same curve (`crate::menu::look`, `crate::message_menu`) [design: not compared
-    // with a shot of the original, none shows a highlight yet].
-    if matches!(item.kind, Kind::Hotrect) {
+    // with a shot of the original, none shows a highlight yet]. Explicit-alpha leaf
+    // `<hotrect>` fill emission is [observed: FalloutNV.exe 1.4.0.525, 2026-12-08,
+    // tools/capture/hotrect_fill_probe.py, menu-xml.md]; keeping linear alpha for
+    // translucent values (< 255) instead of `powf(2.2)` so background hotrects match
+    // adjacent `<image>` fade strips is NVForever's own choice [design, #6785].
+    if matches!(item.kind, Kind::Hotrect) && tile.get(layout::HOTRECT_FILL).is_some_and(Value::truthy) {
         alpha = alpha.powf(2.2);
     }
     let turn = match &look {
@@ -1453,7 +1496,7 @@ pub fn turned(piece: &Piece) -> UiTransform {
     match piece.turn {
         Some(turn) => {
             let (x, y) = turn.shift(piece.rect.width, piece.rect.height);
-            UiTransform { translation: Val2::new(u(f(x)), u(f(y))), rotation: Rot2::radians(f(turn.angle)), ..default() }
+            UiTransform { translation: Val2::new(u(f(x)), u(f(y))), rotation: Rot2::radians(f(-turn.angle)), ..default() }
         }
         None => UiTransform::IDENTITY,
     }
@@ -1743,6 +1786,8 @@ pub const DIALOG_Z: i32 = 90;
 /// T15b: the tutorial menu's, over the other menus as its hand-built drawing is
 /// (`crate::tutorial_menu`) [design].
 pub const TUTORIAL_Z: i32 = 109;
+/// Standalone `BookMenu` (1026), over other menus as the tutorial menu is (`crate::book_menu`).
+pub const BOOK_Z: i32 = 109;
 /// The Pip-Boy's page drawn from tiles, in the Pip-Boy's image: over the shell's root (no
 /// level, 0), whose header it leaves the pointer to, and under the beam and the scanlines
 /// (`crate::pipboy::device_screen`) [design].
@@ -1858,9 +1903,15 @@ pub(crate) fn draw(mut commands: Commands, script: Res<ScriptState>, mut view: V
     pipboy_pages(&mut commands, game, &mut view, &mut kit, (&mut others.stats, &mut others.inventory, &mut others.map), &mut nodes, heading, &glyphs);
     repair_page(&mut commands, game, &mut view, &mut kit, &mut others.repair_page, &mut nodes, heading, &glyphs);
     item_mod_page(&mut commands, game, &mut view, &mut kit, &mut others.item_mod, &mut nodes, heading, &glyphs);
-    // T11: the Mods page, the start menu's mod tiles over the pause menu.
+    // T11: the Mods page and active StartMenu Pause overlays over the pause menu.
+    let paused_now = view.paused.as_ref().is_some_and(|p| p.0);
     let mods_on = switch.start && view.paused.as_ref().zip(view.page.as_ref()).is_some_and(|(p, page)| crate::pause::mods_open(p, page));
-    mods_page(&mut commands, &script, mods_on, &mut kit, &mut others.start, &mut nodes, scale * interface::menu_scale(), heading, &glyphs);
+    let pause_overlay_on = switch.start
+        && paused_now
+        && view.page.as_deref() == Some(&crate::pause::Page::Main)
+        && script.rt.as_ref().is_some_and(|rt| super::mods::pause_overlay_active(&rt.game.ui_tree));
+    let start_z = super::mods::pause_overlay_z(script.rt.as_ref().map(|rt| &rt.game.ui_tree), mods_on);
+    mods_page(&mut commands, &script, mods_on || pause_overlay_on, start_z, &mut kit, &mut others.start, &mut nodes, scale * interface::menu_scale(), heading, &glyphs);
     // The HUD at the UI scale (#1631): its places are written for a view 960 / scale units
     // high (`fnv_game::ui_hud::write`), a unit `scale` times the size it is in the menus.
     let _hud = crate::interface::hud_units();
@@ -1992,7 +2043,7 @@ fn item_mod_page(commands: &mut Commands, game: Option<&fnv_game::Game<'_>>, vie
 /// archived file's), in interface units, at [`super::mods::MODS_Z`]; nothing while `on` is
 /// false.
 #[allow(clippy::too_many_arguments)]
-fn mods_page(commands: &mut Commands, script: &ScriptState, on: bool, kit: &mut FontKit, drawn: &mut Drawn, nodes: &mut Nodes, scale: f32, heading: f32, glyphs: &crate::pad::PadGlyphs) {
+fn mods_page(commands: &mut Commands, script: &ScriptState, on: bool, z: i32, kit: &mut FontKit, drawn: &mut Drawn, nodes: &mut Nodes, scale: f32, heading: f32, glyphs: &crate::pad::PadGlyphs) {
     let files = script.rt.as_ref().and_then(|rt| rt.game.ui_files.as_deref());
     let ui = script.rt.as_ref().filter(|rt| rt.game.ui_files.is_some()).map(|rt| &rt.game.ui_tree);
     let menu = ui.filter(|_| on).and_then(|ui| ui.menu(super::mods::START_MENU).map(|m| (ui, m)));
@@ -2026,7 +2077,7 @@ fn mods_page(commands: &mut Commands, script: &ScriptState, on: bool, kit: &mut 
         drawn.counts = counts;
     }
     // In the middle of the view, as the pause menu's page under it (`crate::pause`).
-    paint(commands, drawn, pieces, Target::window(scale, super::mods::MODS_Z).in_frame(interface::MIDDLE), Brightness::File, heading, ui, kit, nodes, glyphs);
+    paint(commands, drawn, pieces, Target::window(scale, z).in_frame(interface::MIDDLE), Brightness::File, heading, ui, kit, nodes, glyphs);
 }
 
 /// The fonts of `pieces`' texts that are not loaded (`loaded` says which are), each once:
@@ -2839,13 +2890,21 @@ mod tests {
         assert_eq!(drawn[1].colour[..3], hud);
         assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right });
         assert_eq!(drawn[2].rect, TileRect { left: 75.0, top: 56.0, width: 30.0, height: 20.0 });
-        assert_eq!(drawn[2].colour, [0.0, 0.0, 0.0, 128.0 / 255.0]);
-        // The HUD hidden hides them; a zero alpha too.
+        // A parent `<rect>`'s `alpha` is not passed to its children in `HUDMainMenu`
+        // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Mod` uses 128/255.
+        assert_eq!(drawn[2].colour, [0.0, 0.0, 0.0, 1.0]);
+        // The HUD hidden hides them; a zero alpha on `Mod` hides only `Mod`'s own box, while
+        // `visible = 0` on `Mod` hides the whole subtree.
         let hidden = ui.find_tile("HUDMainMenu").unwrap();
         ui.set_trait(hidden, "visible", Value::Num(0.0));
         assert_eq!(pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false).1, 0);
         ui.set_trait(hidden, "visible", Value::Num(1.0));
         ui.set_float("HUDMainMenu/Piece/Mod/alpha", 0.0);
+        let (after_alpha0, _) = pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false);
+        let after_names: Vec<_> = after_alpha0.iter().map(|p| ui.tile(p.tile).name.as_str()).collect();
+        assert_eq!(after_names, ["Pic", "Words"]);
+        let mod_tile = ui.find_tile("HUDMainMenu/Piece/Mod").unwrap();
+        ui.set_trait(mod_tile, "visible", Value::Num(0.0));
         assert_eq!(pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false).1, 0);
     }
 
@@ -3467,11 +3526,11 @@ mod tests {
         assert_eq!(of("Word").turn, None, "texts are not turned");
         assert_eq!(of("Still").turn, None);
         assert_eq!(turned(of("Still")), UiTransform::IDENTITY);
-        // About its top left a quarter: moved by the shift the layout works out.
+        // About its top left a quarter (+pi/2 CCW): moved by the shift the layout works out.
         let mut corner = arrow.clone();
         corner.turn = Some(layout::Turn { angle: std::f64::consts::FRAC_PI_2, pivot: (0.0, 0.0) });
         let (x, y) = corner.turn.unwrap().shift(20.0, 30.0);
-        assert!((x - -25.0).abs() < 1e-9 && (y - -5.0).abs() < 1e-9, "({x}, {y})");
+        assert!((x - 5.0).abs() < 1e-9 && (y - -25.0).abs() < 1e-9, "({x}, {y})");
         assert_eq!(turned(&corner).translation, Val2::new(u(f(x)), u(f(y))));
         // Turned further, same look and size: in place.
         assert_eq!(change(arrow, &corner), Change::InPlace);
@@ -4093,6 +4152,46 @@ mod tests {
         assert_eq!(painted_extent(2.0, 1.0), 2.0);
         // At 1080p desktop scale (1.125 px/unit), 960/1080 is already 1.0 px.
         assert!((painted_extent(960.0 / 1080.0, 1.125) - (960.0 / 1080.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn explicit_alpha_leaf_hotrect_paints_linear_fill_while_vanilla_hotrect_stays_unpainted() {
+        let xml = r#"<menu name="BarterMenu">
+            <rect name="PanelBackground">
+                <locus>1</locus><x>100</x><y>80</y><width>400</width><height>300</height><alpha>255</alpha>
+                <hotrect name="Background">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                    <alpha><copy src="parent" trait="alpha"/><div>2</div></alpha>
+                    <brightness>0</brightness>
+                </hotrect>
+                <hotrect name="RgbProbeLeaf">
+                    <x>10</x><y>10</y><width>120</width><height>40</height>
+                    <red>255</red><green>0</green><blue>255</blue><alpha>255</alpha>
+                </hotrect>
+                <hotrect name="VanillaHighlight">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                    <alpha>255</alpha>
+                </hotrect>
+                <hotrect name="OmittedAlpha">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                </hotrect>
+            </rect>
+        </menu>"#;
+        let src = MemSource::default().with("barter.xml", xml);
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "barter.xml").unwrap();
+        ui.update();
+        let measure = |_: f64, _: &str, _: Option<f64>| (0.0, 0.0);
+        let drawn = pieces(&ui, menu, &measure, Select::Whole { kept: &[], strip: None }, true).0;
+        let bg = drawn.iter().find(|p| ui.tile(p.tile).name == "Background").expect("Background fill box");
+        assert_eq!(bg.look, Look::Box);
+        assert!((bg.colour[3] - 0.5).abs() < 1e-4, "linear alpha matches adjacent borders: {}", bg.colour[3]);
+        assert_eq!(bg.colour[..3], [0.0, 0.0, 0.0], "darkened by brightness 0");
+        let probe = drawn.iter().find(|p| ui.tile(p.tile).name == "RgbProbeLeaf").expect("RgbProbeLeaf fill box");
+        assert_eq!(probe.look, Look::Box);
+        assert_eq!(probe.colour, [1.0, 0.0, 1.0, 1.0], "explicit-RGB leaf hotrect paints solid magenta");
+        assert!(drawn.iter().all(|p| ui.tile(p.tile).name != "VanillaHighlight"), "unmarked vanilla hotrect stays unpainted");
+        assert!(drawn.iter().all(|p| ui.tile(p.tile).name != "OmittedAlpha"), "omitted-alpha hotrect stays unpainted");
     }
 
 }

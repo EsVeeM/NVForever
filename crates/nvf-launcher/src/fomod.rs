@@ -2260,7 +2260,18 @@ fn names_7z(listings: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         let Some(name) = current.as_deref() else { continue };
-        let Some((key, value)) = line.split_once(" = ").or_else(|| line.strip_suffix(" =").map(|k| (k, ""))) else { continue };
+        if line.is_empty() {
+            continue;
+        }
+        // Every other line of an entry's block is `Key = value`, the key words of letters,
+        // digits and spaces. Anything else is the rest of a name holding a line break: the
+        // listing and the unpack would disagree on that entry, so the archive is refused (#4589).
+        // [observed: 7-Zip 26.06 on this machine lists such a name with `_` for the break, so
+        // this guards other builds; every key of its .7z, .zip and .tar listings passes]
+        let pair = line.split_once(" = ").or_else(|| line.strip_suffix(" =").map(|k| (k, "")));
+        let Some((key, value)) = pair.filter(|(k, _)| k.starts_with(|c: char| c.is_ascii_uppercase()) && k.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ')) else {
+            return Err(format!("an entry's name in the archive holds a line break ({name}), so its entries could not be checked"));
+        };
         let value = value.trim();
         let refused = match key {
             "Symbolic Link" | "Hard Link" | "Copy Link" => !value.is_empty(),
@@ -3244,6 +3255,13 @@ mod tests {
         let one = |s: &str| vec![s.to_string()];
         let seven = "Path = Mod/Plugin.esp\r\nFolder = -\r\nSize = 4\r\nAttributes = A -rw-r--r--\r\nSymbolic Link = \r\n\r\nPath = ../evil.esp\r\nFolder = -\r\n\r\nPath = Mod\r\nAttributes = D drwxr-xr-x\r\n";
         assert_eq!(super::names_7z(&one(seven)).unwrap(), ["Mod/Plugin.esp", "../evil.esp", "Mod"]);
+        // #4589: a name split by a line break is refused; real keys (spaces, digits, capitals) pass.
+        let split = super::names_7z(&one("Path = Mod/a\nb.esp\nSize = 1\n")).unwrap_err();
+        assert!(split.contains("line break"), "{split}");
+        let split = super::names_7z(&one("Path = Mod/a\n../b.esp = x\nSize = 1\n")).unwrap_err();
+        assert!(split.contains("line break"), "{split}");
+        let keys = "Path = Mod/a.esp\nFolder = -\nPacked Size = 6\nCRC = 8CDC1683\nHost OS = Unix\nGroup ID = 1000\nVolume Index = 0\nCharacteristics = 0 GNU ASCII\nMethod = LZMA2:12\n";
+        assert_eq!(super::names_7z(&one(keys)).unwrap(), ["Mod/a.esp"]);
         let tf = "Mod/\nMod/Plugin.esp\n../evil.esp\n\n".to_string();
         let tvf = "drwxr-xr-x  0 a a 0 Nov 27 14:46 Mod/\n-rw-r--r--  0 a a 4 Nov 27 14:46 Mod/Plugin.esp\n-rw-r--r--  0 a a 4 Nov 27 14:46 ../evil.esp\n".to_string();
         assert_eq!(super::names_bsdtar(&[tf, tvf]).unwrap(), ["Mod/", "Mod/Plugin.esp", "../evil.esp"]);

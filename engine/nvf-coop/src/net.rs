@@ -268,6 +268,11 @@ pub const SWAP_TEXT_MAX: usize = 200;
 pub const SCENE_BYTES_MAX: usize = 1200;
 /// Hit ids remembered per sender, to take each hit once ([`COPIES`]).
 pub const HITS_KEPT: usize = 64;
+/// Between the copies of one hit ([`COPIES`]): the first goes at once, the others on later
+/// ticks at least this far apart [design: a burst of loss lasts some tens of milliseconds, so
+/// back-to-back copies went down together; the hit's last copy comes within two tenths of a
+/// second, and [`HITS_KEPT`] ids cover the hits sent in that time many times over].
+pub const HIT_COPY_GAP: Duration = Duration::from_millis(40);
 /// The copies of one unlock, door or revive ([`COPIES`]) go in one burst: another the
 /// same within this long is one of them [design].
 pub const COPY_WINDOW: Duration = Duration::from_secs(1);
@@ -843,6 +848,16 @@ struct Paged {
     page: usize,
 }
 
+/// A hit with copies still to send ([`HIT_COPY_GAP`] apart).
+struct HitCopies {
+    msg: Msg,
+    to: SocketAddr,
+    /// Copies sent so far.
+    sent: usize,
+    /// When the next goes: set on the first tick after the hit.
+    due: Option<Instant>,
+}
+
 /// What the host sends of its world, and what a guest heard of it (module notes).
 #[derive(Default)]
 struct WorldWire {
@@ -856,6 +871,8 @@ struct WorldWire {
     /// the ids its last one sent), and the ids of the host's newest hits heard (guest only).
     hit_seq: u16,
     heard_hits: VecDeque<u16>,
+    /// Hits whose later copies are still to go ([`HIT_COPY_GAP`]).
+    hit_copies: Vec<HitCopies>,
     /// The host's unlocks, doors and revives lately (guest only).
     heard_copies: Copies,
     /// The host's game clock now, and when it was last sent.
@@ -985,6 +1002,45 @@ impl Session {
         true
     }
 
+    /// A host's lobby that holds a loopback transport and its admission ([`crate::seam::Together`])
+    /// takes the network's beside them: its guests join over either. False (and nothing
+    /// changed) for a guest, or a session that cannot hold two.
+    pub fn open_network(&mut self, transport: Box<dyn Transport>, admission: Box<dyn Admission>) -> bool {
+        if !self.is_host() {
+            return false;
+        }
+        if self.transport.attach_network(transport).is_err() {
+            return false;
+        }
+        if self.admission.attach_network(admission).is_err() {
+            self.transport.detach_network();
+            return false;
+        }
+        true
+    }
+
+    /// The network's side of the lobby closed: its guests are told (kicked, without a
+    /// ban) and let go, the transport dropped (the service is told, [`crate::stack::Stack`]);
+    /// the loopback guests stay. False when none was open.
+    pub fn close_network(&mut self) -> bool {
+        let ids: Vec<u8> = self.peers.iter().filter(|p| p.addr.is_some_and(|a| self.transport.via_network(a))).map(|p| p.id).collect();
+        let addrs: Vec<SocketAddr> = self.peers.iter().filter(|p| ids.contains(&p.id)).filter_map(|p| p.addr).collect();
+        for id in ids {
+            self.kick(id, false);
+        }
+        // The kick went out in a burst; the rest of its copies follow, [`BYE_GAP`] apart as a
+        // goodbye's are, so one burst of loss does not leave a guest in a lobby that is gone.
+        for _ in 1..BYE_COPIES {
+            std::thread::sleep(BYE_GAP);
+            for a in &addrs {
+                self.sock_send(&Msg::Kicked { banned: false }, *a);
+            }
+        }
+        let had = self.transport.detach_network();
+        self.admission.detach_network();
+        had
+    }
+
     /// The host's own name, for the guests ([`Msg::Names`]).
     pub fn set_name(&mut self, name: &str) {
         let name = crate::guard::clean_name(name);
@@ -1096,16 +1152,47 @@ impl Session {
         self.world.npcs = npcs;
     }
 
-    /// A guest's hit on the host's world, for the host to apply ([`COPIES`] times, at
-    /// once; nothing before the host answered, nor from the host).
+    /// A guest's hit on the host's world, for the host to apply ([`COPIES`] times, the first
+    /// at once and the others [`HIT_COPY_GAP`] apart on later ticks; nothing before the host
+    /// answered, nor from the host).
     pub fn send_hit(&mut self, hit: HitView) {
         let Role::Guest { host: Some(host), id: Some(_), .. } = &self.role else { return };
         let host = *host;
         self.world.hit_seq = self.world.hit_seq.wrapping_add(1);
         let msg = Msg::Hit { id: self.world.hit_seq, by: 0, hit };
-        for _ in 0..COPIES {
-            self.sock_send(&msg, host);
-        }
+        self.send_hit_copies(msg, host);
+    }
+
+    /// The first copy of a hit now, the rest queued for [`Session::tick`].
+    fn send_hit_copies(&mut self, msg: Msg, to: SocketAddr) {
+        self.sock_send(&msg, to);
+        self.world.hit_copies.push(HitCopies { msg, to, sent: 1, due: None });
+    }
+
+    /// The later copies of hits that are due, one each per tick.
+    fn send_due_hit_copies(&mut self, now: Instant) {
+        let mut pending = std::mem::take(&mut self.world.hit_copies);
+        // Only to where the hit was bound and that is still its peer: not after the host is
+        // lost or gone, nor to a guest that was dropped, nor to a host that came back as
+        // another game [design].
+        let to_here = |c: &HitCopies| match &self.role {
+            Role::Host => self.peers.iter().any(|p| p.addr == Some(c.to)),
+            Role::Guest { host, host_lost, gone, .. } => !*host_lost && !*gone && *host == Some(c.to),
+        };
+        pending.retain(|c| to_here(c));
+        pending.retain_mut(|c| {
+            match c.due {
+                None => c.due = Some(now + HIT_COPY_GAP),
+                Some(at) if now >= at => {
+                    self.sock_send(&c.msg, c.to);
+                    c.sent += 1;
+                    c.due = Some(now + HIT_COPY_GAP);
+                }
+                Some(_) => {}
+            }
+            c.sent < COPIES
+        });
+        self.world.hit_copies = pending;
     }
 
     /// The host's NPC `by`'s hit on guest `id`'s player (0: none dealt it), for that
@@ -1117,9 +1204,7 @@ impl Session {
         let Some(addr) = self.peers.iter().find(|p| p.id == id).and_then(|p| p.addr) else { return };
         self.world.hit_seq = self.world.hit_seq.wrapping_add(1);
         let msg = Msg::Hit { id: self.world.hit_seq, by, hit };
-        for _ in 0..COPIES {
-            self.sock_send(&msg, addr);
-        }
+        self.send_hit_copies(msg, addr);
     }
 
     /// The host's game clock now; [`Session::tick`] sends it every [`CLOCK_EVERY`].
@@ -1282,17 +1367,21 @@ impl Session {
     pub fn tick(&mut self, now: Instant) {
         self.receive(now);
         self.check_peers(now);
+        self.send_due_hit_copies(now);
         if let Role::Guest { candidates, host, token, lobby, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
             if *gone {
+                self.world.hit_copies.clear();
                 return;
             }
             let silent = now.saturating_duration_since(*last_heard);
             if id.is_some() && !*host_lost && silent >= LOST_AFTER {
                 *host_lost = true;
+                self.world.hit_copies.clear();
                 self.events.push(Event::HostLost);
             }
             if silent >= GRACE {
                 *gone = true;
+                self.world.hit_copies.clear();
                 self.events.push(Event::HostGone);
                 return;
             }
@@ -2113,6 +2202,16 @@ impl Link {
 
     pub fn set_lobby(&self, key: u32) {
         self.with(|s| s.set_lobby(key));
+    }
+
+    /// [`Session::open_network`].
+    pub fn open_network(&self, transport: Box<dyn Transport>, admission: Box<dyn Admission>) -> bool {
+        self.with(|s| s.open_network(transport, admission))
+    }
+
+    /// [`Session::close_network`].
+    pub fn close_network(&self) -> bool {
+        self.with(|s| s.close_network())
     }
 
     pub fn set_name(&self, name: &str) {
@@ -3215,6 +3314,113 @@ mod tests {
         assert_eq!(hurt, vec![&Event::Hit { id: 0, by: 0x0010_AAAA, hit: hit(0x7) }]);
     }
 
+    /// A transport that counts the datagrams sent through it.
+    struct Counting(Box<dyn Transport>, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Transport for Counting {
+        fn send_to(&self, bytes: &[u8], to: SocketAddr) -> std::io::Result<usize> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.send_to(bytes, to)
+        }
+        fn recv_from(&mut self, buf: &mut [u8]) -> std::io::Result<Option<(usize, SocketAddr)>> {
+            self.0.recv_from(buf)
+        }
+        fn local_addr(&self) -> std::io::Result<SocketAddr> {
+            self.0.local_addr()
+        }
+    }
+
+    /// The copies of a hit are spread over ticks, not sent back to back: one burst of loss
+    /// cannot take them all. The host still takes the hit once.
+    #[test]
+    fn a_hits_copies_go_on_later_ticks_and_the_host_takes_it_once() {
+        let (h, g) = pair(addr(1), addr(2));
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(Counting(Box::new(g), sent.clone())), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut clock = Instant::now();
+        run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+        let n = || sent.load(std::sync::atomic::Ordering::SeqCst);
+        let before = n();
+        a.send_hit(hit(0x00AB_C104));
+        assert_eq!(n() - before, 1, "one copy at once");
+        assert_eq!(a.world.hit_copies.len(), 1, "the other copies wait for later ticks");
+        let mut heard = 0;
+        for _ in 0..30 {
+            clock += Duration::from_millis(10);
+            a.tick(clock);
+            host.tick(clock);
+            heard += host.take_events().iter().filter(|e| matches!(e, Event::Hit { .. })).count();
+        }
+        assert_eq!(heard, 1);
+        assert!(a.world.hit_copies.is_empty());
+    }
+
+    /// A hit's later copies are dropped when the host is lost or gone, and do not go to a
+    /// peer that is no longer there.
+    #[test]
+    fn a_hits_later_copies_are_dropped_with_the_host() {
+        for gone in [false, true] {
+            let (h, g) = pair(addr(1), addr(2));
+            let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+            let mut a = Session::join_on(Box::new(Counting(Box::new(g), sent.clone())), Box::new(secret()), &[addr(1)], 0, "A", 1);
+            let mut clock = Instant::now();
+            run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+            a.send_hit(hit(0x00AB_C104));
+            assert_eq!(a.world.hit_copies.len(), 1);
+            clock += if gone { GRACE + Duration::from_secs(1) } else { LOST_AFTER + Duration::from_secs(1) };
+            a.tick(clock);
+            assert!(a.world.hit_copies.is_empty(), "gone {gone}");
+            for _ in 0..10 {
+                clock += Duration::from_millis(50);
+                a.tick(clock);
+                assert!(a.world.hit_copies.is_empty(), "gone {gone}");
+            }
+            // A hit sent now is not kept for a host that is lost.
+            assert!(a.world.hit_copies.is_empty());
+        }
+        // A host: a copy for a guest dropped before it is due is not sent.
+        let (h, g) = pair(addr(1), addr(2));
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(g), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut clock = Instant::now();
+        run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+        host.send_hit_to(1, 0x0010_AAAA, hit(0x7));
+        assert_eq!(host.world.hit_copies.len(), 1);
+        host.kick(1, false);
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        assert!(host.world.hit_copies.is_empty());
+    }
+
+    /// The dedupe list outlasts the copies: thirty hits sent in the time a hit's copies
+    /// take are each taken once.
+    #[test]
+    fn spaced_copies_are_deduped_among_many_hits() {
+        let (h, g) = pair(addr(1), addr(2));
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(g), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut clock = Instant::now();
+        run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+        let mut heard = 0;
+        // 30 distinct hits (the guard's burst), one every 2 ms of the copy window, then the window out.
+        for i in 0..30u32 {
+            a.send_hit(hit(0x00AB_C100 + i));
+            clock += Duration::from_millis(2);
+            a.tick(clock);
+            host.tick(clock);
+            heard += host.take_events().iter().filter(|e| matches!(e, Event::Hit { .. })).count();
+        }
+        for _ in 0..30 {
+            clock += Duration::from_millis(10);
+            a.tick(clock);
+            host.tick(clock);
+            heard += host.take_events().iter().filter(|e| matches!(e, Event::Hit { .. })).count();
+        }
+        assert_eq!(heard, 30);
+    }
+
     /// A revive's reviver is its sender, whatever the message names, and its perks keep
     /// the bits this build knows.
     #[test]
@@ -3377,6 +3583,84 @@ mod tests {
 
     fn addr(n: u8) -> SocketAddr {
         SocketAddr::from(([10, 0, 0, n], 47_960))
+    }
+
+    /// A network side's admission for the test: any key proved at the address (here, every
+    /// Hello) is let in, as [`crate::stack::KeyAdmission`] does for a proven key.
+    struct AnyKey;
+
+    impl Admission for AnyKey {
+        fn hello(&self) -> u64 {
+            1
+        }
+        fn admits(&self, _: u64) -> bool {
+            false
+        }
+        fn answer(&self, _: u64, _: Option<u8>) -> u64 {
+            1
+        }
+        fn answered(&self, _: u64, _: Option<u8>, _: u64) -> bool {
+            true
+        }
+        /// The key of 10.0.0.7 is not one it proved.
+        fn admits_from(&self, _: u64, _: u64, from: SocketAddr) -> crate::seam::Admit {
+            if from.ip() == std::net::Ipv4Addr::new(10, 0, 0, 7) {
+                crate::seam::Admit::No
+            } else {
+                crate::seam::Admit::Yes
+            }
+        }
+    }
+
+    /// Split screen's lobby: player 2 joins on the loopback side with the secret; once the
+    /// network's side is opened an online guest joins beside it; closing it again kicks
+    /// only the online guest, and player 2 stays. An online guest cannot use the secret to
+    /// get in from off this PC.
+    #[test]
+    fn a_split_screen_lobby_opens_to_the_network_and_closes_again() {
+        use crate::seam::{Together, TogetherAdmission};
+        let local_host: SocketAddr = "127.0.0.1:47960".parse().unwrap();
+        let p2: SocketAddr = "127.0.0.2:47961".parse().unwrap();
+        let net_host: SocketAddr = "10.0.0.1:47960".parse().unwrap();
+        let online: SocketAddr = "10.0.0.5:47961".parse().unwrap();
+        let (lan, net) = (Hub::new(), Hub::new());
+        let mut host = Session::host_on(Box::new(Together::new(Box::new(lan.endpoint(local_host)))), Box::new(TogetherAdmission::new(Box::new(secret()))));
+        let mut p2s = Session::join_on(Box::new(lan.endpoint(p2)), Box::new(secret()), &[local_host], 0, "Bruiser", 11);
+        let mut clock = Instant::now();
+        let step = Duration::from_millis(10);
+        run(&mut [&mut host, &mut p2s], &mut clock, step, |seen| welcomed(&seen[1]));
+        // Not open yet: an online guest finds nothing, and a second network side is refused.
+        let mut early = Session::join_on(Box::new(net.endpoint(online)), Box::new(AnyKey), &[net_host], 0, "Early", 21);
+        for _ in 0..20 {
+            clock += step;
+            host.tick(clock);
+            early.tick(clock);
+        }
+        assert!(early.take_events().iter().all(|e| !welcomed(std::slice::from_ref(e))), "nothing is open to the network yet");
+        assert!(host.open_network(Box::new(net.endpoint(net_host)), Box::new(AnyKey)));
+        assert!(!host.open_network(Box::new(Hub::new().endpoint(net_host)), Box::new(AnyKey)), "one network side");
+        let mut online_guest = Session::join_on(Box::new(net.endpoint("10.0.0.6:47961".parse().unwrap())), Box::new(AnyKey), &[net_host], 0, "Online", 22);
+        run(&mut [&mut host, &mut p2s, &mut online_guest], &mut clock, step, |seen| welcomed(&seen[2]));
+        assert_eq!(host.peers.len(), 2, "player 2 and the online guest");
+        // The secret does not let anyone in from off this PC.
+        let mut sneak = Session::join_on(Box::new(net.endpoint("10.0.0.7:47961".parse().unwrap())), Box::new(secret()), &[net_host], 0, "Sneak", 33);
+        sneak.set_state(state(1.0));
+        let mut sneak_seen = Vec::new();
+        for _ in 0..40 {
+            clock += step;
+            host.tick(clock);
+            sneak.tick(clock);
+            sneak_seen.extend(sneak.take_events());
+        }
+        assert!(!welcomed(&sneak_seen), "the secret is no way in from off this PC: {sneak_seen:?}");
+        assert_eq!(host.peers.len(), 2);
+        assert!(host.close_network());
+        let seen = settle(&mut [&mut host, &mut p2s, &mut online_guest], &mut clock, step);
+        assert!(seen[2].iter().any(|e| matches!(e, Event::Kicked { .. })), "the online guest is told: {:?}", seen[2]);
+        assert!(!seen[1].iter().any(|e| matches!(e, Event::Kicked { .. } | Event::HostGone)), "player 2 stays: {:?}", seen[1]);
+        assert_eq!(host.peers.len(), 1, "only player 2 is left");
+        assert!(!host.close_network(), "closed already");
+        assert!(p2s.id().is_some());
     }
 
     /// A host and a guest over the in-memory transport: the guest is welcomed, and each

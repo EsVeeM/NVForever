@@ -656,8 +656,10 @@ normal package behavior"]:
 use?"; Combat Package Flags "travel behavior on the way to the fire location, then
 … the normal package behavior"]:
 - It chooses what to use: the target's reference; else the nearest object of the
-  target's base form or object type in the area around location 1 that no other actor
-  uses or is going to (with Sit Down, only furniture to sit on); a base form that is an
+  target's base form or object type in the area around location 1 (nearest to the
+  location, not to the actor; with an "in cell" location, nearest to the actor: #6936,
+  The King took a floor mattress a floor below the suite chair his package names) that
+  no other actor uses or is going to (with Sit Down, only furniture to sit on); a base form that is an
   ingestible (the Stealth Boys of Lonesome Road) it uses from its inventory where it
   stands, if it carries one. It goes there and uses it: furniture it sits or lies on (the
   engine's furniture code); anything else (a marker) it stands at, facing the way the
@@ -1088,7 +1090,12 @@ packages, packages in no list, placed actors whose base lists packages).
   or does the conversation open from 343 units? Is the player held meanwhile ("Do Not
   Control Target Movement" off)? Also: what a stored distance of 0 means, how fast an
   actor goes up to its target, whether a package whose conversation is over starts
-  again while it stays valid, and whether "radius 0" tests the reference's box (the
+  again while it stays valid (NVForever: the actor chooses again as the conversation
+  ends and leaves that list package out while its conditions pass, until ResetAI,
+  `Game::let_go_talked_package` [hypothesis, from the data: Camp McCarran's
+  V22AngelaWilliamsTalkTrigger, SCPT 0x0017B776, takes the controls every frame
+  Angela's Dialogue package is current and only her greeting gives them back; REPCONN's
+  HarlandResetTrigger uses ResetAI to have Harland greet again; #6807]), and whether "radius 0" tests the reference's box (the
   data says so, §2; the documentation does not).
 - The sandbox and ambush settings' values in the game (capture with `GetGameSetting`).
 - Low-level processing: whether and how unloaded actors advance their packages (the
@@ -1701,6 +1708,47 @@ Out of sight such an island gets them put there (§11, the no-door rule); in the
 area they stay and say so. Whether the original's actors climb onto islands that the
 records do not join is the question of observer check 279 (#3473, the Sunset
 Sarsaparilla HQ's stairs); these follow its answer.
+
+### 11.3 Issue #6806: the same goals in 0.9.x, and two doors (2026-12-09)
+
+Players' reports of builds 0.8.1 to 0.9.2 named Jean-Baptiste and trooper 3 again, and
+Harland and Boone at locked doors [observed: `fnvtool ai show / ai run / nav path / esm
+decode / script decompile`, FalloutNV.esm; the game runs of smoke
+`ai-jean-baptiste-marker-moveto` and `ai-follower-door-player-unlocked`, 2026-12-09]:
+
+- **Jean-Baptiste**: #2756's change named the space only; the goal is still the data's
+  (0, 0, 0). A script does name the marker: VFSWarehouseGovernorScript (SCPT 0x001270A5,
+  at VMS29a's `finalfightstate` 7) runs `VFSJeanBaptisteCuttingREF.MoveTo VFSJeanBaptisteMarkerREF`,
+  and the player is put at 0x0017460D in the same cell. So the marker parks him, and his
+  last package, named "stand in place", keeps him there: after the MoveTo the game logs
+  him "where its package wants it" and he stays at (0, 0, 0) with no failure. The reports
+  come from before that: the quest's packages all fail their conditions, the fallback is
+  chosen at his placement (3414, −2933, 710) in the Silver Rush, cannot be reached, and is
+  tried again every game hour. His base has No Low Level Processing, so only while his
+  cell is loaded. What the original's actor does with a Travel to a place off the navmesh
+  (stays, or walks as near as it can) is observer check
+  6806-travel-to-a-place-off-the-navmesh; the engine keeps setting the package aside
+  until then.
+- **Trooper 3**: unchanged from §11.2, the data's own.
+- **Harland**: `REPCONStorageRoomDoor` (0x0007F39A, in place, level 25, key 0x00094BD1)
+  is the one way out of his room in RocketLabBasement (228 triangles; with that key the
+  path to `REPCONRocketHatch` is found). He never carries the key: Davison gives it to the
+  player (INFO 0x0007EA8E, 0x000CD172), and no script unlocks the door. The line that
+  sets VMS01 `nightkinquest` to 3 (INFO 0x0008D1B3, 0x000CE19F) calls
+  `HarlandREF.EvaluatePackage`, and `REPCONHarlandRocketWalkPackageDUPLICATE000` (VMS01
+  variable 25 = 3) sends him to the rocket hatch through that door. Picked or opened with
+  the key, the door is unlocked and his walk is planned again; left locked, he stays;
+  whether or not the original lets him through is observer check
+  6806-harland-behind-the-storage-room-door.
+- **Boone**: 0x000E6A7C is a VDoor01 that opens in place (level 50, no key, no XTEL, no
+  script names it), so the issue's guess about the linked teleport door's lock does not
+  apply. It alone joins a 282-triangle pocket of Vault11c (the quarters around
+  (−284 to 1600, −3584), with the upper floor by 0x000EA812) to the rest: no other door,
+  edge or ledge leads in. With the player in the pocket and the door still locked the
+  game logs the reported line exactly; unlocked (as a pick or a key leaves it), Boone
+  opens it, walks through and catches up (smoke `ai-follower-door-player-unlocked`). The
+  reported lock was still on when it was logged, so how those players got into the
+  pocket is not known: observer check 6806-vault-11-quarters-pocket.
 
 ## Wave 6D-8 Live Observations (2026-11-25)
 
