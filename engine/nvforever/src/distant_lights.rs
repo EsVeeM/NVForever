@@ -114,8 +114,9 @@ pub const FAR_FLOOR: f32 = 0.85;
 /// The least light per pixel a widened card keeps under Physical lighting, allowing distant
 /// minor lamps to dim naturally while bright landmarks still punch into HDR bloom [design].
 pub const PHYSICAL_FAR_FLOOR: f32 = 0.42;
-/// Gentle upward lift (game units) applied to placed `LIGH` glows so coarse distant terrain
-/// LOD does not bury campfires and ground lanterns [design].
+/// Gentle upward lift (game units) applied to placed `LIGH` glows under Physical lighting so
+/// coarse distant terrain LOD does not bury campfires and ground lanterns; Display-value
+/// lighting draws them at the light [design].
 pub const LOW_LIGHT_LIFT: f32 = 18.0;
 /// Maximum dusk onset shift (degrees of sun elevation) under full overcast in Physical mode
 /// so towns light up earlier beneath storm/overcast skies [design].
@@ -450,16 +451,17 @@ pub struct CellList {
 }
 
 /// The glow sources of a static placed by `transform` (scale `scale`) whose model glows as
-/// `g`, steady, carrying the model's calibrated relative intensity (`g.intensity`): its round
+/// `g`, steady, of strength 1 or, with `by_model` (Physical lighting, [`resolve`]), carrying
+/// the model's calibrated relative intensity (`g.intensity`): its round
 /// glow (unless every glowing part is long) at the round shapes' centre taken by the
 /// reference's transform, its radius scaled by the reference's scale and
 /// [`GLOW_RADIUS_SCALE`], the model's colour; and a shaft per long part, its ends taken by
 /// the transform, its widths by the scale, standing in for a light of radius half its
 /// length × [`GLOW_RADIUS_SCALE`] (for the budget and its round fallback), with a round
 /// core of [`SOURCE_CORE`] scaled by intensity at a directed shaft's source end.
-pub fn static_source(s: &PlacedStatic, g: &ModelGlow) -> Vec<SourceLight> {
+pub fn static_source(s: &PlacedStatic, g: &ModelGlow, by_model: bool) -> Vec<SourceLight> {
     let mut out = Vec::new();
-    let intensity = if g.intensity.is_finite() && g.intensity > 0.0 { g.intensity } else { 1.0 };
+    let intensity = if by_model && g.intensity.is_finite() && g.intensity > 0.0 { g.intensity } else { 1.0 };
     if !g.shafts_only {
         let at = s.transform.transform_point3(Vec3::from_array(g.centre));
         out.push(SourceLight { form_id: s.form_id, pos: at.to_array(), color: g.colour, radius: (g.radius * s.scale * GLOW_RADIUS_SCALE).max(1.0), strength: intensity, motion: 0, start_enabled: s.start_enabled, shaft: None, halo: false, in_ring: s.in_ring });
@@ -522,10 +524,13 @@ pub fn list_cell(lo: &LoadOrder, schema: &EsmSchema, index: &fnv_world::WorldInd
 }
 
 /// A cell's glow sources: its lights and the statics whose model's glow is known to be
-/// there (`glow`: `Some(Some(_))` glows, `Some(None)` does not, `None` not read yet).
+/// there (`glow`: `Some(Some(_))` glows, `Some(None)` does not, `None` not read yet). The
+/// statics take their model's intensity under Physical lighting only (fixed at the start of
+/// the run, as [`Limits::active`]); under Display-value lighting each has strength 1.
 pub fn resolve(cell: &CellList, glow: impl Fn(&str) -> Option<Option<ModelGlow>>) -> Vec<SourceLight> {
+    let by_model = nvf_assets::authored::physical_pbr();
     let mut out = cell.lights.clone();
-    out.extend(cell.statics.iter().filter_map(|s| glow(&s.model).flatten().map(|g| static_source(s, &g))).flatten());
+    out.extend(cell.statics.iter().filter_map(|s| glow(&s.model).flatten().map(|g| static_source(s, &g, by_model))).flatten());
     out
 }
 
@@ -739,7 +744,7 @@ pub fn merge(lights: &[SourceLight], within: f32) -> Vec<Glow> {
                 g.pos = (s.0 / s.2).to_array();
                 g.color = (s.1 / s.2).to_array();
                 g.radius = g.radius.max(l.radius);
-                g.strength = s.2.min(MERGED_MAX.max(g.strength));
+                g.strength = s.2.min(MERGED_MAX);
                 let after = bucket(Vec3::from_array(g.pos));
                 if after != before {
                     if let Some(v) = buckets.get_mut(&before) {
@@ -1231,14 +1236,15 @@ pub fn axial_corners(a: Vec3, b: Vec3, half_a: f32, half_b: f32, eye: Vec3) -> O
 /// its normalized display hue in rgb and strength in alpha; NORMAL a shaft's half vector
 /// from the centre to its bright end `a` (zero for a round card); TANGENT a shaft's half
 /// widths at `a` and `b`, its light per pixel ([`shaft_factor`]), and the card's kind
-/// (`CARD_*`).
-pub fn glow_mesh_with_macros(glows: &[Glow], macros: &[MacroGlow], origin: Vec3) -> Mesh {
+/// (`CARD_*`). `physical` (Physical lighting): a placed light's card is raised by
+/// [`LOW_LIGHT_LIFT`].
+pub fn glow_mesh_with_macros(glows: &[Glow], macros: &[MacroGlow], origin: Vec3, physical: bool) -> Mesh {
     let n = glows.len() + macros.len();
     let (mut pos, mut corner, mut size, mut color, mut idx) = (Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(6 * n));
     let (mut offset, mut shape) = (Vec::with_capacity(4 * n), Vec::with_capacity(4 * n));
     for g in glows {
         let mut world_pos = Vec3::from_array(g.pos);
-        if g.halo && g.shaft.is_none() {
+        if physical && g.halo && g.shaft.is_none() {
             world_pos.z += LOW_LIGHT_LIFT;
         }
         let at = (world_pos - origin).to_array();
@@ -1288,10 +1294,11 @@ pub fn glow_mesh_with_macros(glows: &[Glow], macros: &[MacroGlow], origin: Vec3)
     mesh
 }
 
-/// One mesh of camera-facing cards for `glows` without macro cards (see [`glow_mesh_with_macros`]).
+/// One mesh of camera-facing cards for `glows` without macro cards, as Display-value
+/// lighting draws them (see [`glow_mesh_with_macros`]).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn glow_mesh(glows: &[Glow], origin: Vec3) -> Mesh {
-    glow_mesh_with_macros(glows, &[], origin)
+    glow_mesh_with_macros(glows, &[], origin, false)
 }
 
 /// The `GlowParams` uniform of distant_lights.wesl.
@@ -1924,7 +1931,7 @@ fn update(
             st.mesh = None;
         } else {
             let macros = if physical { synthesize_macro_glows(&chosen, eye) } else { Vec::new() };
-            let mut built = Some(glow_mesh_with_macros(&chosen, &macros, origin));
+            let mut built = Some(glow_mesh_with_macros(&chosen, &macros, origin, physical));
             let reused = if let Some(mut m) = st.mesh.as_ref().and_then(|h| meshes.get_mut(h)) {
                 *m = built.take().expect("set above");
                 true
@@ -2419,7 +2426,15 @@ mod tests {
         assert_eq!(m.count_vertices(), 4);
         assert_eq!(m.indices().unwrap().len(), 6);
         let Some(VertexAttributeValues::Float32x3(p)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
-        assert!(p.iter().all(|v| *v == [904.0, 0.0, LOW_LIGHT_LIFT]));
+        assert!(p.iter().all(|v| *v == [904.0, 0.0, 0.0]), "Display-value lighting: at the light");
+        // Physical lighting raises a placed light's card (a halo, no shaft) and nothing else.
+        let lifted = glow_mesh_with_macros(&glows, &[], Vec3::new(4096.0, 0.0, 0.0), true);
+        let Some(VertexAttributeValues::Float32x3(lp)) = lifted.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+        assert!(lp.iter().all(|v| *v == [904.0, 0.0, LOW_LIGHT_LIFT]));
+        let round = [Glow { halo: false, ..glow(5000.0, 0.5) }];
+        let unlifted = glow_mesh_with_macros(&round, &[], Vec3::new(4096.0, 0.0, 0.0), true);
+        let Some(VertexAttributeValues::Float32x3(rp)) = unlifted.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+        assert!(rp.iter().all(|v| *v == [904.0, 0.0, 0.0]), "a static's round glow is not raised");
         let Some(VertexAttributeValues::Float32x2(s)) = m.attribute(Mesh::ATTRIBUTE_UV_1) else { panic!() };
         // Half size from the radius (512 × SIZE_PER_RADIUS), motion 2 + phase 0.5.
         assert_eq!(s[0], [half_size(512.0), 2.5]);
@@ -2660,7 +2675,7 @@ mod tests {
         let mut g = ModelGlow { centre: [0.0, 0.0, -20.0], radius: 10.0, colour: [1.0, 0.8, 0.5], shapes: 2, ..ModelGlow::default() };
         g.shafts[0] = Some(Shaft { a: [0.0; 3], b: [0.0, 0.0, 500.0], width_a: 4.0, width_b: 80.0, directed: true, colour: [0.9, 0.9, 1.0] });
         let s = PlacedStatic { form_id: 7, transform: bevy::math::Affine3A::from_scale_rotation_translation(Vec3::splat(2.0), bevy::math::Quat::IDENTITY, Vec3::new(100.0, 0.0, 0.0)), scale: 2.0, start_enabled: true, model: "m".into(), kind: GlowKind::Static, in_ring: true };
-        let out = static_source(&s, &g);
+        let out = static_source(&s, &g, false);
         assert_eq!(out.len(), 3, "the round glow, the shaft and the lamp at its source");
         assert!(out.iter().all(|l| l.in_ring), "each part of a ring static carries in_ring");
         assert!(out[0].shaft.is_none() && !out[0].halo);
@@ -2669,8 +2684,18 @@ mod tests {
         assert_eq!((seg.a, seg.b, seg.width_a, seg.width_b, seg.directed), ([100.0, 0.0, 0.0], [100.0, 0.0, 1000.0], 8.0, 160.0, true));
         assert_eq!((out[1].pos, out[1].color), ([100.0, 0.0, 500.0], [0.9, 0.9, 1.0]));
         assert!(out[2].shaft.is_none() && out[2].pos == [100.0, 0.0, 0.0] && out[2].strength == SOURCE_CORE, "the lamp: a round core at the source");
+        // The model's intensity counts under Physical lighting only (`by_model`): Display-value
+        // lighting keeps strength 1 whatever the model's is (review of #6204).
+        g.intensity = 2.0;
+        let display = static_source(&s, &g, false);
+        assert_eq!((display[0].strength, display[1].strength, display[2].strength), (1.0, 1.0, SOURCE_CORE));
+        let physical = static_source(&s, &g, true);
+        assert_eq!((physical[0].strength, physical[1].strength, physical[2].strength), (2.0, 1.6, SOURCE_CORE * 1.5));
+        g.intensity = 0.45;
+        let dim = static_source(&s, &g, true);
+        assert_eq!((dim[0].strength, dim[1].strength, dim[2].strength), (0.45, 0.45, SOURCE_CORE * 0.45));
         g.shafts_only = true;
-        assert_eq!(static_source(&s, &g).len(), 2, "no round glow when every part is long");
+        assert_eq!(static_source(&s, &g, false).len(), 2, "no round glow when every part is long");
     }
 
     #[test]
@@ -2886,7 +2911,7 @@ mod tests {
         assert_eq!(macros.iter().filter(|m| m.kind == CARD_SKYGLOW).count(), 1, "one unified skyglow dome for the town");
         assert!(card_profile([0.0, 0.25], CARD_SKYGLOW) > card_profile([0.0, -0.4], CARD_SKYGLOW));
         assert!(card_profile([0.0, 0.0], CARD_POOL) > 0.99);
-        let mesh = glow_mesh_with_macros(&town, &macros, Vec3::ZERO);
+        let mesh = glow_mesh_with_macros(&town, &macros, Vec3::ZERO, true);
         assert_eq!(mesh.count_vertices(), 4 * (town.len() + macros.len()));
     }
 

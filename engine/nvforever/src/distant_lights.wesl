@@ -26,18 +26,23 @@
 // screen than two floors, seen end-on, or with an end behind the camera is drawn as its
 // round card (`shaft_shows`).
 // Faded out over the reach's last cells (`glow.shape.yz`), by the night (`glow.shape.x`,
-// with the peak; `glow.atmo.x` for macro cards), with organic fire crackle on flickering
-// sources and subtle atmospheric twinkling on clear distant nights.
+// with the peak; `glow.atmo.x` for macro cards), and a slow shimmer for flickering and
+// pulsing lights. Physical lighting only (`NVF_PHYSICAL_PBR`): the flicker is a fire crackle
+// with an amber dip on warm sources, far steady lights twinkle a little on clear nights, and
+// where the view has a depth prepass a card is drawn a fixture's depth nearer the camera
+// (`WALL_PULL`) so the surface a lamp is mounted on does not cut it.
 //
 // Fragment: in display mode, a soft round spot or core+halo added to the opaque frame behind
-// in display values (`add_display`). In Physical lighting (`NVF_PHYSICAL_PBR`), a Nyquist-safe
-// tight incandescent pinpoint core with warm-white core desaturation plus a weather-coupled
-// Lorentzian Mie glare skirt, 3-channel spectral Rayleigh reddening over distance, macro town
-// skyglow domes (live-coupled to weather turbidity) and subtle ground-bounce pools, added
-// linearly to the HDR frame so bright landmarks feed the Jimenez bloom naturally. Both modes
-// apply soft depth intersection against the opaque depth prepass (`DEPTH_PREPASS`) calibrated
-// inside the camera pull distance so wall-mounted fixtures keep full brightness while
-// foreground hillsides dissolve halos and searchlight shafts cleanly.
+// in display values (`add_display`), as on a card that is not pulled, faded or tinted: the
+// Display branch draws what it drew before the Physical look was reworked. In Physical
+// lighting, a Nyquist-safe tight incandescent pinpoint core with warm-white core
+// desaturation plus a weather-coupled Lorentzian Mie glare skirt, 3-channel spectral
+// Rayleigh reddening over distance, macro town skyglow domes (live-coupled to weather
+// turbidity) and subtle ground-bounce pools, added linearly to the HDR frame so bright
+// landmarks feed the Jimenez bloom naturally; and, with the depth prepass (`DEPTH_PREPASS`),
+// a soft fade where a card meets the opaque scene, its band held inside the pull so a
+// wall-mounted fixture keeps full brightness. Without the prepass nothing is pulled or
+// faded: the depth test alone hides a card behind geometry.
 
 import bevy_pbr::{
     render::mesh_functions,
@@ -48,8 +53,8 @@ import bevy_pbr::{
 @if(DISTANCE_FOG) import bevy_pbr::render::mesh_view_bindings::fog;
 @if(DISTANCE_FOG) import bevy_pbr::render::pbr_functions::apply_fog;
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
-@if(DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
-@if(DEPTH_PREPASS) import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
+@if(NVF_PHYSICAL_PBR && DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
+@if(NVF_PHYSICAL_PBR && DEPTH_PREPASS) import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 @if(NVF_PHYSICAL_PBR && NVF_AERIAL_LUT) import nvforever::physical_aerial::nvf_aerial;
 
 struct GlowParams {
@@ -87,12 +92,32 @@ struct GlowOut {
     @location(3) @interpolate(flat) kind: f32,
     // A shaft's drawn half widths at `a` and `b` (the same at all four corners).
     @location(4) @interpolate(flat) widths: vec2<f32>,
-    // Soft depth intersection fade band (world units), interpolated per-end for tapered shafts.
+    // Soft depth intersection fade band (world units), interpolated per-end for tapered shafts
+    // (read only under Physical lighting with the depth prepass).
     @location(5) soft_dist: f32,
     // Nyquist-safe upper bound on Physical pinpoint core exponent `core_k` so cores never
     // shrink below ~0.70 render pixels FWHM and strobe during camera pans.
     @location(6) @interpolate(flat) core_max_k: f32,
 }
+
+// The Physical branch's clock: `globals.time` taken modulo `TIME_WRAP` seconds, and every
+// rate below a whole number of cycles in that time, so nothing jumps when the clock wraps
+// (review of #6204: a wrap of 1024 s with a pulse of 0.9 rad/s jumped every 17 minutes).
+// 1200 s divides Bevy's own hourly wrap of `globals.time`, so that wrap is whole too.
+// `PULSE_SPEED` = 2 pi * 172 / 1200 (172 pulses in the time; 0.9 rad/s before) and the noise
+// rates' lattices are 4.2, 11.7 and 2.6 cells a second: 5040, 14040 and 3120 cells [design].
+const TIME_WRAP: f32 = 1200.0;
+const PULSE_SPEED: f32 = 0.90058989;
+const CRACKLE_RATE: f32 = 4.2;
+const CRACKLE_CELLS: u32 = 5040u;
+const CRACKLE_FINE_RATE: f32 = 11.7;
+const CRACKLE_FINE_CELLS: u32 = 14040u;
+const TWINKLE_RATE: f32 = 2.6;
+const TWINKLE_CELLS: u32 = 3120u;
+// The most a card is drawn nearer the camera (world units), about a wall fixture's depth: a
+// lamp farther than this behind a surface is never shown through it (review of #6204: the
+// pull was up to 120 units and grew with the card's drawn size) [design].
+const WALL_PULL: f32 = 32.0;
 
 // Long-session-safe integer hash & 1D value noise (no float sin() precision decay).
 fn hash_u32(v: u32) -> f32 {
@@ -105,11 +130,13 @@ fn hash_u32(v: u32) -> f32 {
     return f32(x & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
-fn vnoise(x: f32, seed_u: u32) -> f32 {
-    let i = u32(max(floor(x), 0.0));
+// Value noise at `x` on a lattice that repeats every `cells` cells, so it is continuous
+// where `x` wraps from `cells` back to 0.
+fn vnoise(x: f32, cells: u32, seed_u: u32) -> f32 {
+    let i = u32(max(floor(x), 0.0)) % cells;
     let f = fract(x);
     let u = f * f * (3.0 - 2.0 * f);
-    return mix(hash_u32(i ^ seed_u), hash_u32((i + 1u) ^ seed_u), u);
+    return mix(hash_u32(i ^ seed_u), hash_u32(((i + 1u) % cells) ^ seed_u), u);
 }
 
 // One output pixel's and one render pixel's size (world units) at distance `d` (the main
@@ -142,8 +169,12 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
         let is_skyglow = vertex.shape.w < 4.5;
         let y_scale = select(0.30, 0.65, is_skyglow);
         // Pull ground-bounce pools slightly toward the camera so terrain at the cluster
-        // centroid does not clip their lower half away.
-        let pool_pull = select(min(min(own * 0.25, d * 0.02), 160.0), 0.0, is_skyglow);
+        // centroid does not clip their lower half away; only where the depth prepass gives
+        // the soft fade (macro cards are made under Physical lighting only).
+        var pool_pull: f32 = 0.0;
+        @if(DEPTH_PREPASS) {
+            pool_pull = select(min(min(own * 0.25, d * 0.02), 160.0), 0.0, is_skyglow);
+        }
         let world = centre + right * (vertex.corner.x * own) + up * (vertex.corner.y * own * y_scale) + to_cam * pool_pull;
         let macro_in = select(smoothstep(7500.0, 16000.0, d), smoothstep(10000.0, 24000.0, d), is_skyglow);
         let factor = vertex.color.a * glow.atmo.x * reach * macro_in;
@@ -177,33 +208,49 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
     let seed = fract(vertex.size.y);
     let seed_u = u32(seed * 65535.0) * 2654435761u;
     let phase = seed * 6.2831853;
-    let t_wrap = fract(globals.time * (1.0 / 1024.0)) * 1024.0;
     var shimmer: f32 = 1.0;
     var flame_tint = vec3<f32>(1.0, 1.0, 1.0);
-    if motion > 0.5 && motion < 1.5 {
-        // Organic 2-octave fire crackle; warm-amber dip tint gated by source warmth so
-        // flickering white/blue neon keeps its true hue.
-        let n = 0.65 * vnoise(t_wrap * 4.2, seed_u) + 0.35 * vnoise(t_wrap * 11.7, seed_u ^ 0x9e3779b9u);
-        shimmer = 1.0 - glow.extra.y * 1.65 * (1.0 - n);
-        let warm = smoothstep(0.05, 0.35, vertex.color.r - vertex.color.b);
-        flame_tint = mix(vec3<f32>(1.0, 1.0, 1.0), mix(vec3<f32>(1.0, 0.86, 0.72), vec3<f32>(1.0, 1.0, 1.0), n), warm);
-    } else if motion >= 1.5 {
-        // Slow smooth pulse.
-        shimmer = 1.0 - glow.extra.y * (0.5 + 0.5 * sin(t_wrap * 0.9 + phase));
-    } else {
-        // Subtle clear-sky desert scintillation on distant steady pinpoints, damped by mist.
-        let tw = smoothstep(16000.0, 48000.0, d) * (1.0 - base_turb * 0.75);
-        let sc = vnoise(t_wrap * 2.6, seed_u ^ 0x517cc1b7u) * 2.0 - 1.0;
-        shimmer = 1.0 + 0.065 * tw * sc;
+    @if(NVF_PHYSICAL_PBR) {
+        let t_wrap = globals.time % TIME_WRAP;
+        if motion > 0.5 && motion < 1.5 {
+            // Organic 2-octave fire crackle; warm-amber dip tint gated by source warmth so
+            // flickering white/blue neon keeps its true hue.
+            let n = 0.65 * vnoise(t_wrap * CRACKLE_RATE, CRACKLE_CELLS, seed_u) + 0.35 * vnoise(t_wrap * CRACKLE_FINE_RATE, CRACKLE_FINE_CELLS, seed_u ^ 0x9e3779b9u);
+            shimmer = 1.0 - glow.extra.y * 1.65 * (1.0 - n);
+            let warm = smoothstep(0.05, 0.35, vertex.color.r - vertex.color.b);
+            flame_tint = mix(vec3<f32>(1.0, 1.0, 1.0), mix(vec3<f32>(1.0, 0.86, 0.72), vec3<f32>(1.0, 1.0, 1.0), n), warm);
+        } else if motion >= 1.5 {
+            // Slow smooth pulse.
+            shimmer = 1.0 - glow.extra.y * (0.5 + 0.5 * sin(t_wrap * PULSE_SPEED + phase));
+        } else {
+            // Subtle clear-sky desert scintillation on distant steady pinpoints, damped by mist.
+            let tw = smoothstep(16000.0, 48000.0, d) * (1.0 - base_turb * 0.75);
+            let sc = vnoise(t_wrap * TWINKLE_RATE, TWINKLE_CELLS, seed_u ^ 0x517cc1b7u) * 2.0 - 1.0;
+            shimmer = 1.0 + 0.065 * tw * sc;
+        }
+    }
+    @if(!NVF_PHYSICAL_PBR) {
+        if motion > 0.5 {
+            // Flicker a little quicker than pulse; both slow (seen from afar). Steady lights
+            // stay steady.
+            let speed = select(0.9, 2.3, motion < 1.5);
+            shimmer = 1.0 - glow.extra.y * (0.5 + 0.5 * sin(globals.time * speed + phase));
+        }
     }
 
-    let pull = min(min(half * 0.35, d * 0.02), 120.0);
+    // The pull toward the camera: Physical lighting with the depth prepass only, a share of
+    // the light's own half size (not of the size drawn, which the pixel floor and the glare
+    // room widen) held to `WALL_PULL`. Elsewhere the card stands at its light.
+    var pull: f32 = 0.0;
+    @if(NVF_PHYSICAL_PBR && DEPTH_PREPASS) {
+        pull = min(min(own * 0.35, d * 0.02), WALL_PULL);
+    }
     var world = centre + (right * vertex.corner.x + up * vertex.corner.y) * half + to_cam * pull;
     var corner = vertex.corner;
     var widths = vec2<f32>(1.0, 1.0);
     var kind = select(0.0, 3.0, vertex.shape.w > 2.5);
     // Keep soft depth band strictly inside `pull` so unoccluded wall-mounted signs stay at
-    // full brightness (`gap ≈ pull >= soft_dist`), while foreground ridges dissolve smoothly.
+    // full brightness (`gap ≈ pull >= soft_dist`).
     var soft_dist = min(pull * 0.85, clamp(own * 0.35, 12.0, 90.0));
     var is_shaft = false;
     if vertex.shape.w > 0.5 && vertex.shape.w < 2.5 {
@@ -238,7 +285,10 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
                 let own_w = select(own_s.x, own_s.y, at_b);
                 let half_w = select(widths.x, widths.y, at_b);
                 let end_d = select(da, db, at_b);
-                let end_pull = min(min(half_w * 0.35, end_d * 0.02), 80.0);
+                var end_pull: f32 = 0.0;
+                @if(NVF_PHYSICAL_PBR && DEPTH_PREPASS) {
+                    end_pull = min(min(own_w * 0.35, end_d * 0.02), WALL_PULL);
+                }
                 share = clamp(own_w / half_w, glow.extra.x, 1.0) * vertex.shape.z;
                 world = end + normalize(side) * (vertex.corner.x * half_w) + ((view.world_position.xyz - end) / max(end_d, 1e-4)) * end_pull;
                 corner = vec2<f32>(vertex.corner.x * half_w, select(0.0, 1.0, at_b));
@@ -271,7 +321,7 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
         out.color = vec4<f32>(base_linear * factor, 1.0);
     }
     @if(!NVF_PHYSICAL_PBR) {
-        out.color = vec4<f32>(tinted * factor, 1.0);
+        out.color = vec4<f32>(vertex.color.rgb * factor, 1.0);
     }
     return out;
 }
@@ -384,11 +434,12 @@ fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
     if shape <= 0.0 {
         discard;
     }
-    // Soft depth intersection against the opaque depth prepass: dissolves halos, shafts,
-    // skyglow domes, and ground pools smoothly where they meet ridges or rooftops instead of
-    // slicing hard lines. Sky pixels (`scene_depth <= 0.0` in reverse-Z) stay unattenuated.
+    // Soft depth intersection against the opaque depth prepass (Physical lighting only):
+    // fades halos, shafts, skyglow domes, and ground pools where they meet ridges or rooftops
+    // instead of slicing hard lines. Sky pixels (`scene_depth <= 0.0` in reverse-Z) stay
+    // unattenuated.
     var soft: f32 = 1.0;
-    @if(DEPTH_PREPASS) {
+    @if(NVF_PHYSICAL_PBR && DEPTH_PREPASS) {
         let scene_depth = prepass_utils::prepass_depth(in.position, 0u);
         if scene_depth > 0.0 {
             let gap = depth_ndc_to_view_z(max(in.position.z, 1e-7)) - depth_ndc_to_view_z(max(scene_depth, 1e-7));
@@ -441,7 +492,7 @@ fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
     }
     @if(!NVF_PHYSICAL_PBR) {
         let display = in.color.rgb * shape;
-        let linear = pow(max(display, vec3<f32>(0.0)), vec3<f32>(2.2)) * soft;
+        let linear = pow(max(display, vec3<f32>(0.0)), vec3<f32>(2.2));
         let added = max(post(linear, in.world_position, in.position.xy) - post(vec3<f32>(0.0), in.world_position, in.position.xy), vec3<f32>(0.0));
         return vec4<f32>(add_display(added, behind(in.position.xy)), 0.0);
     }

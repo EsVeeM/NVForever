@@ -156,7 +156,8 @@ pub struct ModelGlow {
     pub radius: f32,
     pub colour: [f32; 3],
     /// Relative intensity from the glowing parts' mean brightness (`1.0` at unity, `~0.45`
-    /// for dim porch cards, up to `2.2` for high-multiplier Strip neon) [design].
+    /// for dim porch cards, up to `2.0` for high-multiplier Strip neon); read under Physical lighting only
+    /// (nvforever distant_lights.rs `static_source`) [design].
     pub intensity: f32,
     pub shapes: usize,
     pub shafts: [Option<Shaft>; MAX_SHAFTS],
