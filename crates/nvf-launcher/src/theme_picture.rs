@@ -1,0 +1,553 @@
+//! A player-made theme's background picture: the file rules, reading the file, and decoding
+//! it within size and memory caps (docs/design/launcher-custom-themes.md, "Pictures (phases 2
+//! and 3)" and "Background"). All of it [design]; the facts about the `image` crate cite its
+//! 0.25.10 source.
+
+use crate::custom_theme::Fit;
+use eframe::egui::{pos2, vec2, Rect, Vec2};
+use image::{ColorType, DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Limits};
+use std::io::{Cursor, Read};
+use std::path::Path;
+
+// A decode that panics is caught (`catch_unwind`), which only works when panics unwind.
+#[cfg(not(panic = "unwind"))]
+compile_error!("theme pictures need panic = \"unwind\": a picture that panics its decoder must not end the launcher");
+
+const MIB: u64 = 1024 * 1024;
+/// The largest picture file read.
+pub const MAX_FILE: u64 = 20 * MIB;
+/// The longest side a picture may have before it is refused (it is not decoded).
+pub const MAX_SIDE: u32 = 16384;
+/// The most pixels a picture may have.
+pub const MAX_PIXELS: u64 = 64 * MIB;
+/// The most memory a decode is estimated to need.
+pub const BUDGET: u64 = 512 * MIB;
+/// The longest side a background is drawn from; bigger ones are shrunk to it (or to the
+/// graphics card's largest texture, when that is smaller).
+pub const TARGET: u32 = 3840;
+/// The longest file name kept in theme.json.
+pub const MAX_NAME: usize = 255;
+/// The picture kinds read, by their usual extensions.
+pub const EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
+/// Why a picture is not shown. Each has one sentence of our own words (`text`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    TooBig,
+    NotPicture,
+    TooLarge,
+    Memory,
+    Damaged,
+    NoAnswer,
+    LinkOrNotFile,
+    Gone,
+    Name,
+    Extension,
+    Relative,
+    Crashed,
+    TooSlow,
+    NotTried,
+    NoPath,
+}
+
+impl Reason {
+    pub fn text(self) -> &'static str {
+        match self {
+            Reason::TooBig => "The file is over 20 MB.",
+            Reason::NotPicture => "It is not a PNG, JPEG or WebP picture.",
+            Reason::TooLarge => "It is larger than 16384 pixels a side or 64 megapixels.",
+            Reason::Memory => "This picture needs too much memory to load; save it as a smaller PNG or a baseline JPEG.",
+            Reason::Damaged => "The picture is damaged.",
+            Reason::NoAnswer => "The file did not answer within 10 seconds.",
+            Reason::LinkOrNotFile => "It is a link or not a file.",
+            Reason::Gone => "The file is gone.",
+            Reason::Name => "The file name is not allowed.",
+            Reason::Extension => "Pictures must be PNG, JPEG or WebP.",
+            Reason::Relative => "Type the full path to the picture.",
+            Reason::Crashed => "The picture could not be loaded.",
+            Reason::TooSlow => "The picture took too long to load.",
+            Reason::NotTried => "The last picture did not load, so it was not tried again.",
+            Reason::NoPath => "Drop the file from a folder, or type its path.",
+        }
+    }
+}
+
+/// Whether `name` has one of the picture extensions (case ignored).
+pub fn has_picture_extension(name: &str) -> bool {
+    Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Checks theme.json's `file`: a plain file name in the theme's folder, nothing a Windows file
+/// name cannot hold, not a device name, a picture extension.
+pub fn check_file(name: &str) -> Result<(), Reason> {
+    let bad_char = name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c));
+    if name.is_empty()
+        || name.len() > MAX_NAME
+        || bad_char
+        || name.starts_with('.')
+        || name.ends_with(['.', ' '])
+        || crate::custom_theme::reserved(name)
+    {
+        return Err(Reason::Name);
+    }
+    if !has_picture_extension(name) {
+        return Err(Reason::Extension);
+    }
+    Ok(())
+}
+
+/// Reads a picture file whole, at most [`MAX_FILE`] bytes. A file in a theme's folder (`in_place`)
+/// must not be a link; a file the launcher copies may be one (a linked wallpaper is common on
+/// Linux). Only regular files are opened (a FIFO would block the open), and on Unix the file
+/// opened must be the one looked at.
+pub fn read_file(path: &Path, in_place: bool) -> Result<Vec<u8>, Reason> {
+    let gone = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Reason::Gone } else { Reason::LinkOrNotFile };
+    let meta = if in_place { std::fs::symlink_metadata(path) } else { std::fs::metadata(path) }.map_err(gone)?;
+    if !meta.is_file() {
+        return Err(Reason::LinkOrNotFile);
+    }
+    if meta.len() > MAX_FILE {
+        return Err(Reason::TooBig);
+    }
+    let file = std::fs::File::open(path).map_err(gone)?;
+    let opened = file.metadata().map_err(gone)?;
+    if !opened.is_file() {
+        return Err(Reason::LinkOrNotFile);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+            return Err(Reason::LinkOrNotFile);
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|_| Reason::Damaged)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(Reason::TooBig);
+    }
+    Ok(bytes)
+}
+
+/// The picture kind from its first bytes, not its name.
+pub fn sniff(bytes: &[u8]) -> Result<ImageFormat, Reason> {
+    match image::guess_format(bytes) {
+        Ok(f @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => Ok(f),
+        _ => Err(Reason::NotPicture),
+    }
+}
+
+/// A progressive JPEG's component count, from its start-of-frame marker (SOF2, `FF C2`); `None`
+/// for a baseline JPEG or bytes that are not one.
+fn progressive_components(bytes: &[u8]) -> Option<u8> {
+    let mut i = 2;
+    while i + 4 <= bytes.len() {
+        if bytes[i] != 0xFF {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+        match marker {
+            // SOF2 (progressive, Huffman) and SOF6/SOF10/SOF14: the component count is byte 7
+            // of the segment after the marker.
+            0xC2 | 0xC6 | 0xCA | 0xCE => return bytes.get(i + 9).copied(),
+            0xC0 | 0xC1 | 0xC3 | 0xC5 | 0xC7 | 0xC9 | 0xCB | 0xCD | 0xCF | 0xDA | 0xD9 => return None,
+            _ => i += 2 + len,
+        }
+    }
+    None
+}
+
+/// The memory a decode is estimated to need: its output buffer, the file's bytes (the JPEG
+/// decoder keeps a copy, `codecs/jpeg/decoder.rs`), and for a progressive JPEG the decoder's
+/// 16-bit coefficients for every sample of every component (zune-jpeg `mcu_prog.rs`), with a
+/// tenth more for block padding. Other kinds count their output twice (measured later; see the
+/// design doc).
+pub fn estimate(bytes: &[u8], format: ImageFormat, width: u32, height: u32, output: u64) -> u64 {
+    let pixels = width as u64 * height as u64;
+    let file = bytes.len() as u64;
+    match (format, progressive_components(bytes)) {
+        (ImageFormat::Jpeg, Some(c)) => output + file + pixels * 2 * c as u64 * 11 / 10,
+        (ImageFormat::Jpeg, None) => output + file,
+        _ => output * 2 + file,
+    }
+}
+
+/// The size a picture of `w` by `h` is shrunk to so its long side is at most `cap`
+/// (unchanged when it already fits; never a side of 0).
+pub fn shrunk(w: u32, h: u32, cap: u32) -> (u32, u32) {
+    let long = w.max(h);
+    if long <= cap || long == 0 {
+        return (w, h);
+    }
+    let scale = cap as f64 / long as f64;
+    let side = |s: u32| ((s as f64 * scale).round() as u32).max(1);
+    (side(w), side(h))
+}
+
+/// A decoded picture, ready to become a texture: RGBA, not premultiplied, already shrunk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// A buffer of `n` elements allocated without aborting when memory is short.
+fn buffer<T: Default + Clone>(n: u64) -> Result<Vec<T>, Reason> {
+    let n = usize::try_from(n).map_err(|_| Reason::Memory)?;
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| Reason::Memory)?;
+    v.resize(n, T::default());
+    Ok(v)
+}
+
+/// Reads the decoder's pixels into a buffer the launcher allocated itself (so a refused
+/// allocation is a message, not an abort): `decoder_to_vec` in image 0.25.10 allocates the
+/// whole output with no check (`io/free_functions.rs`).
+fn read_pixels(decoder: impl ImageDecoder) -> Result<DynamicImage, Reason> {
+    let (w, h) = decoder.dimensions();
+    let total = decoder.total_bytes();
+    macro_rules! read {
+        ($t:ty, $variant:ident, $pixel:ty) => {{
+            let mut v: Vec<$t> = buffer(total / std::mem::size_of::<$t>() as u64)?;
+            decoder.read_image(bytemuck::cast_slice_mut(v.as_mut_slice())).map_err(|_| Reason::Damaged)?;
+            DynamicImage::$variant(ImageBuffer::<$pixel, Vec<$t>>::from_raw(w, h, v).ok_or(Reason::Damaged)?)
+        }};
+    }
+    Ok(match decoder.color_type() {
+        ColorType::L8 => read!(u8, ImageLuma8, image::Luma<u8>),
+        ColorType::La8 => read!(u8, ImageLumaA8, image::LumaA<u8>),
+        ColorType::Rgb8 => read!(u8, ImageRgb8, image::Rgb<u8>),
+        ColorType::Rgba8 => read!(u8, ImageRgba8, image::Rgba<u8>),
+        ColorType::L16 => read!(u16, ImageLuma16, image::Luma<u16>),
+        ColorType::La16 => read!(u16, ImageLumaA16, image::LumaA<u16>),
+        ColorType::Rgb16 => read!(u16, ImageRgb16, image::Rgb<u16>),
+        ColorType::Rgba16 => read!(u16, ImageRgba16, image::Rgba<u16>),
+        ColorType::Rgb32F => read!(f32, ImageRgb32F, image::Rgb<f32>),
+        ColorType::Rgba32F => read!(f32, ImageRgba32F, image::Rgba<f32>),
+        _ => return Err(Reason::NotPicture),
+    })
+}
+
+/// Fully transparent pixels get black colour channels, in place, so a shrink (which averages
+/// colour without weighting it by alpha) cannot bleed hidden colours into the edges.
+fn clear_hidden(img: &mut DynamicImage) {
+    match img {
+        DynamicImage::ImageLumaA8(b) => b.pixels_mut().filter(|p| p.0[1] == 0).for_each(|p| p.0[0] = 0),
+        DynamicImage::ImageRgba8(b) => b.pixels_mut().filter(|p| p.0[3] == 0).for_each(|p| p.0[..3].fill(0)),
+        DynamicImage::ImageLumaA16(b) => b.pixels_mut().filter(|p| p.0[1] == 0).for_each(|p| p.0[0] = 0),
+        DynamicImage::ImageRgba16(b) => b.pixels_mut().filter(|p| p.0[3] == 0).for_each(|p| p.0[..3].fill(0)),
+        DynamicImage::ImageRgba32F(b) => b.pixels_mut().filter(|p| p.0[3] == 0.0).for_each(|p| p.0[..3].fill(0.0)),
+        _ => {}
+    }
+}
+
+/// Decodes a picture's bytes: PNG, JPEG or WebP by their first bytes, the first frame (an
+/// animated WebP) or the default image (an APNG), EXIF orientation applied, shrunk so its long
+/// side is at most `max_side` (the smaller of [`TARGET`] and the graphics card's largest
+/// texture), RGBA. Refused before any big allocation when too large for the caps.
+pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
+    let format = sniff(bytes)?;
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(BUDGET);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(|e| match e {
+        image::ImageError::Limits(_) => Reason::TooLarge,
+        _ => Reason::Damaged,
+    })?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 {
+        return Err(Reason::Damaged);
+    }
+    if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS {
+        return Err(Reason::TooLarge);
+    }
+    if estimate(bytes, format, w, h, decoder.total_bytes()) > BUDGET {
+        return Err(Reason::Memory);
+    }
+    let _ = decoder.set_limits(limits);
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = read_pixels(decoder)?;
+    clear_hidden(&mut img);
+    let (tw, th) = shrunk(w, h, max_side.clamp(1, TARGET));
+    if (tw, th) != (w, h) {
+        img = img.thumbnail_exact(tw, th);
+    }
+    img.apply_orientation(orientation);
+    let rgba = img.into_rgba8();
+    Ok(Decoded { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+}
+
+/// Where a picture of `size` (pixels) is drawn in a window of `screen` (points), and the part
+/// of the picture drawn there (texture coordinates, 0 to 1).
+pub fn place(screen: Rect, size: Vec2, fit: Fit) -> (Rect, Rect) {
+    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if screen.width() <= 0.0 || screen.height() <= 0.0 || size.x <= 0.0 || size.y <= 0.0 {
+        return (Rect::from_min_size(screen.min, Vec2::ZERO), whole);
+    }
+    let (sa, pa) = (screen.width() / screen.height(), size.x / size.y);
+    match fit {
+        Fit::Stretch => (screen, whole),
+        Fit::Contain => {
+            let s = if pa > sa { vec2(screen.width(), screen.width() / pa) } else { vec2(screen.height() * pa, screen.height()) };
+            (Rect::from_center_size(screen.center(), s), whole)
+        }
+        Fit::Cover => {
+            // The picture's part that has the window's proportions, around its centre.
+            let part = if pa > sa { vec2(sa / pa, 1.0) } else { vec2(1.0, pa / sa) };
+            (screen, Rect::from_center_size(pos2(0.5, 0.5), part))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageEncoder, RgbaImage};
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = RgbaImage::from_fn(w, h, |x, y| image::Rgba([x as u8, y as u8, 0x80, 0xFF]));
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out).write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8).unwrap();
+        out
+    }
+
+    fn encode(img: &DynamicImage, format: ImageFormat) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    /// A PNG whose header claims `w` by `h` but holds almost no pixel data (IHDR, an IDAT of
+    /// an empty zlib stream, IEND).
+    fn header_only_png(w: u32, h: u32, depth: u8) -> Vec<u8> {
+        let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut chunk = |kind: &[u8], data: &[u8]| {
+            v.extend((data.len() as u32).to_be_bytes());
+            let mut c = kind.to_vec();
+            c.extend(data);
+            v.extend(&c);
+            v.extend(crc32(&c).to_be_bytes());
+        };
+        let mut ihdr = Vec::new();
+        ihdr.extend(w.to_be_bytes());
+        ihdr.extend(h.to_be_bytes());
+        ihdr.extend([depth, 6, 0, 0, 0]);
+        chunk(b"IHDR", &ihdr);
+        chunk(b"IDAT", &[0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        chunk(b"IEND", &[]);
+        v
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn sniffs_by_bytes_not_name() {
+        assert_eq!(sniff(&png(2, 2)), Ok(ImageFormat::Png));
+        let rgb = DynamicImage::new_rgb8(4, 4);
+        assert_eq!(sniff(&encode(&rgb, ImageFormat::Jpeg)), Ok(ImageFormat::Jpeg));
+        assert_eq!(sniff(&encode(&DynamicImage::new_rgba8(4, 4), ImageFormat::WebP)), Ok(ImageFormat::WebP));
+        assert_eq!(sniff(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"), Err(Reason::NotPicture));
+        assert_eq!(sniff(b"BM\x3a\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00"), Err(Reason::NotPicture));
+        assert_eq!(sniff(b"just some text, named .png"), Err(Reason::NotPicture));
+    }
+
+    #[test]
+    fn huge_headers_are_refused_before_any_big_allocation() {
+        // 16384 x 16384 RGBA (1 GiB of output, 2 GiB at 16 bits) from a file of a few bytes.
+        for depth in [8, 16] {
+            assert_eq!(decode(&header_only_png(16384, 16384, depth), TARGET), Err(Reason::TooLarge), "{depth}");
+        }
+        assert_eq!(decode(&header_only_png(20000, 10, 8), TARGET), Err(Reason::TooLarge));
+        // Within the pixel cap but 16-bit RGBA: ~490 MiB of output, refused by the estimate.
+        assert_eq!(decode(&header_only_png(8000, 8000, 16), TARGET), Err(Reason::Memory));
+        // In the caps but no pixels: damaged, not a crash.
+        assert_eq!(decode(&header_only_png(64, 64, 8), TARGET), Err(Reason::Damaged));
+    }
+
+    #[test]
+    fn truncated_files_are_damaged() {
+        let p = png(64, 64);
+        let r = decode(&p[..p.len() / 2], TARGET);
+        assert!(matches!(r, Err(Reason::Damaged)), "{r:?}");
+    }
+
+    #[test]
+    fn shrinks_to_the_cap() {
+        assert_eq!(shrunk(8000, 4000, 3840), (3840, 1920));
+        assert_eq!(shrunk(100, 50, 3840), (100, 50));
+        assert_eq!(shrunk(3840, 1, 2048), (2048, 1));
+        assert_eq!(shrunk(1, 9000, 2048), (1, 2048));
+        let d = decode(&png(300, 100), 120).unwrap();
+        assert_eq!((d.width, d.height), (120, 40));
+        assert_eq!(d.rgba.len(), 120 * 40 * 4);
+        // The cap is never above TARGET, whatever the card allows.
+        let d = decode(&png(5000, 10), 16384).unwrap();
+        assert_eq!(d.width, TARGET);
+    }
+
+    #[test]
+    fn odd_sizes_decode() {
+        for (w, h) in [(1, 1), (3840, 1), (1, 3840)] {
+            let d = decode(&png(w, h), TARGET).unwrap();
+            assert_eq!((d.width, d.height), (w, h));
+        }
+    }
+
+    #[test]
+    fn other_colour_types_decode() {
+        let grey_alpha = DynamicImage::ImageLumaA8(ImageBuffer::from_fn(5, 3, |x, _| image::LumaA([x as u8 * 40, 255])));
+        let rgb16 = DynamicImage::ImageRgb16(ImageBuffer::from_fn(5, 3, |x, _| image::Rgb([x as u16 * 9000, 0, 65535])));
+        let rgba16 = DynamicImage::ImageRgba16(ImageBuffer::from_fn(5, 3, |_, _| image::Rgba([65535, 0, 0, 65535])));
+        for img in [grey_alpha, rgb16, rgba16] {
+            let d = decode(&encode(&img, ImageFormat::Png), TARGET).unwrap();
+            assert_eq!((d.width, d.height), (5, 3));
+        }
+        let d = decode(&encode(&DynamicImage::ImageRgba16(ImageBuffer::from_fn(1, 1, |_, _| image::Rgba([65535, 0, 0, 65535]))), ImageFormat::Png), TARGET).unwrap();
+        assert_eq!(d.rgba, vec![255, 0, 0, 255]);
+        let jpeg = encode(&DynamicImage::new_rgb8(16, 8), ImageFormat::Jpeg);
+        assert_eq!((decode(&jpeg, TARGET).unwrap().width, decode(&jpeg, TARGET).unwrap().height), (16, 8));
+    }
+
+    #[test]
+    fn transparent_pixels_lose_their_hidden_colour() {
+        // A 2x1 picture, one pixel transparent red: after a shrink to 1x1 no red bleeds in.
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_vec(2, 1, vec![255, 0, 0, 0, 0, 0, 255, 255]).unwrap());
+        let d = decode(&encode(&img, ImageFormat::Png), 1).unwrap();
+        assert_eq!(d.rgba[0], 0, "{:?}", d.rgba);
+        // Alpha is kept (drawing puts the picture over the background colour).
+        let half = DynamicImage::ImageRgba8(ImageBuffer::from_vec(1, 1, vec![10, 20, 30, 128]).unwrap());
+        assert_eq!(decode(&encode(&half, ImageFormat::Png), TARGET).unwrap().rgba, vec![10, 20, 30, 128]);
+    }
+
+    #[test]
+    fn orientation_turns_the_picture() {
+        // A 4x2 JPEG with EXIF orientation 6 (turn 90 degrees clockwise) is drawn 2x4.
+        let img = DynamicImage::new_rgb8(4, 2);
+        let jpeg = encode(&img, ImageFormat::Jpeg);
+        // An APP1 Exif segment, big-endian TIFF, one IFD entry: Orientation (0x0112) = 6.
+        let tiff: Vec<u8> = [b"MM\0\x2a".as_slice(), &8u32.to_be_bytes(), &1u16.to_be_bytes(), &[0x01, 0x12, 0, 3], &1u32.to_be_bytes(), &[0, 6, 0, 0], &0u32.to_be_bytes()].concat();
+        let body: Vec<u8> = [b"Exif\0\0".as_slice(), &tiff].concat();
+        let mut with = jpeg[..2].to_vec();
+        with.extend([0xFF, 0xE1]);
+        with.extend(((body.len() + 2) as u16).to_be_bytes());
+        with.extend(&body);
+        with.extend(&jpeg[2..]);
+        let d = decode(&with, TARGET).unwrap();
+        assert_eq!((d.width, d.height), (2, 4));
+    }
+
+    #[test]
+    fn progressive_jpeg_estimate_counts_coefficients() {
+        // A made-up SOF2 header: 1000 x 1000, 4 components.
+        let mut b = vec![0xFF, 0xD8, 0xFF, 0xC2, 0, 17, 8];
+        b.extend(1000u16.to_be_bytes());
+        b.extend(1000u16.to_be_bytes());
+        b.push(4);
+        assert_eq!(progressive_components(&b), Some(4));
+        let out = 1000 * 1000 * 3;
+        let e = estimate(&b, ImageFormat::Jpeg, 1000, 1000, out);
+        assert!(e >= out + 8_000_000, "{e}");
+        // Baseline (SOF0): no coefficients counted.
+        b[3] = 0xC0;
+        assert_eq!(progressive_components(&b), None);
+        assert_eq!(estimate(&b, ImageFormat::Jpeg, 1000, 1000, out), out + b.len() as u64);
+        let rgb = encode(&DynamicImage::new_rgb8(8, 8), ImageFormat::Jpeg);
+        assert_eq!(progressive_components(&rgb), None);
+    }
+
+    #[test]
+    fn file_rules() {
+        for ok in ["background.png", "background-2.JPG", "my cat.jpeg", "a.webp", "ünïcode.png"] {
+            assert_eq!(check_file(ok), Ok(()), "{ok}");
+        }
+        for bad in ["", "../x.png", "a/b.png", "a\\b.png", "C:x.png", "a.png:Zone.Identifier", ".hidden.png", "x.png.", "x.png ", "CON.png", "com\u{b9}.png", "a\u{1}.png", "a?.png", "a*.png", "a|.png", "a\".png"] {
+            assert_eq!(check_file(bad), Err(Reason::Name), "{bad:?}");
+        }
+        assert_eq!(check_file(&format!("{}.png", "x".repeat(252))), Err(Reason::Name));
+        assert_eq!(check_file(&format!("{}.png", "x".repeat(251))), Ok(()));
+        for bad in ["a.gif", "a", "a.png.txt", "a.jfif"] {
+            assert_eq!(check_file(bad), Err(Reason::Extension), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reading_files() {
+        let dir = std::env::temp_dir().join(format!("nvf-theme-picture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, png(4, 4)).unwrap();
+        assert_eq!(read_file(&file, true).unwrap(), png(4, 4));
+        assert_eq!(read_file(&dir.join("none.png"), true), Err(Reason::Gone));
+        assert_eq!(read_file(&dir, true), Err(Reason::LinkOrNotFile));
+        let big = dir.join("big.png");
+        std::fs::File::create(&big).unwrap().set_len(MAX_FILE + 1).unwrap();
+        assert_eq!(read_file(&big, false), Err(Reason::TooBig));
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.png");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            // In a theme's folder a link is refused; a picture the launcher copies may be one.
+            assert_eq!(read_file(&link, true), Err(Reason::LinkOrNotFile));
+            assert!(read_file(&link, false).is_ok());
+            // A FIFO is never opened (the open would wait for a writer).
+            let fifo = dir.join("fifo.png");
+            if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+                assert_eq!(read_file(&fifo, false), Err(Reason::LinkOrNotFile));
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn placement() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 500.0));
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        // A square picture in a 2:1 window.
+        let sq = vec2(800.0, 800.0);
+        assert_eq!(place(screen, sq, Fit::Stretch), (screen, whole));
+        let (r, uv) = place(screen, sq, Fit::Contain);
+        assert_eq!((r, uv), (Rect::from_center_size(pos2(500.0, 250.0), vec2(500.0, 500.0)), whole));
+        let (r, uv) = place(screen, sq, Fit::Cover);
+        assert_eq!(r, screen);
+        assert_eq!(uv, Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
+        // A wide picture in a tall window, and odd sizes.
+        let tall = Rect::from_min_size(pos2(3.0, 7.0), vec2(333.0, 777.0));
+        let (r, _) = place(tall, vec2(1920.0, 1080.0), Fit::Contain);
+        assert!((r.width() - 333.0).abs() < 0.01 && r.height() < 777.0 && (r.center() - tall.center()).length() < 0.01);
+        let (_, uv) = place(tall, vec2(1920.0, 1080.0), Fit::Cover);
+        assert!((uv.height() - 1.0).abs() < 1e-6 && uv.width() < 1.0 && (uv.center().x - 0.5).abs() < 1e-6);
+        // A minimised (zero-size) window draws nothing.
+        let none = Rect::from_min_size(pos2(0.0, 0.0), Vec2::ZERO);
+        for f in Fit::ALL {
+            assert_eq!(place(none, sq, f).0.area(), 0.0);
+        }
+    }
+
+    #[test]
+    fn every_reason_is_one_sentence() {
+        use Reason::*;
+        for r in [TooBig, NotPicture, TooLarge, Memory, Damaged, NoAnswer, LinkOrNotFile, Gone, Name, Extension, Relative, Crashed, TooSlow, NotTried, NoPath] {
+            let t = r.text();
+            assert!(t.ends_with('.') && !t.ends_with("..") && t.chars().next().unwrap().is_uppercase(), "{t}");
+        }
+    }
+}

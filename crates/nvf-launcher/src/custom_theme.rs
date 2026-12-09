@@ -45,8 +45,101 @@ pub struct Custom {
     pub version: u64,
     /// Whether it passed the readability table when it was last saved.
     pub passed: bool,
+    /// The background picture's settings (phase 2): the `picture` object as the file holds
+    /// it, read through [`Picture`]'s methods, so values this launcher does not understand
+    /// are written back unchanged.
+    pub picture: Option<Picture>,
     /// The file's fields this launcher does not know, written back unchanged.
     pub extra: Map<String, Value>,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// How the background picture fills the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// Fills the window, cropped around its centre.
+    Cover,
+    /// Whole inside the window, the rest in the background colour.
+    Contain,
+    /// Fills the window, its proportions changed.
+    Stretch,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+impl Fit {
+    pub const ALL: [Fit; 3] = [Fit::Cover, Fit::Contain, Fit::Stretch];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Fit::Cover => "cover",
+            Fit::Contain => "contain",
+            Fit::Stretch => "stretch",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Fit::Cover => "Cover",
+            Fit::Contain => "Contain",
+            Fit::Stretch => "Stretch",
+        }
+    }
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// The panels' opacity over a new picture, in whole percent, before the readability floor.
+pub const DEFAULT_OPACITY: i64 = 85;
+
+/// theme.json's `picture` object: `file` (a name in the theme's folder), `fit`,
+/// `panel_opacity` (whole percent) and `copied` (the launcher copied the file there, so it may
+/// replace or remove it). Kept as the file holds it; unknown keys and values stay.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Picture(pub Map<String, Value>);
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+impl Picture {
+    /// A picture `file` in the theme's folder, with the default fit and opacity.
+    pub fn new(file: &str, copied: bool) -> Picture {
+        let mut m = Map::new();
+        m.insert("file".into(), file.into());
+        m.insert("fit".into(), Fit::Cover.key().into());
+        m.insert("panel_opacity".into(), DEFAULT_OPACITY.into());
+        m.insert("copied".into(), copied.into());
+        Picture(m)
+    }
+
+    /// The `file` string, as written (its rules are checked where it is read).
+    pub fn file(&self) -> Option<&str> {
+        self.0.get("file").and_then(Value::as_str)
+    }
+
+    /// The fit, Cover for a missing or unknown value; `None` beside it when the value is not
+    /// one this launcher knows (the editor then shows no fit picked).
+    pub fn fit(&self) -> (Fit, bool) {
+        match self.0.get("fit").and_then(Value::as_str).and_then(|k| Fit::ALL.into_iter().find(|f| f.key() == k)) {
+            Some(f) => (f, true),
+            None => (Fit::Cover, !self.0.contains_key("fit")),
+        }
+    }
+
+    pub fn set_fit(&mut self, fit: Fit) {
+        self.0.insert("fit".into(), fit.key().into());
+    }
+
+    /// The opacity the player asked for, in percent: an integer as written (drawing clamps
+    /// it), or the default for a missing or non-integer value.
+    pub fn request(&self) -> i64 {
+        self.0.get("panel_opacity").and_then(Value::as_i64).unwrap_or(DEFAULT_OPACITY)
+    }
+
+    pub fn set_request(&mut self, percent: u8) {
+        self.0.insert("panel_opacity".into(), percent.into());
+    }
+
+    /// Whether the launcher copied the file into the folder: only `true` counts.
+    pub fn copied(&self) -> bool {
+        self.0.get("copied") == Some(&Value::Bool(true))
+    }
 }
 
 impl Custom {
@@ -65,6 +158,7 @@ impl Custom {
             filled: false,
             version: FORMAT,
             passed: true,
+            picture: None,
             extra: Map::new(),
         }
     }
@@ -89,6 +183,14 @@ impl Custom {
         p.glow = self.palette.glow;
         p.scanlines = self.palette.scanlines;
         (p, used)
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+    /// Takes the background picture away, a `picture` value this launcher could not read
+    /// included.
+    pub fn remove_picture(&mut self) {
+        self.picture = None;
+        self.extra.remove("picture");
     }
 
     /// `theme.json`'s text.
@@ -123,6 +225,11 @@ impl Custom {
         look.insert("scanlines".into(), p.scanlines.into());
         o.insert("look".into(), look.into());
         o.insert("passed".into(), self.passed.into());
+        // Without a picture, a `picture` value this launcher could not read stays as it was
+        // (in `extra`); `remove_picture` takes that away too.
+        if let Some(p) = &self.picture {
+            o.insert("picture".into(), Value::Object(p.0.clone()));
+        }
         let mut s = serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default();
         s.push('\n');
         s
@@ -178,8 +285,16 @@ impl Custom {
             filled: filled || version < FORMAT,
             version,
             passed: o.get("passed").and_then(Value::as_bool).unwrap_or(true),
+            // A `picture` that is not an object stays in `extra` as it is, and shows nothing.
+            picture: match o.get("picture") {
+                Some(Value::Object(m)) => Some(Picture(m.clone())),
+                _ => None,
+            },
             extra: Map::new(),
         };
+        if c.picture.is_some() {
+            o.remove("picture");
+        }
         for k in ["version", "name", "author", "based_on", "mode", "simple", "hand_picked", "passed"] {
             o.remove(k);
         }
@@ -225,10 +340,11 @@ pub fn folder_name(name: &str) -> String {
     s
 }
 
-fn reserved(folder: &str) -> bool {
+/// A name Windows keeps for a device (`CON`, `NUL`, `COM1`, `LPT¹`…), whatever its extension.
+pub(crate) fn reserved(folder: &str) -> bool {
     let stem = folder.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit() && stem.as_bytes()[3] != b'0')
+    let port = |p: &str| stem.strip_prefix(p).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"));
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || port("COM") || port("LPT")
 }
 
 /// The folder for a theme named `name`, or why the name is refused. `taken` are the other
@@ -486,6 +602,65 @@ mod tests {
         assert_eq!(again["palette"]["future_colour"], "#010203");
         assert_eq!(again["look"]["future_switch"], true);
         assert_eq!(again["palette"]["bg"], "#FF69B4");
+    }
+
+    #[test]
+    fn picture_round_trip_and_remove() {
+        let mut t = Custom::new("Pic", "classic", builtin("classic").palette);
+        t.folder = "Pic".into();
+        // A phase-1 file has no `picture`, and none is written.
+        let v: Value = serde_json::from_str(&t.to_json()).unwrap();
+        assert!(v.get("picture").is_none());
+        t.picture = Some(Picture::new("background.png", true));
+        let mut v: Value = serde_json::from_str(&t.to_json()).unwrap();
+        v["picture"]["future"] = "kept".into();
+        let mut back = Custom::from_json("Pic", &v.to_string()).unwrap();
+        let p = back.picture.clone().unwrap();
+        assert_eq!((p.file(), p.fit(), p.request(), p.copied()), (Some("background.png"), (Fit::Cover, true), DEFAULT_OPACITY, true));
+        assert!(!back.extra.contains_key("picture"));
+        let again: Value = serde_json::from_str(&back.to_json()).unwrap();
+        assert_eq!(again["picture"]["future"], "kept");
+        let mut q = p.clone();
+        q.set_fit(Fit::Contain);
+        q.set_request(40);
+        assert_eq!((q.fit(), q.request()), ((Fit::Contain, true), 40));
+        assert!(Fit::ALL.iter().all(|f| !f.label().is_empty() && f.label().to_lowercase() == f.key()));
+        back.remove_picture();
+        let gone = Custom::from_json("Pic", &back.to_json()).unwrap();
+        assert!(gone.picture.is_none());
+        assert!(!gone.to_json().contains("\"picture\""));
+    }
+
+    #[test]
+    fn picture_values_not_understood_are_kept() {
+        let text = r##"{"version":1,"based_on":"classic","picture":{"file":"a.png","fit":"tile","panel_opacity":150,"copied":"yes"}}"##;
+        let t = Custom::from_json("X", text).unwrap();
+        let p = t.picture.clone().unwrap();
+        assert_eq!(p.fit(), (Fit::Cover, false));
+        assert_eq!(p.request(), 150);
+        assert!(!p.copied());
+        let v: Value = serde_json::from_str(&t.to_json()).unwrap();
+        assert_eq!((v["picture"]["fit"].as_str(), v["picture"]["panel_opacity"].as_i64(), v["picture"]["copied"].as_str()), (Some("tile"), Some(150), Some("yes")));
+        // Non-integer opacity: the default is used and the value written back.
+        let t = Custom::from_json("X", r##"{"picture":{"file":"a.png","panel_opacity":50.5}}"##).unwrap();
+        assert_eq!(t.picture.as_ref().unwrap().request(), DEFAULT_OPACITY);
+        assert!(t.to_json().contains("50.5"));
+        // A `picture` that is not an object: no picture, kept as it is, and Remove drops it.
+        let mut t = Custom::from_json("X", r##"{"picture":"me.png"}"##).unwrap();
+        assert!(t.picture.is_none());
+        assert!(t.to_json().contains("\"me.png\""));
+        t.remove_picture();
+        assert!(!t.to_json().contains("me.png"));
+    }
+
+    #[test]
+    fn superscript_ports_are_reserved() {
+        for n in ["COM\u{b9}", "lpt\u{b3}.png", "COM9", "con.png"] {
+            assert!(reserved(n), "{n}");
+        }
+        for n in ["COM10", "COM0", "COMX", "console"] {
+            assert!(!reserved(n), "{n}");
+        }
     }
 
     #[test]

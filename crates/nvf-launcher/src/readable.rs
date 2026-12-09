@@ -144,6 +144,96 @@ pub fn scanlined(fg: Color32, bg: Color32, a: u8) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+// ---- The panels over a background picture (phase 2) ----
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// The least opacity of the see-through panels over a background picture, from the palette
+/// alone (docs/design/launcher-custom-themes.md, "Background") [design].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Floor {
+    /// The least alpha (0-255) the `bg` and `panel` fills may be drawn at over a picture.
+    pub alpha: u8,
+    /// A 4.5:1 pair on `bg` or `panel` fails even fully opaque: the picture is not drawn.
+    pub unreadable: bool,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// `surface` drawn at `alpha` over the opaque `back`, as egui blends: premultiplied bytes
+/// in gamma space (`Color32::blend`; egui_glow 0.37 draws with sRGB framebuffers off).
+pub fn over(back: Color32, surface: Color32, alpha: u8) -> Color32 {
+    back.blend(opaque(surface).gamma_multiply_u8(alpha))
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// `c` moved one colour level toward `text` on every channel (the dithering margin).
+fn nearer(c: Color32, text: Color32) -> Color32 {
+    let step = |x: u8, t: u8| match x.cmp(&t) {
+        std::cmp::Ordering::Less => x + 1,
+        std::cmp::Ordering::Greater => x - 1,
+        std::cmp::Ordering::Equal => x,
+    };
+    Color32::from_rgb(step(c.r(), text.r()), step(c.g(), text.g()), step(c.b(), text.b()))
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// Whether `text` keeps `floor` on `back` (and under strong scanlines when `scan`), and stays
+/// on the same side of `back`'s luminance as it is of `surface`'s.
+fn holds(text: Color32, surface: Color32, back: Color32, floor: f32, scan: bool) -> bool {
+    let side = luminance(text) > luminance(surface);
+    (luminance(text) > luminance(back)) == side && reads(text, back, floor, scan)
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// The text pairs drawn straight on the see-through panels: every 4.5:1 pair of the table
+/// whose background is `bg` or `panel`.
+fn panel_pairs() -> Vec<(Field, Field)> {
+    pairs().into_iter().filter(|&(_, b, f)| f >= TEXT && matches!(b, Field::Bg | Field::Panel)).map(|(f, b, _)| (f, b)).collect()
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// The least alpha at which the `bg` and `panel` fills keep every 4.5:1 pair drawn on them
+/// over any picture: the panel over pure black and over pure white (the worst cases, since
+/// luminance rises with each channel) keeps the pair, on the same side of the text's
+/// luminance. Under 255 the pair must also hold with the result one colour level nearer the
+/// text (egui's dithering); at 255 nothing is blended, so a pair holds there exactly when it
+/// holds opaque. One step is added to what the search finds (the GPU blends in floats).
+/// Exceptions of the table stay exceptions. With scanlines offered, the strong ones count.
+pub fn min_panel_alpha(p: &Palette) -> Floor {
+    let pairs: Vec<(Color32, Color32)> =
+        panel_pairs().into_iter().filter(|&(f, b)| !excepted(p, f, b)).map(|(f, b)| (opaque(p.get(f)), opaque(p.get(b)))).collect();
+    let ok = |a: u8| {
+        pairs.iter().all(|&(text, surface)| {
+            [Color32::BLACK, Color32::WHITE].into_iter().all(|back| {
+                let c = over(back, surface, a);
+                holds(text, surface, c, TEXT, p.scanlines) && (a == 255 || holds(text, surface, nearer(c, text), TEXT, p.scanlines))
+            })
+        })
+    };
+    match (0..=255u8).find(|&a| ok(a)) {
+        Some(a) => Floor { alpha: a.saturating_add(1), unreadable: false },
+        None => Floor { alpha: 255, unreadable: true },
+    }
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// The least whole percent the opacity slider offers: its alpha is never under `floor`.
+pub fn least_percent(floor: u8) -> u8 {
+    (floor as u32 * 100).div_ceil(255) as u8
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// The alpha a whole percent is drawn at.
+pub fn alpha_of(percent: u8) -> u8 {
+    ((percent.min(100) as u32 * 255 + 50) / 100) as u8
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// The percent drawn for the player's `request` (any integer, as theme.json holds it) over
+/// `floor`: the request, raised to the floor, clamped to 0-100.
+pub fn effective_percent(request: i64, floor: u8) -> u8 {
+    (request.clamp(0, 100) as u8).max(least_percent(floor))
+}
+
 // ---- OKLab (Björn Ottosson's published matrices) ----
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -424,6 +514,112 @@ mod tests {
                 assert_eq!(p.winner, p.good);
             }
         }
+    }
+
+    /// The floor keeps every 4.5:1 pair on `bg` and `panel` readable over black and white.
+    fn floor_holds(p: &Palette, alpha: u8) -> bool {
+        panel_pairs().into_iter().filter(|&(f, b)| !excepted(p, f, b)).all(|(f, b)| {
+            [Color32::BLACK, Color32::WHITE].into_iter().all(|back| reads(p.get(f), over(back, p.get(b), alpha), TEXT, p.scanlines))
+        })
+    }
+
+    #[test]
+    fn over_is_egui_blend() {
+        let s = Color32::from_rgb(0x20, 0x40, 0x80);
+        assert_eq!(over(Color32::WHITE, s, 255), s);
+        assert_eq!(over(Color32::BLACK, s, 0), Color32::BLACK);
+        // Halfway, byte for byte as Color32::blend gives it (the oracle the fills share).
+        let half = Color32::WHITE.blend(Color32::from_rgb(0x20, 0x40, 0x80).gamma_multiply_u8(128));
+        assert_eq!(over(Color32::WHITE, s, 128), half);
+    }
+
+    #[test]
+    fn built_ins_have_a_floor_that_holds() {
+        for t in THEMES {
+            let f = min_panel_alpha(&t.palette);
+            assert!(!f.unreadable, "{}", t.id);
+            assert!(floor_holds(&t.palette, f.alpha), "{}: {}", t.id, f.alpha);
+            // Every alpha above the floor holds too.
+            for a in f.alpha..=255 {
+                assert!(floor_holds(&t.palette, a), "{} at {a}", t.id);
+            }
+        }
+    }
+
+    #[test]
+    fn simple_mode_floors_hold() {
+        let picks = colours(200);
+        for t in THEMES {
+            for pair in picks.chunks(2) {
+                let (mut p, _) = derive(&t.palette, pair[0], pair[1], t.palette.scanlines);
+                p.scanlines = t.palette.scanlines;
+                let f = min_panel_alpha(&p);
+                // A palette that passes the table never has its picture hidden for it.
+                assert!(!f.unreadable, "{} {pair:?}", t.id);
+                assert!(floor_holds(&p, f.alpha), "{} {pair:?}: {}", t.id, f.alpha);
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_outcome_is_the_picture_outcome() {
+        // With a picture the panels' pairs keep their floor at the computed alpha, and a pair
+        // that fails opaque makes the picture unreadable: `fails` needs no picture.
+        let picks = colours(300);
+        for c in picks.chunks(3) {
+            let mut p = THEMES[0].palette;
+            (p.text, p.bg, p.panel) = (c[0], c[1], c[2]);
+            let opaque_ok = panel_pairs().into_iter().filter(|&(f, b)| !excepted(&p, f, b)).all(|(f, b)| reads(p.get(f), p.get(b), TEXT, p.scanlines));
+            assert_eq!(!min_panel_alpha(&p).unreadable, opaque_ok, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_one_to_one_theme_is_unreadable() {
+        let mut p = THEMES[0].palette;
+        p.text = p.bg;
+        assert_eq!(min_panel_alpha(&p), Floor { alpha: 255, unreadable: true });
+    }
+
+    #[test]
+    fn a_marginal_pair_still_shows_at_full_opacity() {
+        // A pair just over 4.5:1 opaque: the dithering margin applies only under 255.
+        let mut p = THEMES[0].palette;
+        let bg = Color32::from_rgb(0x0F, 0x11, 0x15);
+        let text = (0..=255u8).map(|v| Color32::from_rgb(v, v, v)).find(|&t| contrast(t, bg) >= TEXT).unwrap();
+        p.bg = bg;
+        p.panel = bg;
+        for f in [Field::Text, Field::Weak, Field::AccentText, Field::GoldText, Field::Bad, Field::Good, Field::Loser, Field::Separator] {
+            p.set(f, text);
+        }
+        p.scanlines = false;
+        assert!(!min_panel_alpha(&p).unreadable);
+    }
+
+    #[test]
+    fn scanlines_raise_or_keep_the_floor() {
+        for t in THEMES {
+            let mut p = t.palette;
+            p.scanlines = false;
+            let off = min_panel_alpha(&p).alpha;
+            p.scanlines = true;
+            let on = min_panel_alpha(&p);
+            assert!(on.unreadable || on.alpha >= off, "{}", t.id);
+        }
+    }
+
+    #[test]
+    fn percent_never_draws_under_the_floor() {
+        for floor in 0..=255u8 {
+            let pct = least_percent(floor);
+            assert!(pct <= 100);
+            assert!(alpha_of(pct) >= floor, "floor {floor}: {pct}% is {}", alpha_of(pct));
+            assert_eq!(effective_percent(-5, floor), pct);
+            assert_eq!(effective_percent(150, floor), 100);
+        }
+        assert_eq!(alpha_of(100), 255);
+        assert_eq!(alpha_of(0), 0);
+        assert_eq!(effective_percent(85, 0), 85);
     }
 
     #[test]

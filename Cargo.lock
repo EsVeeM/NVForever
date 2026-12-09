@@ -3077,6 +3077,7 @@ dependencies = [
 name = "nvf-launcher"
 version = "0.9.2"
 dependencies = [
+ "bytemuck",
  "eframe",
  "egui_commonmark",
  "egui_extras",
