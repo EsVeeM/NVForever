@@ -7,7 +7,8 @@ use crate::custom_theme::Custom;
 use crate::picture_loader::{self as loader, Event, Loader, Request, Slot, Source};
 use crate::readable::{self, Floor};
 use crate::theme::Palette;
-use crate::theme_picture::{self as pic, Reason, Stamp};
+use crate::custom_theme::Fit;
+use crate::theme_picture::{self as pic, Range, Reason, Stamp};
 
 /// Where a slot's picture comes from.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,8 +51,10 @@ pub(super) struct SlotPic {
     max_side: u32,
     generation: u64,
     pub(super) load: Load,
-    /// The picture drawn (kept while a new picture of the same theme loads).
+    /// The picture drawn (kept while a new picture of the same theme loads), and the colours it
+    /// holds.
     texture: Option<egui::TextureHandle>,
+    range: Range,
     /// A picked file's bytes, as read (Save writes them into the theme).
     pub(super) bytes: Option<Arc<Vec<u8>>>,
     /// The file's stamp when it was read.
@@ -70,11 +73,11 @@ impl SlotPic {
         }
     }
 
-    /// Ready to draw: the texture and its size in pixels.
-    fn drawn(&self) -> Option<(&egui::TextureHandle, Vec2)> {
+    /// Ready to draw: the texture, its size in pixels and its colours.
+    fn drawn(&self) -> Option<(&egui::TextureHandle, Vec2, Range)> {
         self.texture.as_ref().map(|t| {
             let [w, h] = t.size();
-            (t, Vec2::new(w as f32, h as f32))
+            (t, Vec2::new(w as f32, h as f32), self.range)
         })
     }
 }
@@ -91,20 +94,27 @@ pub(super) struct Pictures {
     max_side: u32,
     /// The picture a crashed launcher's marker named, read once at start.
     skip: Option<Option<(PathBuf, Stamp)>>,
-    /// The floor, worked out once per palette.
-    floor: Option<(Palette, Floor)>,
+    /// The floor, worked out once per palette and picture colours.
+    floor: Option<(Palette, Color32, Color32, Floor)>,
     /// The texture of the frame drawn, and why the picture of the theme on screen is hidden.
     pub(super) hidden: Option<Reason>,
 }
 
 impl Pictures {
-    /// The readability floor of `palette` (cached).
-    pub(super) fn floor(&mut self, palette: &Palette) -> Floor {
+    /// The readability floor of `palette` over a picture holding `range`, drawn with `fit`
+    /// (Contain's bars are the background colour) over the opaque `bg` (cached).
+    pub(super) fn floor(&mut self, palette: &Palette, range: Range, fit: Fit) -> Floor {
+        let (mut dark, mut light) = range.over(palette.bg);
+        if fit == Fit::Contain {
+            let bg = palette.bg;
+            dark = Color32::from_rgb(dark.r().min(bg.r()), dark.g().min(bg.g()), dark.b().min(bg.b()));
+            light = Color32::from_rgb(light.r().max(bg.r()), light.g().max(bg.g()), light.b().max(bg.b()));
+        }
         match self.floor {
-            Some((p, f)) if p == *palette => f,
+            Some((p, d, l, f)) if p == *palette && d == dark && l == light => f,
             _ => {
-                let f = readable::min_panel_alpha(palette);
-                self.floor = Some((*palette, f));
+                let f = readable::min_panel_alpha_over(palette, dark, light);
+                self.floor = Some((*palette, dark, light, f));
                 f
             }
         }
@@ -145,6 +155,7 @@ impl Pictures {
                                 Slot::Draft => "theme-picture-draft",
                             };
                             s.texture = Some(ctx.load_texture(name, image, texture_options()));
+                            s.range = d.range;
                             s.load = Load::Ready;
                         }
                         Err(r) => {
@@ -225,7 +236,7 @@ impl Pictures {
                 l.cancel(Slot::Draft, g);
             }
             let s = &self.in_use;
-            self.draft = SlotPic { want: s.want.clone(), max_side: s.max_side, generation: g, load: Load::Ready, texture: s.texture.clone(), bytes: None, stamp: s.stamp, retry: false };
+            self.draft = SlotPic { want: s.want.clone(), max_side: s.max_side, generation: g, load: Load::Ready, texture: s.texture.clone(), range: s.range, bytes: None, stamp: s.stamp, retry: false };
         }
         true
     }
@@ -352,11 +363,12 @@ impl App {
         } else {
             self.custom_in_use().and_then(|c| c.picture.clone())
         };
-        let floor = self.pictures.floor(&palette);
         let slot = if showing_draft { &self.pictures.draft } else { &self.pictures.in_use };
+        let drawn = slot.drawn().map(|(t, size, range)| (t.clone(), size, range));
         let mut alpha = 255;
         let mut hidden = None;
-        if let (Some(settings), Some((texture, size))) = (settings, slot.drawn()) {
+        if let (Some(settings), Some((texture, size, range))) = (settings, drawn) {
+            let floor = self.pictures.floor(&palette, range, settings.fit().0);
             let (_, a) = opacity(settings.request(), &floor);
             if floor.unreadable {
                 hidden = Some(Reason::Hidden);
@@ -502,10 +514,10 @@ impl Pictures {
         };
         let want = Some(Ok(Want::InFolder(path.clone())));
         let stamp = pic::stamp(&path, true);
-        let (texture, max_side) = (self.draft.texture.clone(), self.draft.max_side);
+        let (texture, max_side, range) = (self.draft.texture.clone(), self.draft.max_side, self.draft.range);
         let load = if texture.is_some() { Load::Ready } else { self.draft.load };
         for s in [&mut self.in_use, &mut self.draft] {
-            *s = SlotPic { want: want.clone(), max_side, generation: g, load, texture: texture.clone(), bytes: None, stamp, retry: false };
+            *s = SlotPic { want: want.clone(), max_side, generation: g, load, texture: texture.clone(), range, bytes: None, stamp, retry: false };
         }
         if let Some(l) = &self.loader {
             l.cancel(Slot::InUse, g);
@@ -516,9 +528,11 @@ impl Pictures {
         }
     }
 
-    /// The editor's section: the draft's picture and the floor of the edited colours.
-    pub(super) fn view(&mut self, palette: &Palette) -> PicView {
-        let floor = self.floor(palette);
+    /// The editor's section: the draft's picture and the floor of the edited colours over it
+    /// (over any picture until it has loaded).
+    pub(super) fn view(&mut self, palette: &Palette, fit: Fit) -> PicView {
+        let range = if self.draft.texture.is_some() { self.draft.range } else { Range::ALL };
+        let floor = self.floor(palette, range, fit);
         PicView { load: self.draft.load, reason: self.draft.reason(), thumb: self.draft.texture.clone(), floor }
     }
 }

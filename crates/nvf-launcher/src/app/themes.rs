@@ -378,7 +378,8 @@ impl App {
         let (palette, used_bg) = ed.palette();
         theme::set_preview(ed.show.then_some(palette));
         let base = *ed.draft.base();
-        let pv = self.pictures.view(&palette);
+        let fit = ed.draft.picture.as_ref().map_or(Fit::Cover, |p| p.fit().0);
+        let pv = self.pictures.view(&palette, fit);
         let Some(ed) = self.themes.editor.as_mut() else { return };
         let mut act = None;
         theme::scoped(ctx, base, || {

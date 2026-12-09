@@ -198,12 +198,22 @@ fn panel_pairs() -> Vec<(Field, Field)> {
 /// text (egui's dithering); at 255 nothing is blended, so a pair holds there exactly when it
 /// holds opaque. One step is added to what the search finds (the GPU blends in floats).
 /// Exceptions of the table stay exceptions. With scanlines offered, the strong ones count.
+#[cfg(test)]
 pub fn min_panel_alpha(p: &Palette) -> Floor {
+    min_panel_alpha_over(p, Color32::BLACK, Color32::WHITE)
+}
+
+/// [`min_panel_alpha`] over one picture: the panel over the darkest and the brightest colour the
+/// picture can show (`dark`, `light`, from its own pixels) in place of pure black and white.
+/// Every colour the picture shows lies channel by channel between the two, and the blend and
+/// luminance rise with each channel, so the two bound every text pair as black and white do;
+/// a picture of a narrow range of colours gets a lower floor.
+pub fn min_panel_alpha_over(p: &Palette, dark: Color32, light: Color32) -> Floor {
     let pairs: Vec<(Color32, Color32)> =
         panel_pairs().into_iter().filter(|&(f, b)| !excepted(p, f, b)).map(|(f, b)| (opaque(p.get(f)), opaque(p.get(b)))).collect();
     let ok = |a: u8| {
         pairs.iter().all(|&(text, surface)| {
-            [Color32::BLACK, Color32::WHITE].into_iter().all(|back| {
+            [dark, light].into_iter().all(|back| {
                 let c = over(back, surface, a);
                 holds(text, surface, c, TEXT, p.scanlines) && (a == 255 || holds(text, surface, nearer(c, text), TEXT, p.scanlines))
             })
@@ -635,6 +645,34 @@ mod tests {
             eprintln!("floor {}: alpha {} = {} % (unreadable {})", t.id, f.alpha, least_percent(f.alpha), f.unreadable);
             assert!(!f.unreadable, "{}", t.id);
         }
+    }
+
+
+    #[test]
+    fn a_pictures_own_colours_lower_the_floor() {
+        let p = crate::theme::THEMES[0].palette;
+        let whole = min_panel_alpha(&p);
+        assert_eq!(min_panel_alpha_over(&p, Color32::BLACK, Color32::WHITE), whole);
+        // A picture of one dark colour near the panel's own: a much lower floor.
+        let near = opaque(p.bg);
+        let low = min_panel_alpha_over(&p, near, near);
+        assert!(low.alpha < whole.alpha, "{low:?} vs {whole:?}");
+        // At that floor every pair holds over any colour between the two bounds.
+        let (dark, light) = (Color32::from_rgb(40, 50, 60), Color32::from_rgb(120, 110, 100));
+        let f = min_panel_alpha_over(&p, dark, light);
+        for &(fg, bg) in panel_pairs().iter().filter(|&&(fg, bg)| !excepted(&p, fg, bg)) {
+            let (text, surface) = (opaque(p.get(fg)), opaque(p.get(bg)));
+            for r in (40..=120).step_by(20) {
+                for g in (50..=110).step_by(20) {
+                    for b in (60..=100).step_by(20) {
+                        let c = over(Color32::from_rgb(r, g, b), surface, f.alpha);
+                        assert!(holds(text, surface, c, TEXT, p.scanlines), "{fg:?} on {bg:?} over {r},{g},{b}");
+                    }
+                }
+            }
+        }
+        // Never higher than the palette's own floor.
+        assert!(f.alpha <= whole.alpha);
     }
 
 }

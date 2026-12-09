@@ -247,6 +247,60 @@ pub struct Decoded {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// The colours the picture holds, for the readability floor.
+    pub range: Range,
+}
+
+/// The least and greatest of each premultiplied colour channel over every pixel, and of alpha.
+/// Linear sampling and mipmaps only average pixels, so whatever the window draws of the picture
+/// stays inside these bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Range {
+    pub lo: [u8; 3],
+    pub hi: [u8; 3],
+    pub alpha_lo: u8,
+    pub alpha_hi: u8,
+}
+
+impl Default for Range {
+    fn default() -> Range {
+        Range::ALL
+    }
+}
+
+impl Range {
+    /// Every colour: what a picture could hold (the floor of the palette alone).
+    pub const ALL: Range = Range { lo: [0; 3], hi: [255; 3], alpha_lo: 255, alpha_hi: 255 };
+
+    /// The range of premultiplied RGBA bytes.
+    pub fn of(rgba: &[u8]) -> Range {
+        let mut r = Range { lo: [255; 3], hi: [0; 3], alpha_lo: 255, alpha_hi: 0 };
+        for p in rgba.as_chunks::<4>().0 {
+            for c in 0..3 {
+                r.lo[c] = r.lo[c].min(p[c]);
+                r.hi[c] = r.hi[c].max(p[c]);
+            }
+            r.alpha_lo = r.alpha_lo.min(p[3]);
+            r.alpha_hi = r.alpha_hi.max(p[3]);
+        }
+        if r.alpha_lo > r.alpha_hi {
+            return Range::ALL;
+        }
+        r
+    }
+
+    /// The darkest and the brightest colour the picture can show drawn over the opaque `back`
+    /// (its see-through parts let `back` through): each channel's least premultiplied value plus
+    /// `back` behind the most opaque pixel, and its greatest plus `back` behind the least opaque
+    /// one. Luminance rises with each channel, so every drawn colour lies between the two.
+    pub fn over(&self, back: Color32) -> (Color32, Color32) {
+        let b = [back.r(), back.g(), back.b()];
+        let with = |v: u8, b: u8, a: u8| (v as u32 + (b as u32 * (255 - a as u32)).div_ceil(255)).min(255) as u8;
+        let without = |v: u8, b: u8, a: u8| (v as u32 + b as u32 * (255 - a as u32) / 255).min(255) as u8;
+        let dark = Color32::from_rgb(without(self.lo[0], b[0], self.alpha_hi), without(self.lo[1], b[1], self.alpha_hi), without(self.lo[2], b[2], self.alpha_hi));
+        let light = Color32::from_rgb(with(self.hi[0], b[0], self.alpha_lo), with(self.hi[1], b[1], self.alpha_lo), with(self.hi[2], b[2], self.alpha_lo));
+        (dark, light)
+    }
 }
 
 /// A buffer of `n` elements allocated without aborting when memory is short.
@@ -361,7 +415,8 @@ pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
     // the same as turning first, without a second full-size copy of the picture.
     img.apply_orientation(orientation);
     let rgba = img.into_rgba8();
-    Ok(Decoded { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+    let range = Range::of(rgba.as_raw());
+    Ok(Decoded { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw(), range })
 }
 
 /// Where a picture of `size` (pixels) is drawn in a window of `screen` (points), and the part
@@ -502,6 +557,25 @@ mod tests {
         assert_eq!(d.rgba, vec![255, 0, 0, 255]);
         let jpeg = encode(&DynamicImage::new_rgb8(16, 8), ImageFormat::Jpeg);
         assert_eq!((decode(&jpeg, TARGET).unwrap().width, decode(&jpeg, TARGET).unwrap().height), (16, 8));
+    }
+
+    #[test]
+    fn the_colours_a_picture_holds() {
+        let img = DynamicImage::ImageRgb8(ImageBuffer::from_vec(2, 1, vec![100, 120, 140, 110, 90, 160]).unwrap());
+        let d = decode(&encode(&img, ImageFormat::Png), TARGET).unwrap();
+        assert_eq!(d.range, Range { lo: [100, 90, 140], hi: [110, 120, 160], alpha_lo: 255, alpha_hi: 255 });
+        // Opaque: the back colour never shows.
+        assert_eq!(d.range.over(Color32::WHITE), (Color32::from_rgb(100, 90, 140), Color32::from_rgb(110, 120, 160)));
+        // Half see-through black: drawn over white it spans from half grey to white's share.
+        let half = DynamicImage::ImageRgba8(ImageBuffer::from_vec(1, 1, vec![0, 0, 0, 128]).unwrap());
+        let d = decode(&encode(&half, ImageFormat::Png), TARGET).unwrap();
+        let (dark, light) = d.range.over(Color32::WHITE);
+        assert!(dark.r() >= 126 && dark.r() <= 127 && light.r() >= dark.r(), "{dark:?} {light:?}");
+        // Every colour composited is inside: checked against egui's own blend.
+        let px = Color32::from_rgba_premultiplied(d.rgba[0], d.rgba[1], d.rgba[2], d.rgba[3]);
+        let drawn = Color32::WHITE.blend(px);
+        assert!(drawn.r() >= dark.r() && drawn.r() <= light.r(), "{drawn:?}");
+        assert_eq!(Range::of(&[]), Range::ALL);
     }
 
     #[test]
