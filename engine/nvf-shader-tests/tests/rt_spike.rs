@@ -32,13 +32,16 @@ fn fragment_reads(compiled: &Compiled, (group, binding): (u32, u32)) -> bool {
 }
 
 /// The NIF shader's source as it was before the spike: its guarded lines taken out (the block
-/// from its first comment to the end of `nvf_rt_spike`, and the two lines at the fragment's end).
+/// from its first comment to the end of `nvf_rt_spike`, its import of the view's structure above
+/// that block, and the two lines at the fragment's end).
 fn without_the_spike(source: &str) -> String {
     let start = source.find("// The RT effects' pipeline-cache spike").expect("the spike's block");
     let tail = "return select(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), hit);\n}\n\n";
     let end = source[start..].find(tail).expect("the spike's function ends") + start + tail.len();
     let mut out = format!("{}{}", &source[..start], &source[end..]);
     for line in [
+        "// The spike's structure, binding 58: declared once, in nvforever rt_shadows.wesl.\n",
+        "@if(NVF_RT_SPIKE && !PREPASS_PIPELINE) import nvforever::rt_shadows::nvf_contact_scene;\n\n",
         "    // The RT effects' spike (above): the ray's answer in place of the surface's colour.\n",
         "    @if(NVF_RT_SPIKE && !PREPASS_PIPELINE) out.color = vec4(nvf_rt_spike(in.position.xy), out.color.a);\n",
     ] {

@@ -6,8 +6,11 @@
 // nif_material.rs `rt_defs`) in a view whose mesh view bind group holds bindings 58-61 (bevy_pbr
 // mesh_view_bindings.rs `NvfRtEffectsBindings`).
 
-@if(NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) enable wgpu_ray_query;
-@if(NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) @group(0) @binding(58) var nvf_contact_scene: acceleration_structure;
+// Binding 58, the view's top level structure, is declared here only (one number, one file:
+// nvf-shader-tests slot_table). The pipeline-cache spike (nvf_assets nif_material.wesl, under
+// NVF_RT_SPIKE) imports it from this module.
+@if((NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) || NVF_RT_SPIKE) enable wgpu_ray_query;
+@if((NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) || NVF_RT_SPIKE) @group(0) @binding(58) var nvf_contact_scene: acceleration_structure;
 
 // Local look experiment: an overhang can be smaller than the bounce grid's spacing.
 // Binding 53 traces the opaque geometry at room entry. Direct shadows use a separate

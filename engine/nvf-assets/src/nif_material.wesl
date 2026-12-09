@@ -125,12 +125,13 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::environment_map_sampler;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE && !MULTIPLE_LIGHT_PROBES_IN_ARRAY) import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE && MULTIPLE_LIGHT_PROBES_IN_ARRAY) import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
+// The spike's structure, binding 58: declared once, in nvforever rt_shadows.wesl.
+@if(NVF_RT_SPIKE && !PREPASS_PIPELINE) import nvforever::rt_shadows::nvf_contact_scene;
 
 // The RT effects' pipeline-cache spike (nif_material.rs `RT_SPIKE_DEF`; nvforever rt_shadows,
 // slice S1a of the RT lamp shadows): ray queries and the view's top level structure (binding
 // 58 of the mesh view group, vendored bevy_pbr `NvfRtEffectsBindings`), only under the def.
 @if(NVF_RT_SPIKE && !PREPASS_PIPELINE) enable wgpu_ray_query;
-@if(NVF_RT_SPIKE && !PREPASS_PIPELINE) @group(0) @binding(58) var nvf_rt_tlas: acceleration_structure;
 
 // [design] The spike's colour (nif_material.rs `RT_SPIKE_HIT`, `RT_SPIKE_MISS`): a ray from the
 // origin along +z where it is aimed at the spike's one triangle (z = 1, nvforever
@@ -140,7 +141,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
     let square = vec2<u32>(frag) / 64u;
     let toward = select(-1.0, 1.0, ((square.x + square.y) & 1u) == 0u);
     var rq: ray_query;
-    rayQueryInitialize(&rq, nvf_rt_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, 0.001, 10.0, vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, toward)));
+    rayQueryInitialize(&rq, nvf_contact_scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, 0.001, 10.0, vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, toward)));
     while rayQueryProceed(&rq) {
         rayQueryConfirmIntersection(&rq);
     }
