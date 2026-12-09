@@ -224,7 +224,7 @@ pub(crate) fn zoom(
     anim: Res<WeaponAnim>,
     combat: Option<Res<Combat>>,
     script: Option<Res<crate::script::ScriptState>>,
-    (free, photo, vats): (Option<Res<FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::vats_mode::VatsMode>>),
+    (free, photo, vats, kill_cam): (Option<Res<FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::kill_cam::KillCam>>),
     mut z: ResMut<AimZoom>,
     mut scope: ResMut<Scope>,
     lens: Res<Scope3d>,
@@ -238,8 +238,9 @@ pub(crate) fn zoom(
     // Read first: a write every frame would mark the projection changed.
     let Projection::Perspective(p) = &*proj else { return };
     // Someone else set the field of view: that is the unzoomed angle now. What a
-    // conversation's zoom laid over it is not.
-    let seen = talk.as_deref().map_or(p.fov, |t| t.underlying(p.fov));
+    // conversation's zoom or a VATS camera shot's FOV laid over it is not.
+    let seen = kill_cam.as_deref().map_or(p.fov, |k| k.underlying(p.fov));
+    let seen = talk.as_deref().map_or(seen, |t| t.underlying(seen));
     if z.applied != Some(seen) {
         z.base = Some(seen);
         z.applied = None;

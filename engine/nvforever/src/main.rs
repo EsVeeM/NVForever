@@ -52,6 +52,7 @@ mod stall_watch;
 mod native_crash_unix;
 mod camera_overlay;
 mod nif_mirror;
+mod codemod_visual;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -104,6 +105,8 @@ mod creator_view;
 mod death_cam;
 mod deaths;
 mod decals;
+#[cfg(not(target_os = "android"))]
+mod deferred_present;
 mod dismember;
 mod distant_lights;
 mod knockouts;
@@ -393,6 +396,12 @@ struct Args {
     /// is a layer in name order, and folder on/off is not applied.
     #[arg(long = "mod-layer")]
     mod_layers: Vec<PathBuf>,
+    /// Disable all code mods for this run.
+    #[arg(long)]
+    no_codemods: bool,
+    /// Load an extra code-mod folder and allow reloading that folder from the console.
+    #[arg(long, value_name = "FOLDER")]
+    codemod: Option<PathBuf>,
     /// Record schema directory.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv"))]
     esm_schema: PathBuf,
@@ -2815,6 +2824,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // player's: no INI, no key bindings, no launcher page, no saves (`BenchmarkRun`).
         if benchmarking {
             app.insert_resource(nvf_play::BenchmarkRun);
+        } else {
+            install_code_mods(&mut app, &args, fnv_install::EngineHome::user);
         }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
@@ -3097,6 +3108,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                             anim: Res<AnimCost>,
                             actor_anim: Res<locomotion::ActorAnimCost>,
                             mut commands: Commands,
+                            mut run_time: ResMut<handoff::RunTime>,
                             mut t: Local<(f32, u32)>| {
             // While a menu holds the picture (the virtual clock is paused: --menu-pause
             // original, the Esc pause menu) the limit counts real time, so a run always
@@ -3110,6 +3122,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 t.0 += if still { clocks.1.delta_secs().min(0.25) } else { time.delta_secs() };
             }
             t.1 += 1;
+            // A hand-over to a new run (handoff.rs) gives it the seconds that are left.
+            run_time.0 = t.0;
             // The seconds a late start held the world test aids back (`--play` with
             // NVF_PLAY_AIDS_FROM_SCRIPTS, `nvf_play::pause::WorldAidClock`) are added, so
             // their last steps still run.
@@ -3184,7 +3198,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 commands.write_message(AppExit::Success);
             }
         };
-        app.add_systems(Update, summary);
+        app.init_resource::<handoff::RunTime>().add_systems(Update, summary);
     }
     // A stored or quality benchmark says it once its rows are set (`fix_smooth_terrain`).
     // A battle scene's play mode (#5421) does not fix it through the play mode's settings.
@@ -3276,6 +3290,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(job) = benchmark {
         benchmark::install(&mut app, job, launched);
     }
+    #[cfg(not(target_os = "android"))]
+    deferred_present::install(&mut app);
     #[cfg(target_os = "ios")]
     app.add_plugins(ios_input::IosInputPlugin);
     let exit = app.run();
@@ -3430,7 +3446,24 @@ fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, s
     }
     // Before the log is set up: straight to the output.
     eprintln!("load: {} ({}, level {}, {}): starting at {:?}", path.display(), header.player_name, header.level, header.location, pl);
-    Ok(nvf_play::save::PendingLoad { path, body, order })
+    Ok(nvf_play::save::PendingLoad { path, body, order, code_mod_versions: header.codemods })
+}
+
+fn install_code_mods(
+    app: &mut App,
+    args: &Args,
+    home: impl FnOnce() -> Option<fnv_install::EngineHome>,
+) {
+    if args.no_codemods {
+        return;
+    }
+    let vfs = app.world().resource::<GameData>().vfs.clone();
+    if let Some(mut launch) = nvf_play::codemods::Launch::discover(
+        home().as_ref(), vfs, &args.plugins, args.codemod.as_deref(),
+    ) {
+        codemod_visual::install(app, &mut launch);
+        app.insert_resource(launch);
+    }
 }
 
 /// The whole days a run starts on: the game's start clock (`--day`, else the plugins'), and
@@ -3892,6 +3925,9 @@ fn screenshot_and_exit(
         commands.write_message(AppExit::Success);
     }
 }
+
+#[cfg(test)]
+mod codemod_args_tests;
 
 #[cfg(test)]
 mod tests {

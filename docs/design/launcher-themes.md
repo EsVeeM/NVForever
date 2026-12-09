@@ -23,10 +23,12 @@ picked from a small dropdown, bring the feel of the game's own menus: a warm amb
 
 ## Non-goals
 
-- Background art or textures (needs artists; its own issue).
+- Background art or textures (needs artists; its own issue). Player-picked pictures are planned in
+  #6949 (`launcher-custom-themes.md`, phases 2 and 3).
 - The Android launcher: its colour table (`theme::android()`) stays Classic.
 - In-game menus: the game's UI colour is its own setting (`ui_colour.rs` presets).
-- User-made theme files. Themes are code for now; adding one is a small pull request.
+- User-made theme files. Themes are code for now; adding one is a small pull request. Player-made
+  themes (colours) are built in #6950 (`launcher-custom-themes.md`, #6949).
 
 ## Anti-goals
 
@@ -90,7 +92,7 @@ game's HUD colour choice (`engine/nvf-play/src/interface.rs` `AMBER_RGB`, the
 | text | `#F5D7A1` | `#B8F5C8` |
 | weak | `#C0A270` | `#76B58A` |
 | gold_dim | a dim accent, 3:1 or more on every background | same |
-| line | a dim border (decorative: no floor; none of the three themes reaches 3:1, Classic's own included, see #6949) | same |
+| line | a dim border (no floor; none of the three themes reaches 3:1, Classic's own included; also the resting edge of checkboxes and text boxes, see #6949) | same |
 | bad | a red that reads on the theme (around `#E8664A`) | around `#FF7A5A` |
 | good / winner | distinct from the accent (around `#A8C56A`) | not the accent green (a cyan such as `#7FE0D0`) |
 
@@ -135,7 +137,7 @@ game's HUD colour choice (`engine/nvf-play/src/interface.rs` `AMBER_RGB`, the
 
 - Contrast, for every theme: `text` and `weak` on `bg`, `panel` and `card` at 4.5:1 or
   more; `on_gold` on `gold` 4.5:1 or more; `gold_dim` 3:1 or more on every
-  background (`line` is decorative, no floor); `good`, `bad` and the accent told apart.
+  background (`line` has no floor, see #6949); `good`, `bad` and the accent told apart.
 - `THEMES` ids unique; Classic first and equal to today's constants; every theme has an
   author.
 - `Scanlines` values round-trip through their INI form; an unknown `Theme` id reads as

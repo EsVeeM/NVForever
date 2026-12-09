@@ -200,6 +200,14 @@ Strong), greyed in Classic. Both are kept in `NVForever.ini`: `[Launcher] Theme=
 (unknown or missing: Classic) and `[Launcher] Scanlines=0|1|2` (default 2). Every theme
 passes the same contrast tests (`src/theme.rs`); the Android launcher stays Classic.
 
+**Customise…** in the same dropdown makes a player's own theme from the one in use and opens the
+theme editor: **Simple** (a Background and an Accent; the rest is worked out to stay readable) or
+**Advanced** (every colour and the look switches), **Show** to see the edits across the launcher,
+**Save & Apply** to keep them. Player themes live in `<home>\themes\<name>\theme.json`, are listed
+in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While one is in use a
+**Reset** button beside the dropdown goes back to the built-in it was made from
+[design: launcher-custom-themes.md, #6949]. The player page is `docs/launcher-themes.md`.
+
 ## Rules it keeps
 
 - Writes only NVForever's own files (the INI, `plugins.txt`), through

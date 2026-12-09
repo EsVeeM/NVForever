@@ -2053,6 +2053,10 @@ impl PlayerBody {
             .is_some_and(Option::is_none)
     }
 
+    pub(crate) fn third_person_root(&self) -> Option<Entity> {
+        Some(self.body.as_ref()?.third.root)
+    }
+
     /// The root entities of the rigs built (the body's, then the arms rig's).
     pub fn roots(&self) -> Vec<Entity> {
         let Some(b) = self.body.as_ref() else { return Vec::new() };
@@ -3369,6 +3373,12 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
     let parent = lens.map_or(parent, |[_, inner]| inner);
     let spawned = spawn_actor(commands, parent, Transform::from_scale(Vec3::splat(a.race_height as f32)), &skel, &uses);
     commands.entity(spawned.root).insert(Name::new(format!("Player body ({view:?} person)")));
+    if view == View::Third {
+        crate::codemod_visual::worn_model_extras(commands, &spawned, FormId::PLAYER_REF.0, &uses, |i| {
+            let part = &a.parts[part_index[i]];
+            world.actors.armors.contains_key(&part.form).then_some(part.form)
+        });
+    }
     let drawn = (spawned.drawn.iter().zip(&spawned.part_of).zip(&spawned.shape_of))
         .map(|((&entity, &p), &s)| Drawn { entity, head: hide[p], arm: arms[p][s] })
         .collect();
@@ -6308,7 +6318,7 @@ fn drive_body(
     // Nor while the classic VATS style chooses targets: the view is on the target alone
     // [observed: the owner's screenshots of the original's VATS, 2026-11-10, no arms or
     // weapon in the picture].
-    let targeting = vats.is_some_and(|v| v.selected().is_some());
+    let targeting = vats.is_some_and(|v| v.classic_target().is_some());
     // Nor the body drawn in first person in a conversation's close-up ([`TalkZoom::hides`]).
     let own_hidden = talk.hides(frame.upright);
     note_own_hidden(&mut state.own_hidden, own_hidden);

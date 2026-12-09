@@ -163,6 +163,13 @@ lobby_rows! {
             default: true,
             requires: []
         },
+        choice "difficulty-lock" {
+            label: "Lock difficulty",
+            note: "Off: each player keeps their own difficulty. Any other level is applied to every player in the lobby, the host too, and their own Difficulty rows are greyed.",
+            names: ["Off", "Very Easy", "Easy", "Normal", "Hard", "Very Hard", "Custom"],
+            default: "Off",
+            requires: []
+        },
         switch "coop-ask" {
             label: "Ask before players join",
             note: "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once.",
@@ -197,7 +204,14 @@ pub struct LobbySettings {
     own: BTreeMap<String, String>,
     /// The host's values (every row, requirements applied) while a guest.
     host: Option<BTreeMap<String, String>>,
+    /// Whether this game is in a co-op session (hosting or a guest): the difficulty lock
+    /// counts only then, so single player is never touched by a kept lock.
+    session: bool,
 }
+
+/// What a host sends besides the table's rows: the Custom multipliers (`dealt,taken,xp`)
+/// while the difficulty lock is Custom.
+pub const CUSTOM_KEY: &str = "difficulty-lock-custom";
 
 /// Requirements are followed this deep (a table that loops stops being on) [design: longer
 /// than any chain in the table, so only a loop reaches it].
@@ -270,7 +284,7 @@ impl LobbySettings {
 
     /// The host's values reached this guest, or the session ended (`None`).
     pub fn set_host(&mut self, host: Option<Vec<(String, String)>>) {
-        self.host = host.map(|v| v.into_iter().filter(|(k, _)| Self::spec(ROWS, k).is_some()).collect());
+        self.host = host.map(|v| v.into_iter().filter(|(k, _)| Self::spec(ROWS, k).is_some() || k == CUSTOM_KEY).collect());
     }
 
     pub fn host(&self) -> Option<&BTreeMap<String, String>> {
@@ -294,7 +308,50 @@ impl LobbySettings {
                 };
                 (r.key.to_string(), text)
             })
+            .chain(self.own_choice("difficulty-lock").eq("Custom").then(|| {
+                let c = crate::difficulty::custom();
+                (CUSTOM_KEY.to_string(), format!("{},{},{}", c.dealt, c.taken, c.kill_xp))
+            }))
             .collect()
+    }
+
+    /// This game's own value of choice `key` (the host's word is not looked at).
+    pub fn own_choice(&self, key: &str) -> String {
+        self.raw_in(ROWS, key, false)
+    }
+
+    pub fn session(&self) -> bool {
+        self.session
+    }
+
+    /// Say whether this game is in a co-op session (hosting or a guest).
+    pub fn set_session(&mut self, session: bool) {
+        self.session = session;
+    }
+
+    /// The difficulty every player plays at while the lock is on, and the Custom
+    /// multipliers it comes with: the host's word while a guest, this game's own while hosting;
+    /// `None` when the lock is Off, the game is not in a session, or the host's word names no
+    /// level (a guest checks what it hears: unknown names and bad numbers are not a lock).
+    pub fn difficulty_lock(&self) -> Option<(fnv_game::difficulty::Difficulty, fnv_game::difficulty::CustomDifficulty)> {
+        use fnv_game::difficulty::{CustomDifficulty, CHOICES};
+        if !self.session {
+            return None;
+        }
+        let name = self.choice("difficulty-lock");
+        let level = *CHOICES.iter().find(|d| d.name() == name)?;
+        let custom = match &self.host {
+            Some(h) if level == fnv_game::difficulty::Difficulty::Custom => {
+                let parts: Vec<f64> = h.get(CUSTOM_KEY)?.split(',').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>().ok()?;
+                let [dealt, taken, kill_xp] = parts[..] else { return None };
+                if ![dealt, taken, kill_xp].iter().all(|v| v.is_finite()) {
+                    return None;
+                }
+                CustomDifficulty { dealt, taken, kill_xp }.clamped()
+            }
+            _ => crate::difficulty::custom(),
+        };
+        Some((level, custom))
     }
 
     /// Set row `key` to `text` (as [`RowSpec::normalize`] reads it); false: not a row, or not a
@@ -391,6 +448,9 @@ pub fn load(world: &mut World) {
     }
     if std::env::var("NVF_COOP_FRIENDLY_FIRE").is_ok_and(|v| v == "1") {
         settings.own.insert("friendly-fire".into(), "1".into());
+    }
+    if let Some(name) = std::env::var("NVF_COOP_DIFFICULTY_LOCK").ok().and_then(|v| ROWS.iter().find(|r| r.key == "difficulty-lock").and_then(|r| r.normalize(&v))) {
+        settings.own.insert("difficulty-lock".into(), name);
     }
     world.insert_resource(settings);
 }
@@ -745,7 +805,7 @@ mod tests {
         let heads: Vec<&str> = SECTIONS.iter().map(|(h, _)| *h).collect();
         assert_eq!(heads, ["Gameplay", "Progression", "Social"]);
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
-        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "coop-ask"]);
+        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
         assert_eq!(keys("Social"), ["extra-coop-games"]);
         for r in ROWS {
@@ -800,8 +860,11 @@ mod tests {
         let mut app = app_with_file(Some(ini.clone()));
         for r in ROWS {
             // The opposite of each default, and again from a fresh start.
-            let flipped = switch_text(r.default_text() != "1");
-            assert!(set_text(app.world_mut(), r.key, flipped));
+            let flipped = match r.kind {
+                Kind::Choice { names, default } => names.iter().find(|n| **n != default).unwrap().to_string(),
+                _ => switch_text(r.default_text() != "1").to_string(),
+            };
+            assert!(set_text(app.world_mut(), r.key, &flipped));
         }
         let want = views(app.world().resource::<LobbySettings>(), false);
         let app = app_with_file(Some(ini));
@@ -809,7 +872,11 @@ mod tests {
         let s = app.world().resource::<LobbySettings>();
         assert!(ROWS.iter().all(|r| s.is_set(r.key)), "every row came back from the file");
         for r in ROWS {
-            assert_eq!(s.raw_in(ROWS, r.key, false), switch_text(r.default_text() != "1"), "{} kept at its changed value", r.key);
+            let changed = match r.kind {
+                Kind::Choice { names, default } => names.iter().find(|n| **n != default).unwrap().to_string(),
+                _ => switch_text(r.default_text() != "1").to_string(),
+            };
+            assert_eq!(s.raw_in(ROWS, r.key, false), changed, "{} kept at its changed value", r.key);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -875,5 +942,44 @@ mod tests {
         app.world_mut().resource_mut::<LobbySettings>().set_host(Some(vec![("friendly-fire".into(), "1".into())]));
         assert!(!set_text(app.world_mut(), "friendly-fire", "0"));
         assert!(is_on(app.world(), "friendly-fire"));
+    }
+
+    /// The difficulty lock: Off by default, counts only in a session, the host's word for a
+    /// guest (with the Custom numbers checked), and a bad word is no lock.
+    #[test]
+    fn the_difficulty_lock_follows_the_host_in_a_session() {
+        use fnv_game::difficulty::Difficulty;
+        let mut l = LobbySettings::default();
+        assert_eq!(l.choice("difficulty-lock"), "Off");
+        l.set_session(true);
+        assert_eq!(l.difficulty_lock(), None, "Off is no lock");
+        assert!(l.set_own("difficulty-lock", "hard"));
+        assert_eq!(l.difficulty_lock().map(|(d, _)| d), Some(Difficulty::Hard));
+        l.set_session(false);
+        assert_eq!(l.difficulty_lock(), None, "single player is never locked");
+        l.set_session(true);
+        // A guest hears the host: its own row is not looked at.
+        l.set_host(Some(vec![("difficulty-lock".into(), "Easy".into())]));
+        assert_eq!(l.difficulty_lock().map(|(d, _)| d), Some(Difficulty::Easy));
+        l.set_host(Some(vec![("difficulty-lock".into(), "Impossible".into())]));
+        assert_eq!(l.difficulty_lock(), None, "an unknown level is no lock");
+        let custom = |t: &str| {
+            let mut l = l.clone();
+            l.set_host(Some(vec![("difficulty-lock".into(), "Custom".into()), (CUSTOM_KEY.into(), t.into())]));
+            l.difficulty_lock()
+        };
+        let (d, c) = custom("2,0.75,1.5").unwrap();
+        assert_eq!((d, c.dealt, c.taken, c.kill_xp), (Difficulty::Custom, 2.0, 0.75, 1.5));
+        assert_eq!(custom("99,0.1,1").unwrap().1.dealt, 3.0, "a guest keeps the numbers in range");
+        assert_eq!(custom("1,2"), None);
+        assert_eq!(custom("1,2,nan"), None);
+        assert_eq!(custom("a,b,c"), None);
+        // A host sends the numbers only for Custom, and a stray key from a host is not kept.
+        let mut h = LobbySettings::default();
+        assert!(h.host_rows().iter().all(|(k, _)| k != CUSTOM_KEY));
+        assert!(h.set_own("difficulty-lock", "Custom"));
+        assert!(h.host_rows().iter().any(|(k, _)| k == CUSTOM_KEY));
+        l.set_host(Some(vec![("bogus".into(), "1".into())]));
+        assert!(l.host().unwrap().is_empty());
     }
 }

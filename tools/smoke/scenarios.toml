@@ -266,6 +266,48 @@ cmd = ["python", "-m", "unittest", "discover", "-s", "tools/release/tests"]
 # ------------------------------------------------------------------ renderer, sky, image space
 
 [[scenario]]
+name = "codemod-hello"
+source = "[design] Code-mod gameplay lifecycle and the SDK hello example (docs/design/code-mods.md §9.1, §10.3–10.4, §14–16)."
+note = "Build examples/codemods/hello in place with fnvtool codemod build, then set NVF_SMOKE_CODEMOD_HELLO=1. The handoff restores the save in a fresh game process using the same dev package."
+requires = ["NVF_SMOKE_CODEMOD_HELLO"]
+areas = ["codemod", "save", "console"]
+paths = ["crates/fnv-codemod/**", "engine/nvf-play/src/codemods.rs", "engine/nvf-play/src/console.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/script.rs", "engine/nvforever/src/main.rs", "examples/codemods/hello/**", "schemas/codemod/wit/**"]
+env = { NVFOREVER_HOME = "codemod-hello-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:Hello_Add 2 3;18:save codemod-hello;19:close;24:load codemod-hello", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--codemod", "{repo}/examples/codemods/hello"]
+run_seconds = 90
+ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
+expect = [
+  { text = "codemod[hello]: Hello_Add >> 5", count = 1, label = "the registered function returns five" },
+  { text = "codemod[hello]: Hello_Add: saved calls 1, instance calls 1", count = 1, label = "one call updates storage" },
+  { text = "codemod[hello]: game-loaded: saved calls 1", count = 1, label = "a fresh instance reads the saved counter" },
+]
+forbid = ["codemod[hello]: gameplay stopped", "codemod[hello]: init failed", "codemod[hello]: game-loaded: saved calls 0"]
+order = [[
+  { text = "codemod[hello]: Hello from hello 0.1.0", label = "the guest initializes" },
+  { text = "codemod[hello]: Hello_Add >> 5", label = "the console calls it" },
+  { re = 'save: wrote .*codemod-hello\.nvfsave', label = "the save is written" },
+  { re = 'load: restored .*codemod-hello\.nvfsave', label = "the successor loads the save" },
+  { text = "codemod[hello]: game-loaded: saved calls 1", label = "the guest sees its restored storage" },
+]]
+
+[[scenario]]
+name = "codemod-cape"
+source = "[design] Code-mod visual tier and the authored SDK cape (docs/design/code-mods.md §8.11, §9.1, §14–16)."
+note = "Build examples/codemods/cape in place, then stage a new home with python examples/codemods/cape/make_fixture.py --stage-home DIR. Set NVF_SMOKE_CODEMOD_CAPE_HOME to that absolute path. Use a quick build with dev-aids. The probe samples the actual Bevy bone transforms after the visual tick."
+requires = ["NVF_SMOKE_CODEMOD_CAPE_HOME"]
+areas = ["codemod", "actors", "animation"]
+paths = ["engine/nvforever/src/codemod_visual*", "engine/nvforever/src/nif_mirror.rs", "engine/nvf-assets/src/bone_overrides.rs", "examples/codemods/cape/**", "tools/smoke/tests/test_codemod_cape.py"]
+env = { NVFOREVER_HOME = "{env:NVF_SMOKE_CODEMOD_CAPE_HOME}", NVF_PLAY_TEST_CODEMOD_CAPE = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "10:player.additem 01000800 1;11:player.equipitem 01000800;12:ToggleFirstPerson 0;12.5:close;22:ToggleFirstPerson 1;22.5:close" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--plugins", "FalloutNV.esm", "NVFCapeSmoke.esp", "--codemod", "{repo}/examples/codemods/cape"]
+run_seconds = 65
+order = [[
+  "codemod cape smoke: four bones changed across frames using authored NIF data",
+  "codemod cape smoke: four bones restored in first person",
+]]
+forbid = [{ re = 'codemod\[cape\]: .*?(stopped|init failed)' }]
+
+
+[[scenario]]
 name = "death-recovery-handoff"
 source = "original death reload observed in campaign o29_dmg (2026-11-08, #1858), docs/handoff/observer-checks.md item 89; bounded recovery policy in docs/spec-notes/player-death-recovery.md"
 note = "UNRUN: an isolated NVForever home saves a living player before KillActor; the existing load handoff must take over once, without overwriting that save. This is separate from the unchanged camera-only fade timing scenario."
@@ -16565,6 +16607,24 @@ forbid = [
 ]
 
 [[scenario]]
+name = "deferred-present-row"
+source = "#5635: the Deferred present row (Display > Frame Generation and Latency), flipped in the page as a player does while the game runs, starts the presenter; the row is off by default, so this is how a player turns it on"
+note = "The menu aid's direct flip skips a row the page has not drawn as usable; select + pick are the player's own keys (Enter on the row). The presenter's stop when the run ends is expected: `deferred present: off (the row or latency reduction)`. The rule that keeps the row usable while frame generation and latency reduction are off lives in `crates/nvf-settings-layout` (NEEDS_CHOICE with \"Off\"), so this scenario catches it if it is inverted again"
+areas = ["settings", "graphics"]
+paths = ["engine/nvforever/src/deferred_present.rs", "engine/nvforever/src/settings.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:26", NVF_PLAY_TEST_SETTINGS = "11:tab:Display,13:select:deferred-present", NVF_PLAY_TEST_PAUSE_MENU = "15:pick" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 22
+expect = [
+  { text = "settings: deferred-present on", label = "the row flips in the page" },
+  { text = "deferred present: on (the window's image is taken off the render thread)", label = "the presenter starts from the row" },
+]
+forbid = [
+  { text = "deferred present: the presenter thread could not start", label = "the presenter thread starts" },
+  { re = 'NVF_PLAY_TEST_(SETTINGS|PAUSE_MENU): ("|no switch|\S+ is a (list|slider):)', label = "every aid step is understood" },
+]
+
+[[scenario]]
 name = "settings-headings"
 source = "#1953: headings inside a tab, chosen by Up/Down (the menu overhaul, owner 2026-11-15), jumped between with Page Up/Page Down (the aid's heading-down/heading-up press them); Tab the next tab (tab-down)"
 areas = ["settings"]
@@ -19230,6 +19290,75 @@ expect = [{ re = 'kill camera summary: 0 shown, 0 skipped, 1 off', label = "none
 forbid = [
   { re = 'kill camera: shot \d+ of', label = "a kill camera shot plays" },
 ]
+
+[[scenario]]
+name = "vats-classic-camera-model"
+source = "issue #6909 (VATS tier 2 parity): a classic attack's camera plays the base game's CAMS shot through its NIF model (CameraModel::sample, its child NiCamera and its fov_x, Start At Time Zero), the engine's own angles only when the path has no Shoot shot or the model does not load (docs/design/vats-classic.md, docs/spec-notes/camera.md §5)"
+note = "vats-classic-queue's setup and keys (two attacks on a Goodsprings dog with the .357, classic style). Which path and shot the camera path tree picks varies (GetRandomPercent), so any one of the two attacks standing at the model (angle camera model) is enough; a run of vats-classic-queue on this branch (2026-12-09) played VATSCameras\\DefaultShootRight04.NIF and VATSCameras\\FrontShootRight01.NIF for its two attacks [observed]. The model's NiCamera field of view is written over the view while the shot plays, logged once as it is applied; the two masters' models read so far are 75 degrees across [observed: docs/spec-notes/camera.md §5]; the view is held to 15-120 [design], and the log gives the model's own angle before it"
+areas = ["combat", "vats", "camera"]
+paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-assets/src/camera_shot.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/vats_classic.rs", "crates/fnv-game/src/camera_paths.rs", "engine/nvf-play/src/free_cam.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimvats", NVF_PLAY_TEST_KEYS = "10:v,11:s,11.5:mouse-left,12:mouse-left,12.5:e", NVF_PLAY_TEST_VATS_STYLE = "classic" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 20
+order = [[
+  "vats mode: firing 2 marked shots",
+  { re = 'vats camera: attack \d on .*, Shoot: angle camera model; path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "an attack's camera stands at the shot's model, not at one of NVForever's angles" },
+  { re = 'vats camera: shot 1 of \d+ \S+: [^,]+(?i:\.nif), held by the ', label = "the shot plays through its NIF model (loaded, not 'not loaded, the view stays')" },
+  { text = "camera shot: the model's field of view, ", label = "the model's NiCamera field of view is put on the view" },
+]]
+expect = [
+  { re = "camera shot: the model's field of view, (?P<n>\\d+) degrees across \\(held to", range = [15, 120], all = true, label = "every model's own field of view (read from its NiCamera frustum, before the 15-120 hold) is a plausible angle" },
+  { text = "vats camera summary: 2 attack cameras shown", label = "an attack camera for each queued attack" },
+]
+forbid = [
+  { text = "not loaded, the view stays", label = "a shot's camera model did not load" },
+  { re = 'vats mode: classic: no camera answered', label = "the attacks played without cameras" },
+]
+
+[[scenario]]
+name = "kill-cam-outside-vats"
+source = "issue #6910 (VATS tier 2 parity): with the Tweaks tab's Kill Camera Outside V.A.T.S. on (off by default, the fork owner's choice), a real-time kill plays a kill camera from the masters' *KC paths, chosen by GetVATSValue 6 (VATS Action) 18, and fKillCameraCooldown starts only when a camera plays (docs/design/vats-mode.md §19.2, §19.3; docs/design/tweaks.md)"
+note = "the Goodsprings dogs set on the player (god mode, no spread, the .357), both at 1 health from 3.2 s; Violet, her two Fiends and the third Fiend dog (0x0013F85F, which hears shots and joins in) killed at 3 s. The switch is flipped on the settings page at 3.5 s (the pause menu open 3 to 5 s, as no-crosshair-reloading-only-while-reloading). Real-time shots, no VATS: the Fiend Guard Dog (000F573F) at 8.45 s while Violetta (0013E5BB) still fights, so the Kill camera setting's Last enemy rule skips its camera (no cooldown taken); Violetta at 9.45 s, the last enemy, so her camera plays from a path under a *KC path (DefaultHitsKC, CloseCameras' *KC children, MeleeWeaponAttackKC or MrHouseKC; perk-entry-points.md §4) and the cooldown is set to fKillCameraCooldown (20 s in FalloutNV.esm [observed]). Had the skipped kill taken the cooldown, the second would show no camera. The aids are on the world's clock, which the kill camera slows: the camera should end before the add-ons' message box at about 12.7 game s (vats-kill-cam's note), but its end is not checked"
+areas = ["combat", "vats", "settings"]
+paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/tweaks.rs", "engine/nvf-play/src/pause.rs", "crates/fnv-game/src/camera_paths.rs", "crates/fnv-game/src/vats.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_SCRIPT = "3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013F85F,3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3.2:set_av:0x000F573F:Health:1,3.2:set_av:0x0013E5BB:Health:1", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_PAUSE = "3:5", NVF_PLAY_TEST_SETTINGS = "3.5:tweak-kill-cam-outside-vats", NVF_PLAY_TEST_CONTROL = "5.3:weapon,6.5:reload,8.4:aimref=000F573F,8.45:fire,8.65:fire,9.4:aimref=0013E5BB,9.45:fire,9.65:fire" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 28
+order = [[
+  { text = "settings: tweak-kill-cam-outside-vats on", label = "the tweak is switched on (it is off by default)" },
+  { re = 'combat: .*000F573F killed', label = "a real-time shot kills the Fiend Guard Dog" },
+  { re = 'kill camera: skipped, \d+ enemies still in combat \(.*0x0013E5BB', label = "Violetta still fights: no camera, and no cooldown taken" },
+  { re = 'combat: .*0013E5BB killed', label = "a real-time shot kills Violetta" },
+  { re = 'kill camera: a kill outside VATS mode \(tweak\), VATS Action 18: path [^;]*KC[^;]*; the next waits [1-9]\d* s \(fKillCameraCooldown\)', label = "her camera's path is under a *KC path (VATS Action 18), and only now the cooldown starts" },
+  { re = 'kill camera: .*0x0013E5BB killed by the last mark: path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "the path has shots" },
+  { re = 'kill camera: shot 1 of \d+ \S+: ', label = "the first shot plays" },
+]]
+expect = [
+  { text = "kill camera: a kill outside VATS mode", count = 1, label = "one camera outside VATS mode" },
+  { re = 'kill camera summary: 1 shown, 1 skipped, 0 off', label = "one shown, one skipped" },
+]
+forbid = [
+  { re = 'vats mode: on \(', label = "VATS mode was entered: the kills must be real-time ones" },
+  { text = "no camera path chosen", label = "the tree gave no path for the kill" },
+]
+
+[[scenario]]
+name = "vats-classic-object-target"
+source = "issue #6911 (VATS tier 2 parity): the classic style finds non-actor targets as well, a destructible flagged VATS Targetable among them, and queues an attack on one (engine/nvf-play/src/vats_mode.rs classic_targets_for, docs/design/vats-classic.md)"
+note = "vats-mode-object's place (north of the Goodsprings motorcycle 00157C97, Motorcycle01, DEST flagged VATS Targetable) in the classic style, with no actor in reach: the view is turned onto the bike at 9.8 s, V at 10 s finds it among the targets and selects it (the nearest the crosshair), the left button at 11 s queues an attack on it, E at 12 s plays it. The 10mm pistol (0000434F), every roll a hit. The clock stops while targets are chosen (the aids then count real time, as in vats-classic-queue)"
+areas = ["combat", "vats", "destruction"]
+paths = ["engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/vats_classic.rs", "crates/fnv-game/src/vats.rs", "crates/fnv-phys/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:30", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimref=00157C97", NVF_PLAY_TEST_KEYS = "10:v,11:mouse-left,12:e", NVF_PLAY_TEST_VATS_STYLE = "classic" }
+args = ["--cell", "Goodsprings", "--pos=32990,17100,4700", "--heading", "180", "--pitch", "-10", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 20
+order = [[
+  { re = 'vats mode: classic: \d+ targets, 00157C97 selected', label = "V finds the bike as a target and selects it" },
+  { re = 'vats mode: preview .* 00157C97: ', label = "its preview is built" },
+  { re = 'vats mode: marked object .* 00157C97, mark 1; \d+ AP reserved', label = "the left button queues an attack on it" },
+  "vats mode: firing 1 marked shots",
+  { re = 'vats mode: shot 1 of 1 at .*00157C97 \(object\)', label = "and it is shot" },
+]]
+forbid = [{ text = "vats mode: refused: no target in sight (classic)", label = "the bike was not found as a target" }]
 
 [[scenario]]
 name = "vats-mysterious-stranger"
@@ -41841,6 +41970,38 @@ expect = [
   { re = 'stall: the main loop has drawn no frame for 1\d s \(after frame \d+\); the exit watcher is asked for a dump of the game \(crash-\d{8}-\d{6}-\d+\.dmp\)', label = "the stall logged, and a dump asked of the exit watcher" },
   { re = 'stall: frames again after 1[2-4]\.\d s without one', label = "frames again, with the stall's length" },
   "run log: the game exited normally",
+]
+
+[[scenario]]
+name = "coop-difficulty-lock-host"
+source = "[design, #5979 follow-up] the host's difficulty lock (docs/design/coop-social.md, Lobby settings): in a co-op session the lobby's level is applied to the player's game over their own Difficulty row"
+areas = ["coop", "settings"]
+paths = ["engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/difficulty.rs", "engine/nvforever/src/coop/games.rs"]
+note = "Goodsprings outside, hosting a co-op lobby (UDP port 27971, NVF_COOP_SIGNAL=local, no guest needed) with the lobby's difficulty lock at Hard (the NVF_COOP_DIFFICULTY_LOCK test aid sets the saved choice): the game's level becomes Hard and the log says it is locked by the lobby. coop-difficulty-lock-single-player shows the same lock doing nothing outside a lobby"
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27971", NVF_COOP_SIGNAL = "local", NVF_COOP_DIFFICULTY_LOCK = "Hard" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 25
+expect = [
+  { re = 'co-op: hosting on UDP port 27971 \(encrypted', label = "the lobby opens: a co-op session" },
+  { text = "difficulty: locked by the lobby (Hard)", label = "the lobby's lock is applied" },
+  { re = 'difficulty: Hard \(3\)', label = "the game plays at Hard" },
+]
+
+[[scenario]]
+name = "coop-difficulty-lock-single-player"
+source = "[design] the difficulty lock counts only in a co-op session; single player is unchanged (engine/nvf-play/src/lobby_settings.rs)"
+areas = ["coop", "settings"]
+paths = ["engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/difficulty.rs", "tools/smoke/fixtures/coop-difficulty-lock-home/"]
+note = "Goodsprings outside, single player (no lobby), with the saved lobby difficulty lock at Hard and an empty home (tools/smoke/fixtures/coop-difficulty-lock-home, not kept, so the game's own level is Normal): the game stays at Normal and nothing is locked"
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-difficulty-lock-home", NVF_COOP_DIFFICULTY_LOCK = "Hard" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 20
+expect = [
+  { re = 'difficulty: playing at Normal \(2\)', label = "the game plays at its own level (Normal, a fresh home's), not the saved lock's Hard" },
+]
+forbid = [
+  { text = "difficulty: locked by the lobby", label = "no lock outside a lobby" },
+  { text = "co-op: hosting", label = "no lobby: single player" },
 ]
 
 [[scenario]]

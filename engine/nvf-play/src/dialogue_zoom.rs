@@ -432,7 +432,7 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn track(
     (time, real): (Res<Time>, Res<Time<Real>>),
-    (settings, vats): (Res<ZoomSettings>, Option<Res<crate::vats_mode::VatsMode>>),
+    (settings, vats, kill_cam): (Res<ZoomSettings>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::kill_cam::KillCam>>),
     (mode, paused): (Res<MenuPause>, Res<Paused>),
     script: Option<Res<ScriptState>>,
     face: Res<SpeakerFace>,
@@ -449,7 +449,8 @@ pub(crate) fn track(
     }
     let Some(mut player) = player else { return };
     let Ok(Projection::Perspective(p)) = cams.single() else { return };
-    let base = zoom.underlying(p.fov);
+    let base = kill_cam.as_deref().map_or(p.fov, |k| k.underlying(p.fov));
+    let base = zoom.underlying(base);
     let game = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let conv = game.and_then(|g| g.dialogue.as_ref());
     // The Vigor Tester has the field of view for itself (`crate::chargen::vigor`).
@@ -466,8 +467,8 @@ pub(crate) fn track(
         },
     };
     // The classic VATS style's selected target, framed whole (the module notes).
-    let vats_target = vats.as_deref().and_then(|v| v.selected()).filter(|_| conv.is_none() && !taken);
-    let found = match vats_target.and_then(|a| phys.world.actor_aim_point(a).map(|p| (FormId(a), (p, FaceFrom::Volume)))) {
+    let vats_target = vats.as_deref().and_then(|v| v.classic_target_point(&phys)).filter(|_| conv.is_none() && !taken);
+    let found = match vats_target.map(|(id, p)| (id, (p, FaceFrom::Volume))) {
         Some(t) => Ok(t),
         None => found,
     };
@@ -563,13 +564,20 @@ pub(crate) fn track(
 
 /// Put the zoom on the camera. After `crate::aim_zoom::zoom`, the other writer of a frame,
 /// which goes by [`DialogueZoom::underlying`]; a write of its own here is read as the base.
-pub(crate) fn apply(script: Option<Res<ScriptState>>, mut zoom: ResMut<DialogueZoom>, mut cams: Query<&mut Projection, With<PlayerCamera>>) {
+pub(crate) fn apply(
+    script: Option<Res<ScriptState>>,
+    kill_cam: Option<Res<crate::kill_cam::KillCam>>,
+    mut zoom: ResMut<DialogueZoom>,
+    mut cams: Query<&mut Projection, With<PlayerCamera>>,
+) {
     let Ok(mut proj) = cams.single_mut() else { return };
     // Read first: a write every frame would mark the projection changed.
     let Projection::Perspective(p) = &*proj else { return };
+    // What a VATS camera shot laid over the projection is not our base.
+    let seen = kill_cam.as_deref().map_or(p.fov, |k| k.underlying(p.fov));
     // The Vigor Tester may have written its own this frame, before [`track`] saw it open.
     let vigor = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.menu == Some(menus::LOVE_TESTER));
-    let done = if vigor { zoom.let_go(p.fov) } else { zoom.apply(p.fov) };
+    let done = if vigor { zoom.let_go(seen) } else { zoom.apply(seen) };
     if let Some(fov) = done.write {
         if let Projection::Perspective(p) = &mut *proj {
             p.fov = fov;
