@@ -330,7 +330,9 @@ no install ID. Sending follows §8: never from a developer or test run without
 `NVF_REPORTS_ENDPOINT`, the project's server only from an official build. The screenshot
 is PNG, at most 1280 wide and halved until under 1.5 MiB; the save is written for the
 report under `<home>\reports\form\` and deleted once sent. Bevy's font draws the form
-[our choice: the player's text may be in any script].
+[our choice: the player's text may be in any script]. Both fields have a caret (#6975):
+arrows, Home/End (Ctrl: the whole field) and Delete move and edit at it, drawn as a lit
+block over the character it stands before.
 
 ### 3.4 Benchmark result (by hand, reports on)
 

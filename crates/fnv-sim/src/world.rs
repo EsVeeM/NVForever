@@ -246,6 +246,13 @@ pub struct RefState {
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub shot: bool,
+    /// A dropped item still at the place the drop put it: the point it was dropped from,
+    /// its holder's position at the item's height. The engine checks the way from there to
+    /// the item before it gives the item collision, so an item put [`DROP_AHEAD`] in front
+    /// of a holder facing a wall is not left in or behind the wall (#6804); it is cleared
+    /// once the item moves. Saved with the reference.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dropped_from: Option<[f32; 3]>,
 }
 
 impl RefState {
@@ -1190,6 +1197,7 @@ impl<'a> World<'a> {
             made_at: None,
             made_rot: None,
             shot: false,
+            dropped_from: None,
             outfitted: false,
         })
     }
@@ -1946,6 +1954,7 @@ impl<'a> World<'a> {
                     made_at: None,
                     made_rot: None,
                     shot: false,
+                    dropped_from: Some([holder.pos[0], holder.pos[1], pos[2]]),
                 },
             );
             self.note_dynamic_touch(id, Some(item));
@@ -2888,6 +2897,7 @@ impl<'a> World<'a> {
                 made_at: Some((cell, pos)),
                 made_rot: Some(rot),
                 shot: false,
+                dropped_from: None,
             },
         );
         self.note_dynamic_touch(id, Some(base));

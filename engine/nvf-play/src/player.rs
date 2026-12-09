@@ -1155,6 +1155,9 @@ type LookContext<'w, 's> = (
 /// [design: docs/design/tweaks.md].
 const SMOOTH_LOOK_RATE: f32 = 8.0;
 
+/// The pads, the game and real clocks and VATS mode (the aim's clock while marking, #6873).
+type LookClocks<'w, 's> = (crate::pad::ActionPads<'w, 's>, Res<'w, Time>, Option<Res<'w, crate::vats_mode::VatsMode>>, Option<Res<'w, Time<Real>>>);
+
 /// Mouse look while the cursor is grabbed, or with a controller working the controls the
 /// right stick's (`crate::pad`); after the Toggle POV hold it circles the camera instead
 /// (control.rs). Not while a script has locked looking: the view stays where it is
@@ -1162,7 +1165,7 @@ const SMOOTH_LOOK_RATE: f32 = 8.0;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mouse_look(
     motion: Res<AccumulatedMouseMotion>,
-    (pads, time, vats): (crate::pad::ActionPads, Res<Time>, Option<Res<crate::vats_mode::VatsMode>>),
+    (pads, time, vats, real): LookClocks<'_, '_>,
     state: Res<State<PlayState>>,
     bindings: Res<Bindings>,
     #[cfg(not(target_os = "ios"))]
@@ -1205,7 +1208,7 @@ pub(crate) fn mouse_look(
         return;
     }
     // The classic VATS style turns the view itself (`crate::vats_mode`, vats-classic.md §5).
-    if vats.is_some_and(|v| v.holds_view()) {
+    if vats.as_deref().is_some_and(|v| v.holds_view()) {
         return;
     }
     // The console's free camera takes the mouse (`crate::free_cam`), and so do photo mode
@@ -1236,7 +1239,11 @@ pub(crate) fn mouse_look(
         } else {
             1.0
         };
-        let dt = time.delta_secs() * assist.map_or(1.0, |a| a.look_scale) * bindings.stick_sensitivity * ads_scale;
+        // Aiming while VATS mode marks, the stick turns the view at its usual pace on the
+        // real clock, the world still slowed (#6873, vats-mode.md §11.5); the mouse's turn
+        // takes no clock.
+        let clock = if control.aiming { crate::vats_mode::aim_seconds_in(vats.as_deref(), time.delta_secs(), real.as_ref().map_or(0.0, |r| r.delta_secs())) } else { time.delta_secs() };
+        let dt = clock * assist.map_or(1.0, |a| a.look_scale) * bindings.stick_sensitivity * ads_scale;
         (Vec2::new(curve(v.x) * bindings.look_speed[0] * dt, -curve(v.y) * bindings.look_speed[1] * dt), STICK_LOOK_RADIANS)
     } else {
         // The axes ToggleMouseMovement left on (`crate::script_switches`).
@@ -1410,6 +1417,7 @@ fn place_initial(mut phys: ResMut<PhysState>, mut player: ResMut<Player>, mut ne
         if let Space::Interior(cell) = phys.space {
             if let Some((spot, feet)) = rescue(&mut phys, &sim, cell, start, "the start has nothing under it") {
                 (player.feet, player.heading) = (feet, spot.heading);
+                phys.placed_at = Some(feet);
                 return;
             }
         } else {
@@ -1434,6 +1442,7 @@ fn place_initial(mut phys: ResMut<PhysState>, mut player: ResMut<Player>, mut ne
     let feet = phys.player.as_ref().expect("placed").feet;
     player.feet = feet;
     player.placed = Some(feet);
+    phys.placed_at = Some(feet);
     info!(
         "player placed: feet ({:.0}, {:.0}, {:.1}), ground {}, terrain z {}",
         feet[0],
@@ -1609,6 +1618,45 @@ fn interior_net(
 /// it is put back on the ground (logged as a warning).
 const FELL_THROUGH: f32 = 1000.0;
 
+/// Within this many units of the worldspace's origin on both axes a position is taken for
+/// a default (an unset `[0; 3]` with something added), not a place [engineering choice,
+/// #6805: reports from four installs found the player at (0, 0, 2) and (0, 0, 103) under
+/// the terrain of WastelandNV's cell (0, 0), z 7256, in a session's first seconds].
+const ORIGIN_SLACK: f32 = 1.0;
+
+/// What the fall-through rule does with the character this frame ([`fall_rule`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FallRule {
+    /// Nothing: above the terrain, no terrain here, or not placed by the game yet.
+    Stay,
+    /// Fell through: back on the terrain at this height, where it is.
+    Ground(f32),
+    /// At the world origin under the terrain (z given), but the game put the player
+    /// elsewhere: the position is a default, not a fall; back where the game put them.
+    BackToPlaced([f32; 3], f32),
+}
+
+/// Whether `p` is at the worldspace's origin ([`ORIGIN_SLACK`]).
+fn at_origin(p: [f32; 3]) -> bool {
+    p[0].abs() < ORIGIN_SLACK && p[1].abs() < ORIGIN_SLACK
+}
+
+/// The fall-through rule for a character with feet at `feet` over terrain at `terrain`,
+/// the game's own placement having last put the player at `placed` (`PhysState::placed_at`).
+/// It waits until the game has put the player somewhere: before that the position may be
+/// a default, and the rule used to put such a player on the terrain at the world origin
+/// (#6805). A player under the terrain at the origin when the game put them elsewhere
+/// goes back there instead of onto the origin's terrain [hypothesis: nothing in the game
+/// puts the player within a unit of (0, 0); an origin is a position not yet applied].
+pub(crate) fn fall_rule(feet: [f32; 3], terrain: Option<f32>, placed: Option<[f32; 3]>) -> FallRule {
+    let Some(placed) = placed else { return FallRule::Stay };
+    let Some(t) = terrain.filter(|t| feet[2] < t - FELL_THROUGH) else { return FallRule::Stay };
+    if at_origin(feet) && !at_origin(placed) {
+        return FallRule::BackToPlaced(placed, t);
+    }
+    FallRule::Ground(t)
+}
+
 /// Optional `sneak-bounding-box` setting (#3845): shrink crouch collider height for the
 /// player and crouching human companions once per frame before movement substeps. If
 /// standing up is refused because headroom is blocked, keep `intent.sneak` and
@@ -1762,9 +1810,19 @@ fn step(
         status.waiting_frames += 1;
         return;
     }
-    if let Some(t) = phys.terrain_z(feet[0], feet[1]).filter(|t| feet[2] < t - FELL_THROUGH) {
-        warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground", feet[0], feet[1], feet[2]);
-        phys.place_player([feet[0], feet[1], t], 100_000.0, 100_000.0);
+    match fall_rule(feet, phys.terrain_z(feet[0], feet[1]), phys.placed_at) {
+        FallRule::Stay => {}
+        FallRule::Ground(t) => {
+            warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground", feet[0], feet[1], feet[2]);
+            phys.place_player([feet[0], feet[1], t], 100_000.0, 100_000.0);
+        }
+        FallRule::BackToPlaced(at, t) => {
+            warn!(
+                "player stood at the world origin ({:.0}, {:.0}, {:.0}), terrain z {t:.0}, not where the game put them: back to ({:.0}, {:.0}, {:.1})",
+                feet[0], feet[1], feet[2], at[0], at[1], at[2]
+            );
+            phys.place_player(at, 60.0, 1000.0);
+        }
     }
     if intent.forward != 0.0 || intent.right != 0.0 || intent.jump {
         // Moving by themselves: the player is no longer where the game put them.
@@ -1949,6 +2007,12 @@ fn step(
         }
         let s = p.world.move_character(c, CharacterInput { velocity: go, jump: intent.jump && i == 0, vertical: vz, view });
         jump_events.record(FormId::PLAYER_REF, &s);
+        if let Some(f) = c.freed.take() {
+            info!(
+                "physics: the player was pinned by the feet at ({:.0}, {:.0}, {:.0}) under an edge {:.1} units up; put at ({:.0}, {:.0}, {:.0})",
+                f.from[0], f.from[1], f.from[2], f.overhang, f.to[0], f.to[1], f.to[2]
+            );
+        }
         if inertia.ground() {
             // A landing lands into the inertia, not the game's landing speed profile; a
             // hard one takes speed out of it (Landing weight).
@@ -2145,7 +2209,11 @@ fn sync_sim(
         }
     };
     let now = (c.feet, cell, player.heading, player.pitch);
-    if *last == Some(now) {
+    // Unchanged since the last write, and the simulation still holds it: a save put back
+    // (`crate::script`'s `restore_save`) replaces the simulation's world, whose player then
+    // stood where the save had it until the player moved (#6805).
+    let held = sim.world.peek(FormId::PLAYER_REF).is_some_and(|s| s.pos == c.feet && s.cell == cell.map(FormId));
+    if *last == Some(now) && held {
         return;
     }
     *last = Some(now);
@@ -2211,6 +2279,28 @@ mod tests {
     use super::*;
     include!("player/main_input_union_tests.rs");
     use std::f32::consts::{FRAC_PI_2, PI};
+
+    /// #6805: the fall-through rule waits for the game's placement, and a player found
+    /// under the terrain at the world origin goes back where the game put them, not onto
+    /// the origin's terrain.
+    #[test]
+    fn the_fall_rule_waits_for_the_placement_and_never_keeps_the_origin() {
+        // WastelandNV's cell (0, 0) as the reports found it: terrain z 7256, feet at z 2.
+        let (origin, terrain) = ([0.0, 0.0, 2.0], Some(7256.0));
+        let saved = [-68_375.0, 4800.0, 8650.0];
+        assert_eq!(fall_rule(origin, terrain, None), FallRule::Stay, "not placed yet: the position may be a default");
+        assert_eq!(fall_rule(origin, terrain, Some(saved)), FallRule::BackToPlaced(saved, 7256.0));
+        assert_eq!(fall_rule([0.4, -0.6, 103.0], terrain, Some(saved)), FallRule::BackToPlaced(saved, 7256.0));
+        // A real fall elsewhere: back on the ground where it is, as before.
+        let under = [-68_000.0, 4000.0, 2000.0];
+        assert_eq!(fall_rule(under, Some(8600.0), Some(saved)), FallRule::Ground(8600.0));
+        // Placed at the origin by the game (a worldspace built around it): a fall there is a fall.
+        assert_eq!(fall_rule(origin, terrain, Some([0.0, 0.0, 7300.0])), FallRule::Ground(7256.0));
+        // Above the terrain, within the slack under it, or with no terrain: nothing.
+        assert_eq!(fall_rule([0.0, 0.0, 7300.0], terrain, Some(saved)), FallRule::Stay);
+        assert_eq!(fall_rule([0.0, 0.0, 7256.0 - FELL_THROUGH + 1.0], terrain, Some(saved)), FallRule::Stay);
+        assert_eq!(fall_rule(origin, None, Some(saved)), FallRule::Stay);
+    }
 
     #[test]
     fn npc_plan_results_match_an_ordered_serial_snapshot() {

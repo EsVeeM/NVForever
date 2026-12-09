@@ -2856,4 +2856,29 @@ fn start_combat_ignores_allies_and_friends_unless_frenzied() {
     assert_eq!(g.combat_target_of(member), Some(leader));
 }
 
+#[test]
+fn start_combat_from_another_space_does_nothing() {
+    // #6937: BMDJBoothEntryScript had Tabitha start combat with the player while the player was in
+    // the broadcast building and Tabitha outdoors after the peaceful ending, and she came
+    // back to fight. An order across spaces is dropped; within the space it still works.
+    const START_COMBAT: u16 = 0x1016;
+    let f = fixture();
+    let mut g = game(&f);
+    let (ganger, player) = (FormId(GANGER_A_REF), FormId::PLAYER_REF);
+    let p = g.world.get(player).unwrap();
+    (p.cell, p.pos) = (Some(FormId(CELL)), [0.0; 3]);
+    // Another space (a cell of no known worldspace is a space of its own), close by.
+    let s = g.world.get(ganger).unwrap();
+    (s.cell, s.pos) = (Some(FormId(0x00BA_DCE1)), [1500.0, 0.0, 0.0]);
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(PLAYER)]);
+    assert_eq!(g.awareness.state(ganger), State::Normal, "another space");
+    assert!(!g.awareness.forced.contains(&(ganger, player)));
+    assert_eq!(g.combat_target_of(ganger), None);
+    // The same space: the order starts the fight.
+    g.world.get(ganger).unwrap().cell = Some(FormId(CELL));
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(PLAYER)]);
+    assert_eq!(g.awareness.state(ganger), State::Combat, "same space");
+    assert_eq!(g.combat_target_of(ganger), Some(player));
+}
+
 mod silver_rush_tests;

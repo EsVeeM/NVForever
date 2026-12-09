@@ -797,6 +797,12 @@ pub fn plugin_list(d: &crate::PlayData) -> Vec<PluginEntry> {
     d.lo.plugins.iter().map(|p| PluginEntry { name: p.name.clone(), size: p.file_size }).collect()
 }
 
+/// A followed save taken now, at quit or load, for [`flush_on_exit`] to write
+/// (`coop_progress`).
+pub(crate) fn save_now_for_exit(world: &mut World, r: &SaveRequest) -> Result<(), String> {
+    save_now(world, r)
+}
+
 fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
     let t0 = std::time::Instant::now();
     let cfg = world.resource::<SaveConfig>().clone();
@@ -1285,7 +1291,7 @@ fn report_written(world: &mut World) {
 
 /// Quitting (or starting again for a load) while saves are not on disk: write those still
 /// waiting for their picture without one and wait for the writer threads.
-fn flush_on_exit(world: &mut World) {
+pub(crate) fn flush_on_exit(world: &mut World) {
     if world.resource::<Messages<AppExit>>().is_empty() || !world.resource::<SaveWrites>().busy() {
         return;
     }
@@ -1773,9 +1779,10 @@ mod tests {
     }
 
     /// Exercise the real save entry point, including its SaveGame callback. A
-    /// callback can introduce unsupported state after a preflight check.
+    /// callback can place a reference of a temporary scene clone after a preflight
+    /// check: since #6808 the save leaves that reference out and goes ahead.
     #[test]
-    fn a_scene_clone_created_by_savegame_refuses_before_enqueue_or_overwrite() {
+    fn a_scene_clone_created_by_savegame_is_left_out_and_the_save_enqueues() {
         use crate::script_draw::tests::{play_over, record, sub, top};
         let string = |sig: &[u8; 4], s: &str| sub(sig, [s.as_bytes(), &[0]].concat());
         let play = play_over(&[top(b"NPC_", &record(b"NPC_", 0, 7, &[string(b"EDID", "Player")])), top(b"STAT", &record(b"STAT", 0, 0xD10, &[string(b"EDID", "OwnedSceneBase"), string(b"MODL", "owned\\original.nif")]))]);
@@ -1784,7 +1791,7 @@ mod tests {
         for temporary in [false, true] {
             let name = if temporary { "clone" } else { "ordinary" };
             let path = dir.join(format!("{name}.nvfsave"));
-            let previous = b"owned previous save, must survive refusal";
+            let previous = b"owned previous save, must survive until the queued write runs";
             std::fs::write(&path, previous).unwrap();
             let mut scripts = ScriptState::over_plugins(play.lo.plugins);
             let target = if temporary { "(TempCloneForm OwnedSceneBase 1)" } else { "OwnedSceneBase" };
@@ -1799,16 +1806,17 @@ mod tests {
             world.init_resource::<SaveHooks>();
             world.init_resource::<SaveWrites>();
             let result = save_now(&mut world, &SaveRequest { name: name.into(), kind: SaveKind::Manual });
-            let created = world.resource::<SimState>().world.created().count();
-            assert_eq!(created, 1, "the SaveGame handler must actually place its reference");
+            let created: Vec<_> = world.resource::<SimState>().world.created().map(|(r, _)| r).collect();
+            assert_eq!(created.len(), 1, "the SaveGame handler must actually place its reference");
+            result.unwrap();
+            let writes = world.resource::<SaveWrites>();
+            assert_eq!(writes.waiting.len(), 1, "the save goes ahead");
+            assert_eq!(writes.waiting[0].path, path);
+            let body: SaveBody = serde_json::from_slice(&writes.waiting[0].body.to_bytes()).unwrap();
             if temporary {
-                assert!(result.unwrap_err().contains("temporary cloned base"));
-                assert!(world.resource::<SaveWrites>().waiting.is_empty());
-                assert!(!world.resource::<SaveWrites>().busy());
-            } else {
-                result.unwrap();
-                assert_eq!(world.resource::<SaveWrites>().waiting.len(), 1);
+                assert!(!body.game.sim.refs.contains_key(&created[0]), "the scene clone's reference is left out of the save");
             }
+            assert!(world.resource::<SimState>().world.peek(created[0]).is_some_and(|s| !s.deleted()), "the running world keeps the placed reference");
             assert_eq!(std::fs::read(&path).unwrap(), previous, "snapshotting alone must never overwrite the existing file");
             std::fs::remove_file(&path).unwrap();
         }
