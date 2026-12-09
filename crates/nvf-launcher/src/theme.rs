@@ -1119,6 +1119,54 @@ mod tests {
         assert!(backings(Vec::new(), 4.0).is_empty());
     }
 
+    /// One headless frame of a panel drawing a label, at panel alpha `alpha`: the panel's own
+    /// fill, every filled rectangle drawn and where the label's words were drawn.
+    #[cfg(feature = "desktop")]
+    fn panel_frame(alpha: u8) -> (Color32, Vec<(egui::Rect, Color32)>, egui::Rect) {
+        let ctx = egui::Context::default();
+        set_panel_alpha(alpha);
+        let fill = clear(CLASSIC.bg);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(fill)).show(ui, |ui| {
+                backed(ui, CLASSIC.bg, |ui| {
+                    ui.label("Readable over the picture");
+                });
+            });
+        });
+        set_panel_alpha(255);
+        fn rects(s: &egui::Shape, out: &mut Vec<(egui::Rect, Color32)>, text: &mut egui::Rect) {
+            match s {
+                egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
+                egui::Shape::Text(_) => *text = text.union(s.visual_bounding_rect()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| rects(s, out, text)),
+                _ => {}
+            }
+        }
+        let (mut found, mut text) = (Vec::new(), egui::Rect::NOTHING);
+        for c in &out.shapes {
+            rects(&c.shape, &mut found, &mut text);
+        }
+        out.textures_delta.clear();
+        (fill, found, text)
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_panel_backs_what_it_draws_only_over_a_picture() {
+        // No picture: the panel is opaque and nothing is added.
+        let (fill, rects, _) = panel_frame(255);
+        assert_eq!(fill, CLASSIC.bg);
+        assert!(rects.iter().all(|(_, c)| *c == CLASSIC.bg), "{rects:?}");
+        // A picture: the panel is clear and its label sits on a backing at the frame's alpha.
+        let (fill, rects, label) = panel_frame(200);
+        assert_eq!(fill, Color32::TRANSPARENT);
+        let backing = crate::readable::panel_fill(CLASSIC.bg, 200);
+        assert!(rects.iter().any(|(r, c)| *c == backing && r.contains_rect(label.expand(BACKING_PAD - 0.5))), "{rects:?} {label:?}");
+        // Only behind what is drawn: the panel's empty lower half stays clear.
+        assert!(rects.iter().filter(|(_, c)| *c == backing).all(|(r, _)| r.bottom() < 150.0), "{rects:?}");
+    }
+
     /// The merge's cost at the cap, both apart and in one chain (a frame is ~16 ms).
     #[cfg(feature = "desktop")]
     #[test]

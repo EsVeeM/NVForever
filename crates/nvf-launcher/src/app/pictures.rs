@@ -358,12 +358,13 @@ impl App {
     fn paint_background(&mut self, ctx: &egui::Context) {
         let palette = theme::shown();
         let showing_draft = self.themes.editor.as_ref().is_some_and(|e| e.show);
-        let settings = if showing_draft {
-            self.themes.editor.as_ref().and_then(|e| e.draft.picture.clone())
-        } else {
-            self.custom_in_use().and_then(|c| c.picture.clone())
+        let draft = self.themes.editor.as_ref().and_then(|e| e.draft.picture.as_ref());
+        let in_use = self.custom_in_use().and_then(|c| c.picture.as_ref());
+        let (settings, slot) = frame_source(showing_draft, draft, in_use);
+        let slot = match slot {
+            Slot::Draft => &self.pictures.draft,
+            Slot::InUse => &self.pictures.in_use,
         };
-        let slot = if showing_draft { &self.pictures.draft } else { &self.pictures.in_use };
         let drawn = slot.drawn().map(|(t, size, range)| (t.clone(), size, range));
         let mut alpha = 255;
         let mut hidden = None;
@@ -623,11 +624,33 @@ impl App {
     }
 }
 
+/// The frame's picture settings and the slot that draws them: the editor's draft while Show is
+/// on (none when the draft has none, even if the theme in use has one: Show shows the draft as
+/// it is), else the theme in use's. With none, the frame's panels stay opaque.
+fn frame_source(show: bool, draft: Option<&crate::custom_theme::Picture>, in_use: Option<&crate::custom_theme::Picture>) -> (Option<crate::custom_theme::Picture>, Slot) {
+    if show {
+        (draft.cloned(), Slot::Draft)
+    } else {
+        (in_use.cloned(), Slot::InUse)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::custom_theme::Picture;
     use crate::theme::builtin;
+
+    #[test]
+    fn show_draws_the_draft_as_it_is() {
+        let pic = Picture::new("background.png", true);
+        // Show on, the draft without a picture: none drawn, though the theme in use has one.
+        assert_eq!(frame_source(true, None, Some(&pic)), (None, Slot::Draft));
+        assert_eq!(frame_source(true, Some(&pic), None), (Some(pic.clone()), Slot::Draft));
+        // Show off: the theme in use's, whatever the draft holds.
+        assert_eq!(frame_source(false, Some(&pic), None), (None, Slot::InUse));
+        assert_eq!(frame_source(false, None, Some(&pic)), (Some(pic.clone()), Slot::InUse));
+    }
 
     #[test]
     fn the_file_theme_json_names() {

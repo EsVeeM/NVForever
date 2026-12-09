@@ -710,6 +710,28 @@ mod tests {
                 assert_eq!(read_file(&fifo, false), Err(Reason::LinkOrNotFile));
             }
         }
+        #[cfg(windows)]
+        {
+            // A junction (a folder link anyone can make) named like a picture is refused either
+            // way; a file link, when this account may make one, is refused in a theme's folder.
+            let target = dir.join("target");
+            std::fs::create_dir_all(&target).unwrap();
+            let junction = dir.join("junction.png");
+            let made = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(&junction).arg(&target).output().is_ok_and(|o| o.status.success());
+            if made && junction.exists() {
+                assert_eq!(read_file(&junction, true), Err(Reason::LinkOrNotFile));
+                assert_eq!(read_file(&junction, false), Err(Reason::LinkOrNotFile));
+                assert_eq!(stamp(&junction, true), None);
+            } else {
+                eprintln!("no junction could be made here; the junction check was skipped");
+            }
+            let link = dir.join("link.png");
+            if std::os::windows::fs::symlink_file(&file, &link).is_ok() {
+                assert_eq!(read_file(&link, true), Err(Reason::LinkOrNotFile));
+            } else {
+                eprintln!("no file link could be made here; the link check was skipped");
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
