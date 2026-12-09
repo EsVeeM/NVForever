@@ -4086,7 +4086,7 @@ what the feature mostly shows.
   display-value sum and no ceiling of 2, so bright cores feed the bloom: the hue is made
   linear with an exponent of 2.2 and then scaled by the strength, peak, night share and
   fades. What else differs from the Display branch, all of it Physical lighting only
-  (#6204; the Display branch draws what it drew before, checked by a still against main)
+  (#6204; the Display branch draws what it drew before: its code path read against main's, and stills of two towns the same as main's within the difference between two runs of main)
   [design: fitted by picture]:
   - *Round cards and placed lights*: a tight core, e^(-k r^2) (1 - r^2) with k 16 (24 for a
     placed light) easing to 10 (14) from 45,000 to 95,000 units and held so the core stays
