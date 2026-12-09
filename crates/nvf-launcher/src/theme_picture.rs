@@ -51,6 +51,7 @@ pub enum Reason {
     StillReading,
     PlainPath,
     Hidden,
+    Solid,
 }
 
 impl Reason {
@@ -74,6 +75,7 @@ impl Reason {
             Reason::StillReading => "A picture in this theme is still being read; try again in a moment or restart the launcher.",
             Reason::PlainPath => "Paste a plain path.",
             Reason::Hidden => "Picture hidden: text is hard to read.",
+            Reason::Solid => "Picture hidden: these colours need solid panels to keep text readable.",
         }
     }
 }
@@ -290,9 +292,10 @@ fn read_pixels(decoder: impl ImageDecoder) -> Result<DynamicImage, Reason> {
 /// much colour as it shows (the image crate's resizers expect premultiplied input,
 /// `imageops/sample.rs`).
 fn premultiply(rgba: &mut [u8]) {
-    for p in rgba.chunks_exact_mut(4) {
+    let (pixels, _) = rgba.as_chunks_mut::<4>();
+    for p in pixels {
         if p[3] != 255 {
-            p.copy_from_slice(&Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]).to_array());
+            *p = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]).to_array();
         }
     }
 }
@@ -655,7 +658,7 @@ mod tests {
     #[test]
     fn every_reason_is_one_sentence() {
         use Reason::*;
-        for r in [TooBig, NotPicture, TooLarge, Memory, Damaged, NoAnswer, LinkOrNotFile, Gone, Name, Extension, Relative, Crashed, TooSlow, NotTried, NoPath, StillReading, PlainPath, Hidden] {
+        for r in [TooBig, NotPicture, TooLarge, Memory, Damaged, NoAnswer, LinkOrNotFile, Gone, Name, Extension, Relative, Crashed, TooSlow, NotTried, NoPath, StillReading, PlainPath, Hidden, Solid] {
             let t = r.text();
             assert!(t.ends_with('.') && !t.ends_with("..") && t.chars().next().unwrap().is_uppercase(), "{t}");
         }

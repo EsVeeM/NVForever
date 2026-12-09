@@ -193,6 +193,7 @@ impl Drop for OpenGuard {
 pub struct Loader {
     tx: Sender<Msg>,
     events: Receiver<Event>,
+    #[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "only Windows refuses to rename or bin a folder with a file open"))]
     open: Open,
 }
 
@@ -249,6 +250,7 @@ impl Loader {
     }
 
     /// Whether one of the loader's threads has a file under `folder` open.
+    #[cfg(any(windows, test))]
     pub fn reading_under(&self, folder: &Path) -> bool {
         self.open.lock().unwrap_or_else(|e| e.into_inner()).keys().any(|p| p.starts_with(folder))
     }

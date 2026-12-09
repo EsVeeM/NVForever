@@ -424,6 +424,26 @@ thread_local! {
     static SCOPED: Cell<Option<Palette>> = const { Cell::new(None) };
     /// Goes up whenever what [`p`] returns changes, so egui's style is set again.
     static REVISION: Cell<u64> = const { Cell::new(0) };
+    /// The see-through panels' alpha this frame: 255 (opaque) unless a background picture is
+    /// drawn under them.
+    static PANEL_ALPHA: Cell<u8> = const { Cell::new(255) };
+}
+
+/// Sets the see-through panels' alpha for this frame ([`see_through`]).
+#[cfg(feature = "desktop")]
+pub fn set_panel_alpha(alpha: u8) {
+    PANEL_ALPHA.with(|a| a.set(alpha));
+}
+
+/// A see-through panel's fill (the window's background, the top, side and bottom bars) over
+/// this frame's background picture: `fill` at the frame's alpha, blended as the readability
+/// floor works it out (`readable::over`). Opaque when no picture is drawn.
+#[cfg(feature = "desktop")]
+pub fn see_through(fill: Color32) -> Color32 {
+    match PANEL_ALPHA.with(Cell::get) {
+        255 => fill,
+        a => crate::readable::panel_fill(fill, a),
+    }
 }
 
 /// The colours to draw with: [`scoped`]'s inside it, else the preview's while the theme editor

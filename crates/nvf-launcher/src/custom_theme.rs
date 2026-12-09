@@ -53,7 +53,6 @@ pub struct Custom {
     pub extra: Map<String, Value>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// How the background picture fills the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fit {
@@ -65,7 +64,6 @@ pub enum Fit {
     Stretch,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 impl Fit {
     pub const ALL: [Fit; 3] = [Fit::Cover, Fit::Contain, Fit::Stretch];
 
@@ -86,7 +84,6 @@ impl Fit {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// The panels' opacity over a new picture, in whole percent, before the readability floor.
 pub const DEFAULT_OPACITY: i64 = 85;
 
@@ -96,7 +93,6 @@ pub const DEFAULT_OPACITY: i64 = 85;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Picture(pub Map<String, Value>);
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 impl Picture {
     /// A picture `file` in the theme's folder, with the default fit and opacity.
     pub fn new(file: &str, copied: bool) -> Picture {
@@ -185,8 +181,7 @@ impl Custom {
         (p, used)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
-    /// Takes the background picture away, a `picture` value this launcher could not read
+        /// Takes the background picture away, a `picture` value this launcher could not read
     /// included.
     pub fn remove_picture(&mut self) {
         self.picture = None;
@@ -423,12 +418,58 @@ pub fn seen_has(seen: &str, folder: &str) -> bool {
 }
 
 /// What the theme editor says about files dropped on the launcher while it is open.
-pub fn drop_line<'a>(names: impl IntoIterator<Item = &'a str>) -> &'static str {
-    let picture = names.into_iter().any(|n| {
-        let n = n.to_lowercase();
-        [".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| n.ends_with(e))
-    });
-    if picture { "Pictures come in a later version." } else { "Close the theme editor to install mods." }
+pub const MODS_LINE: &str = "Close the theme editor to install mods.";
+pub const ONE_PICTURE: &str = "Only one picture is used.";
+
+/// Files dropped on the theme editor: the first picture among them (its index), by its
+/// extension, or a file with no extension or `.jfif` (its first bytes decide when it loads);
+/// and the line the editor says, if any: other files are not mods while the editor is open.
+/// `is_file` says whether a path is a file (a folder is never a picture).
+pub fn drop_route(paths: &[&Path], is_file: impl Fn(&Path) -> bool) -> (Option<usize>, Option<&'static str>) {
+    let maybe = |p: &Path| match p.extension().and_then(|e| e.to_str()) {
+        None => is_file(p),
+        Some(e) if e.eq_ignore_ascii_case("jfif") => is_file(p),
+        Some(_) => crate::theme_picture::has_picture_extension(&p.to_string_lossy()),
+    };
+    let first = paths.iter().position(|p| maybe(p));
+    let line = match first {
+        None => Some(MODS_LINE),
+        Some(_) if paths.len() > 1 => Some(ONE_PICTURE),
+        Some(_) => None,
+    };
+    (first, line)
+}
+
+/// The name the launcher writes a copied picture under: `background.<ext>`, else the first
+/// free `background-N.<ext>` (never an existing file) in `folder`.
+pub fn picture_name(folder: &Path, ext: &str) -> String {
+    let free = |n: &str| std::fs::symlink_metadata(folder.join(n)).is_err();
+    let first = format!("background.{ext}");
+    if free(&first) {
+        return first;
+    }
+    (2..).map(|i| format!("background-{i}.{ext}")).find(|n| free(n)).expect("a free name")
+}
+
+/// Whether the launcher made a picture file of this name, so it may delete it (with `copied`
+/// true): `background(-N).(png|jpg|webp)`, lowercase.
+pub fn own_picture_name(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    let numbered = |s: &str| s.strip_prefix("background-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    matches!(ext, "png" | "jpg" | "webp") && (stem == "background" || numbered(stem))
+}
+
+/// The file of `theme`'s picture the launcher may delete: copied by it, under its own name.
+pub fn deletable_picture(theme: &Custom) -> Option<String> {
+    let p = theme.picture.as_ref()?;
+    let f = p.file()?;
+    (p.copied() && own_picture_name(f) && crate::theme_picture::check_file(f).is_ok()).then(|| f.to_string())
+}
+
+/// A picture to write with the theme: its bytes and extension (from its first bytes).
+pub struct NewPicture<'a> {
+    pub bytes: &'a [u8],
+    pub ext: &'static str,
 }
 
 /// `<home>/themes`.
@@ -483,18 +524,44 @@ fn read_capped(file: &Path) -> Result<String, String> {
 
 /// Writes `theme` into `themes/<theme.folder>`: a new theme through a staging folder and one
 /// rename, so a cut-short save leaves no half theme; an existing one file by file.
+#[cfg(test)]
 pub fn save(themes: &Path, theme: &Custom) -> Result<(), String> {
+    save_with(themes, &mut theme.clone(), None).map(|_| ())
+}
+
+/// [`save`] with a new picture: written first under [`picture_name`] (into the staging folder
+/// for a new theme), then theme.json naming it (`copied` true) last, so theme.json never names
+/// a file that is not there. Returns the picture's name. A failure removes the new picture.
+pub fn save_with(themes: &Path, theme: &mut Custom, picture: Option<NewPicture>) -> Result<Option<String>, String> {
     let dest = themes.join(&theme.folder);
-    let text = theme.to_json();
+    let write_picture = |folder: &Path, theme: &mut Custom| -> Result<Option<String>, String> {
+        let Some(p) = &picture else { return Ok(None) };
+        let name = picture_name(folder, p.ext);
+        fnv_install::write_whole(&folder.join(&name), p.bytes).map_err(|e| e.to_string())?;
+        let mut settings = theme.picture.take().unwrap_or_default();
+        settings.0.insert("file".into(), name.clone().into());
+        settings.0.insert("copied".into(), true.into());
+        theme.picture = Some(settings);
+        Ok(Some(name))
+    };
     if dest.is_dir() {
-        return fnv_install::write_whole(&dest.join(FILE), text.as_bytes()).map_err(|e| e.to_string());
+        let name = write_picture(&dest, theme)?;
+        let written = fnv_install::write_whole(&dest.join(FILE), theme.to_json().as_bytes()).map_err(|e| e.to_string());
+        if written.is_err() {
+            if let Some(n) = &name {
+                let _ = std::fs::remove_file(dest.join(n));
+            }
+        }
+        return written.map(|_| name);
     }
     std::fs::create_dir_all(themes).map_err(|e| format!("{}: {e}", themes.display()))?;
     let staging = themes.join(format!("{STAGING}{}", uuid::Uuid::new_v4().simple()));
-    let made = std::fs::create_dir(&staging)
-        .map_err(|e| e.to_string())
-        .and_then(|_| fnv_install::write_whole(&staging.join(FILE), text.as_bytes()).map_err(|e| e.to_string()))
-        .and_then(|_| std::fs::rename(&staging, &dest).map_err(|e| e.to_string()));
+    let made = std::fs::create_dir(&staging).map_err(|e| e.to_string()).and_then(|_| {
+        let name = write_picture(&staging, theme)?;
+        fnv_install::write_whole(&staging.join(FILE), theme.to_json().as_bytes()).map_err(|e| e.to_string())?;
+        std::fs::rename(&staging, &dest).map_err(|e| e.to_string())?;
+        Ok(name)
+    });
     if made.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }
@@ -545,10 +612,83 @@ mod tests {
 
     #[test]
     fn drops_while_editing() {
-        assert_eq!(drop_line(["/x/wallpaper.PNG"]), "Pictures come in a later version.");
-        assert_eq!(drop_line(["a.zip", "b.webp"]), "Pictures come in a later version.");
-        assert_eq!(drop_line(["mod.7z"]), "Close the theme editor to install mods.");
-        assert_eq!(drop_line([]), "Close the theme editor to install mods.");
+        let files = |p: &Path| !p.ends_with("folder");
+        let route = |names: &[&str]| {
+            let paths: Vec<&Path> = names.iter().map(Path::new).collect();
+            drop_route(&paths, files)
+        };
+        assert_eq!(route(&["/x/wallpaper.PNG"]), (Some(0), None));
+        assert_eq!(route(&["a.zip", "b.webp"]), (Some(1), Some(ONE_PICTURE)));
+        assert_eq!(route(&["mod.7z"]), (None, Some(MODS_LINE)));
+        assert_eq!(route(&[]), (None, Some(MODS_LINE)));
+        // No extension or .jfif: a file goes to the picture (its bytes decide), a folder does not.
+        assert_eq!(route(&["/x/photo.jfif"]), (Some(0), None));
+        assert_eq!(route(&["/x/photo"]), (Some(0), None));
+        assert_eq!(route(&["/x/folder"]), (None, Some(MODS_LINE)));
+    }
+
+    #[test]
+    fn picture_file_names() {
+        for ok in ["background.png", "background.jpg", "background.webp", "background-2.png", "background-10.jpg"] {
+            assert!(own_picture_name(ok), "{ok}");
+        }
+        for not in ["Background.png", "background.jpeg", "background-.png", "background-x.png", "holiday.png", "background.png.txt", "background-2.PNG"] {
+            assert!(!own_picture_name(not), "{not}");
+        }
+        let dir = std::env::temp_dir().join(format!("nvf-picture-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(picture_name(&dir, "png"), "background.png");
+        std::fs::write(dir.join("background.png"), b"x").unwrap();
+        std::fs::write(dir.join("background-2.png"), b"x").unwrap();
+        assert_eq!(picture_name(&dir, "png"), "background-3.png");
+        assert_eq!(picture_name(&dir, "jpg"), "background.jpg");
+        // Once the first is gone its name is used again (no endless numbers).
+        std::fs::remove_file(dir.join("background.png")).unwrap();
+        assert_eq!(picture_name(&dir, "png"), "background.png");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_launchers_own_copies_may_be_deleted() {
+        let mut t = Custom::new("A", "classic", builtin("classic").palette);
+        t.picture = Some(Picture::new("background.png", true));
+        assert_eq!(deletable_picture(&t).as_deref(), Some("background.png"));
+        // A file the player placed, or one theme.json points at by hand, is never deleted.
+        t.picture = Some(Picture::new("background.png", false));
+        assert_eq!(deletable_picture(&t), None);
+        t.picture = Some(Picture::new("holiday.png", true));
+        assert_eq!(deletable_picture(&t), None);
+        let mut raw = Picture::new("background.png", true);
+        raw.0.insert("copied".into(), "yes".into());
+        t.picture = Some(raw);
+        assert_eq!(deletable_picture(&t), None);
+    }
+
+    #[test]
+    fn a_new_picture_is_written_before_theme_json_names_it() {
+        let dir = std::env::temp_dir().join(format!("nvf-picture-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut t = Custom::new("Pink", "classic", builtin("classic").palette);
+        t.folder = "Pink".into();
+        t.picture = Some(Picture::new("", false));
+        t.picture.as_mut().unwrap().set_request(70);
+        // A new theme: through the staging folder.
+        let name = save_with(&dir, &mut t, Some(NewPicture { bytes: b"one", ext: "png" })).unwrap();
+        assert_eq!(name.as_deref(), Some("background.png"));
+        assert_eq!(std::fs::read(dir.join("Pink/background.png")).unwrap(), b"one");
+        let back = Custom::from_json("Pink", &std::fs::read_to_string(dir.join("Pink").join(FILE)).unwrap()).unwrap();
+        let p = back.picture.unwrap();
+        assert_eq!((p.file(), p.copied(), p.request()), (Some("background.png"), true, 70));
+        // An existing theme: the next free name, never the file there.
+        let name = save_with(&dir, &mut t, Some(NewPicture { bytes: b"two", ext: "png" })).unwrap();
+        assert_eq!(name.as_deref(), Some("background-2.png"));
+        assert_eq!(std::fs::read(dir.join("Pink/background.png")).unwrap(), b"one");
+        // Saved without a picture, theme.json has no `picture` key.
+        t.remove_picture();
+        save_with(&dir, &mut t, None).unwrap();
+        assert!(!std::fs::read_to_string(dir.join("Pink").join(FILE)).unwrap().contains("\"picture\""));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

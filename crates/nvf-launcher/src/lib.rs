@@ -24,14 +24,12 @@ pub mod news;
 #[cfg(feature = "desktop")]
 mod readable;
 #[cfg(feature = "desktop")]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 mod picture_loader;
 #[cfg(feature = "desktop")]
 mod reports;
 pub mod start;
 mod theme;
 #[cfg(feature = "desktop")]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 mod theme_picture;
 #[cfg(feature = "desktop")]
 mod tools;

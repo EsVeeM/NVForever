@@ -146,7 +146,6 @@ pub fn scanlined(fg: Color32, bg: Color32, a: u8) -> f32 {
 
 // ---- The panels over a background picture (phase 2) ----
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// The least opacity of the see-through panels over a background picture, from the palette
 /// alone (docs/design/launcher-custom-themes.md, "Background") [design].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,14 +156,18 @@ pub struct Floor {
     pub unreadable: bool,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// `surface` drawn at `alpha` over the opaque `back`, as egui blends: premultiplied bytes
 /// in gamma space (`Color32::blend`; egui_glow 0.37 draws with sRGB framebuffers off).
 pub fn over(back: Color32, surface: Color32, alpha: u8) -> Color32 {
-    back.blend(opaque(surface).gamma_multiply_u8(alpha))
+    back.blend(panel_fill(surface, alpha))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
+/// A panel's fill at `alpha`, as drawn over the picture and as [`over`] blends it: one helper,
+/// so the floor and the window agree.
+pub fn panel_fill(surface: Color32, alpha: u8) -> Color32 {
+    opaque(surface).gamma_multiply_u8(alpha)
+}
+
 /// `c` moved one colour level toward `text` on every channel (the dithering margin).
 fn nearer(c: Color32, text: Color32) -> Color32 {
     let step = |x: u8, t: u8| match x.cmp(&t) {
@@ -175,7 +178,6 @@ fn nearer(c: Color32, text: Color32) -> Color32 {
     Color32::from_rgb(step(c.r(), text.r()), step(c.g(), text.g()), step(c.b(), text.b()))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// Whether `text` keeps `floor` on `back` (and under strong scanlines when `scan`), and stays
 /// on the same side of `back`'s luminance as it is of `surface`'s.
 fn holds(text: Color32, surface: Color32, back: Color32, floor: f32, scan: bool) -> bool {
@@ -183,14 +185,12 @@ fn holds(text: Color32, surface: Color32, back: Color32, floor: f32, scan: bool)
     (luminance(text) > luminance(back)) == side && reads(text, back, floor, scan)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// The text pairs drawn straight on the see-through panels: every 4.5:1 pair of the table
 /// whose background is `bg` or `panel`.
 fn panel_pairs() -> Vec<(Field, Field)> {
     pairs().into_iter().filter(|&(_, b, f)| f >= TEXT && matches!(b, Field::Bg | Field::Panel)).map(|(f, b, _)| (f, b)).collect()
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// The least alpha at which the `bg` and `panel` fills keep every 4.5:1 pair drawn on them
 /// over any picture: the panel over pure black and over pure white (the worst cases, since
 /// luminance rises with each channel) keeps the pair, on the same side of the text's
@@ -215,19 +215,16 @@ pub fn min_panel_alpha(p: &Palette) -> Floor {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// The least whole percent the opacity slider offers: its alpha is never under `floor`.
 pub fn least_percent(floor: u8) -> u8 {
     (floor as u32 * 100).div_ceil(255) as u8
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// The alpha a whole percent is drawn at.
 pub fn alpha_of(percent: u8) -> u8 {
     ((percent.min(100) as u32 * 255 + 50) / 100) as u8
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the background picture's drawing and editor, the next commits of #7077"))]
 /// The percent drawn for the player's `request` (any integer, as theme.json holds it) over
 /// `floor`: the request, raised to the floor, clamped to 0-100.
 pub fn effective_percent(request: i64, floor: u8) -> u8 {
