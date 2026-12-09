@@ -40824,6 +40824,7 @@ order = [[
 ]]
 forbid = [
   { re = 'rt shadows: spike: .*: FAIL$', label = "the spike's colours missing (rt-shadows-spike)" },
+  { text = "has an unresolved import", label = "a shader module the spike imports is not registered (rt-shadows-spike)" },
   { text = "failed and will not be tried again", label = "a pipeline that failed for good (the spike's) (rt-shadows-spike)" },
   { text = "Caught rendering error", label = "a rendering (validation) error (rt-shadows-spike)" },
   { text = "GPU validation error", label = "a validation error (rt-shadows-spike)" },
@@ -42662,9 +42663,9 @@ expect = [
 
 [[scenario]]
 name = "physical-lighting-occlusion"
-source = "[design, #3827 part 2] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl `nvf_physical_occlusion`): with --graphics-only physical-pbr,ambient-occlusion at Goodsprings at noon, the occlusion goes into the physical light loop (the local occlusion, the sky visibility and the sun's contact shadow), every material that reads it compiles and draws, and the RTGI hook says why it waits. Whether the look is right is checked in pictures by hand"
+source = "[design, #3827 part 2] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl `nvf_physical_occlusion`): with --graphics-only physical-pbr,ambient-occlusion at Goodsprings at noon, the occlusion goes into the physical light loop (the local occlusion, the sky visibility and the sun's contact shadow), every material that reads it compiles and draws, and the RTGI hook goes into the physical loop too. Whether the look is right is checked in pictures by hand"
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/ssao*", "engine/nvforever/src/ssao_lighting/**", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvf-shader-tests/**"]
+paths = ["engine/nvforever/src/ssao*", "engine/nvforever/src/ssao_lighting/**", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvf-shader-tests/**", "engine/nvforever/src/rtgi_volume/hook.rs"]
 args = ["--cell", "Goodsprings", "--hour", "12", "--play", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,ambient-occlusion"]
 run_seconds = 16
 order = [[
@@ -42689,9 +42690,9 @@ note = "Written 2026-11-26 (#4287, the occlusion's hook for the physical loop); 
 
 [[scenario]]
 name = "physical-lighting-occlusion-interior"
-source = "[design, #3827 part 2] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl `nvf_physical_occlusion`): with --graphics-only physical-pbr,ambient-occlusion in the Prospector Saloon, lit by lamps, the occlusion goes into the physical light loop (the local occlusion, the sky visibility and the sun's contact shadow), every material that reads it compiles and draws, and the RTGI hook says why it waits. Whether the look is right is checked in pictures by hand"
+source = "[design, #3827 part 2] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl `nvf_physical_occlusion`): with --graphics-only physical-pbr,ambient-occlusion in the Prospector Saloon, lit by lamps, the occlusion goes into the physical light loop (the local occlusion, the sky visibility and the sun's contact shadow), every material that reads it compiles and draws, and the RTGI hook goes into the physical loop too. Whether the look is right is checked in pictures by hand"
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/ssao*", "engine/nvforever/src/ssao_lighting/**", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvf-shader-tests/**"]
+paths = ["engine/nvforever/src/ssao*", "engine/nvforever/src/ssao_lighting/**", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvf-shader-tests/**", "engine/nvforever/src/rtgi_volume/hook.rs"]
 args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,ambient-occlusion"]
 run_seconds = 16
 order = [[
