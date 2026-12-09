@@ -4925,7 +4925,12 @@ mod tests {
                     && crate::player_body::ARMS_SHADE_DEPTH_BIAS < SUN_DEPTH_BIAS * 0.5
             );
         }
-        // Mirror calculate_uv_offset_scale_jimenez_fourteen (shadow_sampling.wesl, #6216).
+        // A Rust copy of the maths of `calculate_uv_offset_scale_jimenez_fourteen` in
+        // engine/vendor/bevy_pbr/src/render/shadow_sampling.wesl (#6216), with `blur_size` 1
+        // and the result in texels (not divided by the map's side). The shader itself is not
+        // read, compiled or run here, so this test does not notice a change to the WGSL: a
+        // change to that function (or to `SPOT_SHADOW_TEXEL_SIZE` there, copied above) must
+        // be repeated in this closure by hand.
         let temporal_texels = |texel_size: f32, world_view: bool| {
             let is_world_dir = world_view && (texel_size - SPOT_SHADOW_TEXEL_SIZE).abs() > 1e-6;
             let texel_m = if is_world_dir { (texel_size / crate::flashlight::UNITS_PER_METRE).max(0.00390625) } else { texel_size };
