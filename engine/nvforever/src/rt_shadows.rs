@@ -475,8 +475,13 @@ pub(crate) fn add(app: &mut App) {
     if arm == Arm::Spike {
         spike::add(app);
     }
-    if arm == Arm::Hard {
+    // The hard arm reads the whole module; the spike reads only binding 58's declaration from
+    // it (nvf_assets nif_material.wesl imports `nvf_contact_scene`), so it is registered for both:
+    // without it the spike's NIF pipelines do not compile ("module not found") and nothing is drawn.
+    if matches!(arm, Arm::Hard | Arm::Spike) {
         bevy::asset::load_internal_asset!(app, SHADER, "rt_shadows.wesl", |s, _| bevy::shader::Shader::from_wesl(s, "embedded://nvforever/rt_shadows.wesl"));
+    }
+    if arm == Arm::Hard {
         app.insert_resource(shared.mode.clone())
             .insert_resource(shared.active.clone())
             .init_resource::<RtSlottedLamps>()
