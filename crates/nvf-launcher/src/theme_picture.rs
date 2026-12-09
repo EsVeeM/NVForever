@@ -737,4 +737,24 @@ mod tests {
             assert!(t.ends_with('.') && !t.ends_with("..") && t.chars().next().unwrap().is_uppercase(), "{t}");
         }
     }
+
+    /// The floors the built-ins get over real pictures (`NVF_PICTURE_SAMPLES=<folder>`), for the
+    /// design doc; never run in CI (no pictures are committed).
+    #[test]
+    #[ignore]
+    fn floors_over_sample_pictures() {
+        let Some(dir) = std::env::var_os("NVF_PICTURE_SAMPLES") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        files.sort();
+        for f in files {
+            let Ok(bytes) = std::fs::read(&f) else { continue };
+            let Ok(d) = decode(&bytes, TARGET) else { continue };
+            for t in crate::theme::THEMES {
+                let (dark, light) = d.range.over(t.palette.bg);
+                let floor = crate::readable::min_panel_alpha_over(&t.palette, dark, light);
+                eprintln!("{} {}: range {:?}-{:?}, floor {} %", f.file_name().unwrap().to_string_lossy(), t.id, d.range.lo, d.range.hi, crate::readable::least_percent(floor.alpha));
+            }
+        }
+    }
+
 }
