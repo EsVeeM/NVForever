@@ -182,6 +182,13 @@ the line.
 Source: crates.io `bevy_core_pipeline` 0.20.1, archive SHA-256
 `2463cf477b683bfe8567c43142295d00ed980f8e2a293c0a69e2f9e10e9c0aaf`.
 
+Prepass texture scratch reuse and depth-downsample bind-group caching ([design, #5873 / #5969]):
+`src/core_3d/mod.rs` adds `PrepassTextureScratch` so `prepare_core_3d_depth_textures` and
+`prepare_prepass_textures` reuse `Local` `CachedTexture` maps (cleared at start and end of
+each frame) instead of reallocating per frame. `src/mip_generation/experimental/depth.rs`
+adds `DownsampleDepthBindGroupCache` and `ViewDepthPyramid::from_cached_texture` to reuse
+cached depth-pyramid views and bind groups across steady-state frames.
+
 ## bevy_post_process 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Bevy's post-processing, for its auto exposure, which meters the view for the game's eye
@@ -229,6 +236,16 @@ A third auto-exposure change (#3917), marked `NVForever (#3917)`, in `src/auto_e
   `RenderEntity` and left `ViewAutoExposurePipeline` attached, so removing `AutoExposure`
   (switching Light glow off via Quality Low) left the compute pass running on SDR views
   and carried stale GPU exposure state into a later switch back up.
+
+Auto-exposure and bloom bind-group / mip-view caching ([design, #5873 / #5969]):
+`src/auto_exposure/mod.rs` and `src/auto_exposure/buffers.rs` add
+`AutoExposureBindGroupCache` (keyed by canonicalized target-view pairs in
+`AutoExposureBaseKey`) and `retain_active_bind_groups` to prune views missing either an
+auto-exposure buffer or `ViewTarget` (covered by
+`retain_active_bind_groups_prunes_views_missing_view_target`). `src/bloom/mod.rs` caches
+per-mip `TextureView`s (`BloomTexture::view`) and both ping-pong first-downsample bind
+groups, cleans up bloom components when `Bloom` or the viewport is removed, and guards
+uniform-buffer lookups without panicking.
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -1004,6 +1021,17 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Per-view bind-group caches and cluster buffer reuse ([design, #5873 / #5969]):
+`src/render/mesh_view_bindings.rs` adds `MeshViewBindGroupCache` with a 4-slot
+`SmallLru4` per-view cache (`MESH_VIEW_BG_MAX_IDLE_FRAMES = 4`) and invalidation on
+target size, layout, or despawn (covered by
+`small_lru4_hits_4_way_ping_pong_evicts_lru_and_prunes_stale_slots`).
+`src/prepass/mod.rs` adds `PrepassViewBindGroupCache` for steady-state prepass view bind
+groups. `src/cluster/mod.rs` reuses `ViewClusterBindings` and power-of-two `RawBufferVec`
+storage capacities (`storage_buffer_capacity`), and `src/cluster/gpu.rs` uses
+`StoreOp::Store` on desktop GPUs for the tiny dummy cluster color attachment (keeping
+`StoreOp::Discard` on Android) so `wgpu_core`'s encoder `discards` list stays empty.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
@@ -1503,6 +1531,15 @@ each part marked by a comment starting `NVForever`:
   queued one in the same frame: on a cold Metal shader cache a screen asks for 150-250 at
   once and that frame lasted 9-13 s, the screen's spinner frozen [observed 2026-12-04, M5
   Pro]. Elsewhere the flag is set by no one and nothing changes.
+- The pipeline list on macOS, which has no list pool: under a loading screen the render thread
+  builds the list's pipelines itself (`nvf_build_list_inline`, one at a time in what is left of
+  the frame's 50 ms after the game's own), for at most `NVF_LIST_SCREEN_BUDGET` (3 s,
+  `[design]`) of its time a screen, the rest under later screens; `nvf_list_screen_time_left`
+  tells nvforever's `pipeline_gate` whether the screen still waits for it. `PipelineManifest`
+  gains `ready_to_build` and `inline_ms`. Before this the list was never built on macOS and
+  every pipeline first asked after a screen compiled during play: on a 9-travel Vegas route
+  with a cold Metal cache, 5.4 s of creates after the travel screens (one 2.7 s frame), none
+  with the capped list [observed 2026-12-07/08, M5 Pro].
 
 Without the setters and with `NVF_PIPELINE_THREADS=0`, upstream's path runs (no list pool
 either), except that the modules are made outside the lock.
@@ -1546,6 +1583,11 @@ top-level, and sum matching GPU measurements per frame. The recorder reserves
 1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
 only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
 maps and range reads so their staging buffers can be retired.
+
+Per-frame render-phase and view-target map reuse ([design, #5873 / #5969]):
+`src/render_phase/mod.rs` iterates `&self.unbatchable_meshes` directly instead of cloning
+and rehashing each `(batch_set_key, bin_key)` key, and `src/view/mod.rs` reuses a `Local`
+`textures` map in `prepare_view_targets` (cleared at start and end of the system).
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

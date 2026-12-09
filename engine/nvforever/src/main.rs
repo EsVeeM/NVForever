@@ -4290,6 +4290,11 @@ End)"#, Default::default()).unwrap();
 #[cfg(test)]
 mod mesh_blend_shader_tests;
 
+// A dev-dependency only for its feature (Cargo.toml, #6725): it keeps `-p nvforever --lib`
+// on the whole workspace's feature set.
+#[cfg(test)]
+use bevy_winit as _;
+
 /// Serialize test fixtures that save and restore process-wide mod file roots.
 #[cfg(test)]
 static MOD_FILE_ROOTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

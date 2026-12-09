@@ -53,6 +53,12 @@ impl Plugin for NifMirrorPlugin {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MirrorSystems;
 
+/// Monotonic counter bumped whenever `nif_mirror` writes bit 0 (`NifHidden`) on a node,
+/// so temporary overrides like Pip-Boy glow unhiding can detect a script's later flag write
+/// even when `NifHidden` was already absent on the entity [design, #6697].
+#[derive(Component, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NifHiddenRevision(pub u64);
+
 /// Cache key for the last published drawn-tree snapshot of `(ref, view)` [design].
 #[derive(Clone, Copy, PartialEq)]
 struct PublishedModelKey {
@@ -525,6 +531,12 @@ pub(crate) struct RenamedNifNode;
 #[derive(Component)]
 pub(crate) struct InsertedNode;
 
+/// Marks a node entity whose transform has been written by `nif_mirror` from a script
+/// (`SetNifBlockTranslation`, `SetNifBlockRotation`, `SetNifBlockScale`) so `PlayerBody`
+/// only walks live ECS transforms on sighting chains that scripts actually edited [design].
+#[derive(Component)]
+pub(crate) struct ScriptTransformedNode;
+
 pub(crate) type NodeQuery<'w, 's> = Query<'w, 's, (Option<&'static Name>, &'static mut Transform, Option<&'static Children>, Has<NifHidden>, Has<RenamedNifNode>, Option<&'static crate::nif_attachments::AttachedNode>)>;
 
 /// The actors' rigs and both built player models.
@@ -768,19 +780,24 @@ fn merge_held(target: &mut OrderedHeld, source: OrderedHeld) {
 
 /// A held rotation is in the scripts' angles, whose rotation is the transpose (the
 /// inverse) of the one a node is drawn with (`fnv_game::nif_blocks::SceneNode::rotation`).
-fn apply_value(entity: Entity, held: Held, nodes: &mut NodeQuery) {
+fn apply_value(entity: Entity, held: Held, nodes: &mut NodeQuery, commands: &mut Commands) {
+    if held.translation.is_none() && held.rotation.is_none() && held.scale.is_none() {
+        return;
+    }
     if let Ok(mut t) = nodes.get_mut(entity) {
         if let Some(v) = held.translation { t.1.translation = v; }
         if let Some(q) = held.rotation { t.1.rotation = q.inverse(); }
         if let Some(s) = held.scale { t.1.scale = Vec3::splat(s); }
+        commands.entity(entity).insert_if_new(ScriptTransformedNode);
     }
 }
 
-fn apply_held(root: Entity, node: &str, held: Held, nodes: &mut NodeQuery, rig: &RigNames) {
-    if let Some(mut t) = find(root, node, nodes, rig).and_then(|e| nodes.get_mut(e).ok()) {
-        if let Some(v) = held.translation { t.1.translation = v; }
-        if let Some(q) = held.rotation { t.1.rotation = q.inverse(); }
-        if let Some(s) = held.scale { t.1.scale = Vec3::splat(s); }
+fn apply_held(root: Entity, node: &str, held: Held, nodes: &mut NodeQuery, rig: &RigNames, commands: &mut Commands) {
+    if held.translation.is_none() && held.rotation.is_none() && held.scale.is_none() {
+        return;
+    }
+    if let Some(entity) = find(root, node, nodes, rig) {
+        apply_value(entity, held, nodes, commands);
     }
 }
 
@@ -1288,6 +1305,8 @@ fn mirror_game_impl(
                             node.remove::<NifHidden>();
                             Visibility::Inherited
                         };
+                        let next_rev = node.get::<NifHiddenRevision>().map_or(1, |r| r.0.wrapping_add(1));
+                        node.insert(NifHiddenRevision(next_rev));
                         if !node.get_mut::<crate::player_body::BipedShape>().is_some_and(|mut shape| shape.remember_visibility(visibility)) {
                             node.insert(visibility);
                         }
@@ -1476,7 +1495,7 @@ fn mirror_game_impl(
         let Some(root) = index.root_of(r, view) else { continue };
         let rig = index.rig_names(r, view);
         let h = held[&(r, view, node.clone())];
-        apply_held(root, &node, h, &mut nodes, &rig);
+        apply_held(root, &node, h, &mut nodes, &rig, &mut commands);
     }
     // Name-based startup holds acquire a model as soon as it exists. They may
     // wait for a late child only in that model, then become concrete node holds.
@@ -1500,7 +1519,7 @@ fn mirror_game_impl(
         let Some(root) = index.root_of(r, view) else { return false };
         let rig = index.rig_names(r, view);
         let Some(entity) = bound_entity(root, identity, &nodes, &rig) else { return false };
-        apply_value(entity, value.value, &mut nodes);
+        apply_value(entity, value.value, &mut nodes, &mut commands);
         true
     });
     attachment_materials.retain(|e, _| {
@@ -2345,11 +2364,11 @@ mod tests {
             assert!(remember_transform(view, &edit, &mut held));
         }
         assert_eq!(held.len(), 2, "one held entry per concrete player model");
-        world.run_system_once(move |mut nodes: NodeQuery| {
+        world.run_system_once(move |mut nodes: NodeQuery, mut commands: Commands| {
             for view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
                 let (root, names) = selected_player_rig(view, || Some((third, &third_names)), || Some((first, &first_names))).unwrap();
                 assert_eq!(find(root, "SharedBone", &nodes, names), Some(if view == ModelView::FirstPerson { first_bone } else { third_bone }));
-                apply_held(root, "SharedBone", held[&(FormId::PLAYER_REF.0, view, "SharedBone".into())], &mut nodes, names);
+                apply_held(root, "SharedBone", held[&(FormId::PLAYER_REF.0, view, "SharedBone".into())], &mut nodes, names, &mut commands);
             }
         }).unwrap();
         assert_eq!(world.get::<Transform>(first_bone).unwrap().translation, Vec3::new(1.0, 2.0, 3.0));
