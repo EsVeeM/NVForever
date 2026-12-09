@@ -1812,7 +1812,7 @@ impl eframe::App for App {
         self.theme_editor_window(ctx);
         self.theme_popup_window(ctx);
         self.take_dropped(ctx);
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::see_through(theme::p().bg)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| match self.page {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods => self.mods_page(ui),
@@ -1832,7 +1832,7 @@ impl eframe::App for App {
                     self.benchmark_page(ui);
                 });
             }
-        });
+        }));
         self.separator_window(ctx);
         self.quick_window(ctx);
         self.manual_window(ctx);
@@ -1941,7 +1941,7 @@ impl App {
 
 impl App {
     fn top_bar(&mut self, root: &mut egui::Ui) {
-        egui::Panel::top("top").frame(Frame::new().fill(theme::see_through(theme::p().panel)).inner_margin(Margin::symmetric(16, 8)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| {
+        egui::Panel::top("top").frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(16, 8)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(44.0)));
                 ui.vertical(|ui| {
@@ -1967,7 +1967,7 @@ impl App {
                     }
                 });
             });
-        });
+        }));
     }
 
     /// Writes one theme key without [`App::after_write`]'s reload, which would drop the
@@ -2006,7 +2006,7 @@ impl App {
     }
 
     fn nav(&mut self, root: &mut egui::Ui) {
-        egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::see_through(theme::p().panel)).inner_margin(Margin::same(12))).show(root, |ui| {
+        egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(12))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             for (page, name) in nav_pages(code_mods_tab_enabled()) {
@@ -2036,13 +2036,13 @@ impl App {
                 launch::open_url(REPO);
             }
             });
-        });
+        }));
     }
 
     fn bottom_bar(&mut self, root: &mut egui::Ui, ctx: &egui::Context, running: bool) {
         let pad_y: i8 = 4;
         let h = self.bar_h.clamp(48.0, 160.0);
-        egui::Panel::bottom("bottom").exact_size(h).resizable(false).frame(Frame::new().fill(theme::see_through(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| {
+        egui::Panel::bottom("bottom").exact_size(h).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
             let (grip, grip_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
             if grip_resp.hovered() || grip_resp.dragged() {
@@ -2120,7 +2120,7 @@ impl App {
                     }
                 });
             });
-        });
+        }));
     }
 }
 
