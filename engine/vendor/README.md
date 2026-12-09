@@ -1679,8 +1679,9 @@ each part marked by a comment starting `NVForever`:
   the frame's 50 ms after the game's own), for at most `NVF_LIST_SCREEN_BUDGET` (3 s,
   `[design]`) of its time a screen, the rest under later screens; `nvf_list_screen_time_left`
   tells nvforever's `pipeline_gate` whether the screen still waits for it. `PipelineManifest`
-  gains `ready_to_build` and `inline_ms`. Before this the list was never built on macOS and
-  every pipeline first asked after a screen compiled during play: on a 9-travel Vegas route
+  gains `left_to_try` (the entries left to try, an upper bound on those ready; its doc says
+  what bounds the overcount) and `inline_ms`. Before this the list was never built on macOS
+  and every pipeline first asked after a screen compiled during play: on a 9-travel Vegas route
   with a cold Metal cache, 5.4 s of creates after the travel screens (one 2.7 s frame), none
   with the capped list [observed 2026-12-07/08, M5 Pro].
 
