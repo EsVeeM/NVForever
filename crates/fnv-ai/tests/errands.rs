@@ -642,6 +642,22 @@ fn a_flee_package_with_a_location_runs_there_and_one_with_no_threat_stands() {
     assert_eq!(s.ai.agents[&FormId(R_CALM)].activity, Activity::There);
 }
 
+#[test]
+fn use_item_at_takes_the_furniture_nearest_its_location_not_the_actor() {
+    // The package's location is the first chair (1000, 1000); the far chair (1100, 1000)
+    // is in its area too. Coming from the far side the actor is nearer the far chair,
+    // and still takes the one at the location (#6936: The King and his suite chair).
+    let f = fixture();
+    let mut s = sim(&f, &[R_SITTER]);
+    let from = [1500.0, 1000.0, 0.0];
+    s.put(R_SITTER, from);
+    s.ai.agents.get_mut(&FormId(R_SITTER)).unwrap().walker.feet = from;
+    s.run(15.0);
+    let actor = FormId(R_SITTER);
+    assert_eq!(s.ai.agents[&actor].using, Some(FormId(R_CHAIR)), "{:?}", s.events(R_SITTER));
+    assert!(s.goal_met(R_SITTER));
+}
+
 // ---- furniture eligibility (issue #1522) --------------------------------------------
 
 /// The actors of these tests fit the second chair's base only.

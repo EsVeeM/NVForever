@@ -2067,6 +2067,8 @@ fn drops_land_ahead_of_and_above_the_holder() {
     let pos = w.peek(r).unwrap().pos;
     assert!((pos[0] - (10.0 + DROP_AHEAD)).abs() < 1e-3 && (pos[1] - 20.0).abs() < 1e-3, "{pos:?}");
     assert_eq!(pos[2], 30.0 + DROP_ABOVE);
+    // Where it was dropped from: the holder at the item's height (#6804).
+    assert_eq!(w.peek(r).unwrap().dropped_from, Some([10.0, 20.0, 30.0 + DROP_ABOVE]));
 }
 
 #[test]

@@ -84,6 +84,12 @@ pub struct PhysState {
     pub stepper: Stepper,
     /// The player's character, once placed.
     pub player: Option<Character>,
+    /// Where the game's own placement last put the player in this space: the start's or
+    /// the save's position once its cells are in (`crate::player`'s `place_initial`), a
+    /// travel's arrival ([`travel`]) or a seamless crossing's ([`PhysState::swap_place`]).
+    /// `None` until then: the character's position may still be a default, and the
+    /// fall-through rule waits for it (#6805).
+    pub placed_at: Option<[f32; 3]>,
     /// Characters of actors another system walks (`nvforever`'s residents), by
     /// reference: each is moved by its velocity at every fixed step, with the player.
     pub npcs: BTreeMap<u32, NpcBody>,
@@ -256,6 +262,7 @@ impl PhysState {
     fn with_world(world: PhysWorld) -> PhysState {
         PhysState {
             travel_serial: 0,
+            placed_at: None,
             world,
             stepper: Stepper::default(),
             player: None,
@@ -507,6 +514,11 @@ pub struct CreatedBody {
 /// lifted onto it ([`PhysState::lift_onto_support`]), game units [design: twice the
 /// terrain's shell].
 pub const LIFT_ONTO_SUPPORT_MOST: f32 = 7.0;
+
+/// How far a dropped item's box is kept from a wall between it and where it was dropped
+/// from ([`PhysState::pull_back_from_wall`]), game units [design, #6804: past a mesh's
+/// contact shell].
+pub const DROP_WALL_CLEARANCE: f32 = 2.0;
 
 /// Seconds after its collision was added at which a moving dynamic created reference's
 /// pose is logged, so a log shows where it went.
@@ -1739,12 +1751,58 @@ impl PhysState {
             joined.map_or_else(String::new, |(n, _)| format!(": the model's {n} dynamic bodies joined into one"))
         );
         if dynamic {
+            if let Some(from) = s.dropped_from {
+                self.pull_back_from_wall(id, from);
+            }
             self.lift_onto_support(id);
             self.lift_out_of_terrain(id);
         }
         let added_at = self.world.stepped_secs();
         self.created.insert(id, CreatedBody { local, dynamic, start: s.pos, added_at, settled: false, marks: 0, rested_at: None, sank: false });
         self.bump_ref_cell_or_created();
+        true
+    }
+
+    /// A dropped item still where the drop put it ([`fnv_sim::world::RefState::dropped_from`]) is
+    /// pulled back towards the point it was dropped from when something fixed stands
+    /// between them or within its own reach beyond its middle, until its box clears that
+    /// by [`DROP_WALL_CLEARANCE`] (at most back to that point). A drop goes
+    /// `fnv_sim::world::DROP_AHEAD` in front of its holder with no look at what is there,
+    /// so a holder facing a wall put the item into the wall or behind it, and an interior
+    /// has nothing under the far side of its walls: the item fell out of the world, was
+    /// put back there and fell again [observed: smoke interior-drop-against-wall,
+    /// BisonSteve01, before this; players' logs, #6804]. The ray runs level at the
+    /// item's middle height, ignoring actors, loose bodies and the layers a character
+    /// passes through. Whether it moved.
+    pub(crate) fn pull_back_from_wall(&mut self, id: u32, from: [f32; 3]) -> bool {
+        let Some((lo, hi)) = self.world.ref_collision_box(id) else { return false };
+        let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        let (dx, dy) = (mid[0] - from[0], mid[1] - from[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.01 {
+            return false;
+        }
+        let dir = [dx / len, dy / len, 0.0];
+        // How far the box reaches past its middle along the way.
+        let reach = ((hi[0] - lo[0]) * dir[0].abs() + (hi[1] - lo[1]) * dir[1].abs()) / 2.0;
+        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+        let Some(hit) = self.ray([from[0], from[1], mid[2]], dir, len + reach + DROP_WALL_CLEARANCE, filter) else { return false };
+        let to = (hit.distance - hit.shell - DROP_WALL_CLEARANCE - reach).clamp(0.0, len);
+        let back = len - to;
+        if back < 0.01 {
+            return false;
+        }
+        self.world.shift_ref(id, [-dir[0] * back, -dir[1] * back, 0.0]);
+        info!(
+            "collision of dropped 0x{id:08X} pulled back {back:.1} units towards where it was dropped from ({:.1}, {:.1}): {} stands {:.1} units along the way, at ({:.1}, {:.1}, {:.1})",
+            from[0],
+            from[1],
+            trace::owner_name(Some(hit.owner)),
+            hit.distance,
+            hit.point[0],
+            hit.point[1],
+            hit.point[2]
+        );
         true
     }
 
@@ -1812,6 +1870,8 @@ impl PhysState {
             if dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4 {
                 s.pos = pos;
                 s.rot = ref_angles(&rot);
+                // Moved from where the drop put it: its way from the holder was checked.
+                s.dropped_from = None;
                 // Outdoors the reference is in the grid cell containing it (as an actor
                 // is after a teleport into a worldspace [observed, simulation.md §5]).
                 let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
@@ -2185,6 +2245,8 @@ impl PhysState {
             None => {
                 let mut ch = self.world.add_character(0, CharacterParams::default(), at);
                 ch.hold_when_stuck_same_input = true;
+                // Freed when pinned by the feet under an overhanging edge (#6935).
+                ch.free_when_pinned = true;
                 self.player = Some(ch);
             }
         }
@@ -2221,6 +2283,8 @@ impl PhysState {
             None => {
                 let mut ch = self.world.add_character(0, params, a.feet);
                 ch.hold_when_stuck_same_input = true;
+                // Freed when pinned by the feet under an overhanging edge (#6935).
+                ch.free_when_pinned = true;
                 self.player = Some(ch);
             }
         }
@@ -2376,6 +2440,7 @@ impl PhysState {
             None => "put down by the arrival rule, no floor found".to_string(),
         };
         self.stepper = clock;
+        self.placed_at = self.player.as_ref().map(|c| c.feet);
         for id in staged.npcs.keys().copied().collect::<Vec<_>>() {
             staged.remove_npc(id);
         }
@@ -2543,6 +2608,7 @@ fn travel(
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
     player.feet = feet;
     player.placed = Some(feet);
+    phys.placed_at = Some(feet);
     phys.travel_serial = phys.travel_serial.wrapping_add(1);
     player.heading = t.heading_deg.to_radians();
     if let Some(p) = t.pitch_deg {

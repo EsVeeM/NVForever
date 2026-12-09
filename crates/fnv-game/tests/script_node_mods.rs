@@ -541,7 +541,6 @@ end) 0 4
         ];
         g.scene.set_identified_model_for(player, ModelView::FirstPerson, 101, east_nodes);
         g.tick();
-        g.senses.reticle = Some(Reticle { start: [0.0, 0.0, 118.0], dir: [1.0, 0.0, 0.0], hit: Some(50.0), limb: None });
         let east_corner = |from: [f32; 3], to: [f32; 3], _kind: CastKind| -> Option<Hit> {
             let dx = to[0] - from[0];
             if dx > 1e-4 && from[0] < 50.0 && to[0] >= 50.0 {
@@ -555,6 +554,28 @@ end) 0 4
             }
             None
         };
+
+        // Part 2a — Regression (#5468): aiming at open sky (hit: None) must NOT trigger contextual
+        // lean because `(GetReticleRange 19 300)` returns the 300-unit sky endpoint distance
+        // (>= 130), not -1.
+        g.senses.reticle = Some(Reticle { start: [0.0, 0.0, 118.0], dir: [0.0, 0.0, 1.0], hit: None, limb: None });
+        with_caster(&east_corner, || {
+            g.input.held.insert(257);
+            for _ in 0..10 {
+                g.tick();
+            }
+            g.input.held.remove(&257);
+            g.tick();
+        });
+        assert_eq!(query(g, "SetFunctionValue (OwnedRefA.AuxVarGetFlt \"*L_CtxSide\")"), XVal::Num(0.0), "open sky must not engage contextual lean");
+        assert_eq!(query(g, "SetFunctionValue (OwnedRefA.AuxVarGetFlt \"*L_Side\")"), XVal::Num(0.0), "open sky must stay upright");
+        let cam_sky = g.scene.node_for_model(player, ModelView::FirstPerson, "LeanCam").unwrap();
+        let lkn_sky = g.scene.node_for_model(player, ModelView::FirstPerson, "LeanLkn").unwrap();
+        assert!(cam_sky.rotation[1].abs() < 1e-4, "open sky must keep zero roll: {:?}", cam_sky.rotation);
+        assert!(lkn_sky.translation[0].abs() < 1e-4, "open sky must keep zero sidestep: {:?}", lkn_sky.translation);
+
+        // Part 2b — Aiming at close East cover (< 130) engages contextual right lean.
+        g.senses.reticle = Some(Reticle { start: [0.0, 0.0, 118.0], dir: [1.0, 0.0, 0.0], hit: Some(50.0), limb: None });
         with_caster(&east_corner, || {
             // Aim (Control 6 via mouse 257): B42LB checks +18 (right/South, y = -18 -> East ray
             // misses wall -> dist = 300 > 150) and triggers contextual right lean (*L_Side = -1).
