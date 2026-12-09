@@ -197,7 +197,7 @@ const DELAY: f32 = 0.1;
 /// After a leash trip, the next waits this long (the trip's loading screen comes first).
 const LEASH_EVERY: f32 = 5.0;
 /// The puppets' references: plugin index FE, which no FNV load order uses.
-const PUPPET_REF: u32 = 0xFE00_C000;
+const PUPPET_REF: u32 = nvf_play::coop_downed::PUPPET_BASE;
 /// The record a player is drawn from: the player's own, as this game draws its own body
 /// (`player_body.rs`).
 const PLAYER_BASE: u32 = FormId::PLAYER_BASE.0;
@@ -623,7 +623,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, scene::slide_spot.in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
             .add_systems(Update, scene::end_own_held_idle)
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
-            .add_systems(Last, leave::host_ends)
+            .add_systems(Last, (leave::host_ends, leave::guest_exit_hold))
             .init_resource::<LitPuppets>()
             .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
             .add_systems(Update, (progress::progress, story::share_story).chain().after(take_events));
@@ -1196,6 +1196,9 @@ fn host_progress_rules(mut coop: ResMut<Coop>) {
     }
 }
 
+/// The lobby screen's view of the player's progress: the shared story, the script runtime and the solo save base.
+type LobbyProgressParams<'a> = (Option<Res<'a, nvf_play::coop_progress::CoopProgress>>, Option<Res<'a, nvf_play::script::ScriptState>>, Option<Res<'a, nvf_play::save::SoloBase>>);
+
 /// The lobby screens' asks, and what they show.
 #[allow(clippy::too_many_arguments)]
 fn lobby(
@@ -1203,12 +1206,12 @@ fn lobby(
     mut coop: ResMut<Coop>,
     mut asks: MessageReader<LobbyRequest>,
     mut state: ResMut<LobbyState>,
-    switch: Res<CoopSwitch>,
-    split: Option<Res<nvf_play::split_screen::SplitScreen>>,
-    (progress, script): (Option<Res<nvf_play::coop_progress::CoopProgress>>, Option<Res<nvf_play::script::ScriptState>>),
+    (switch, split): (Res<CoopSwitch>, Option<Res<nvf_play::split_screen::SplitScreen>>),
+    (progress, script, solo): LobbyProgressParams,
     (main_menu, mut loads): (Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<nvf_play::save::LoadRequest>),
 ) {
     let now = time.elapsed_secs();
+    let real_now = time.elapsed_secs_f64();
     let coop = &mut *coop;
     for ask in asks.read() {
         match ask {
@@ -1255,6 +1258,14 @@ fn lobby(
                 info!("co-op: lobby closed");
             }
             LobbyRequest::Close => {}
+            // A guest in the host's world autosaves its own game first and goes back to it
+            // (`leave::guest_leaves`): what it earned beside the host is in that save.
+            LobbyRequest::Leave if coop.is_guest() && solo.as_deref().is_some_and(|s| s.0.is_some()) => {
+                if matches!(coop.leaving, leave::Leaving::No) {
+                    info!("co-op: leaving the lobby: autosaving this player's own game first");
+                    coop.leaving = leave::Leaving::Left { since: real_now, asked: false };
+                }
+            }
             LobbyRequest::Leave if coop.is_guest() => {
                 coop.stop_joining();
                 info!("co-op: left the lobby");
@@ -1949,10 +1960,26 @@ fn space_of(place: Place) -> u32 {
     }
 }
 
+/// The host's log line for a guest's hit it refused: who, what it was said to hit and with
+/// what, the damage and why, and that the guest's own game has already shown the hit (the
+/// wire has no reply to tell it, so nothing on the guest says it did not count).
+fn refused_hit_line(id: u8, hit: &net::HitView, why: &str) -> String {
+    format!("co-op: HIT REFUSED: player {}'s hit on {:08X} (weapon {:08X}, {:.1} damage) was not applied: {why}; the guest saw it land", id + 1, hit.target, hit.weapon, hit.dealt)
+}
+
 /// A guest's message the host's checks refused (module notes of [`checks`]): counted,
 /// and logged at most once a second per reason.
 fn refused(coop: &mut Coop, id: u8, why: &'static str, now: f32) {
     refused_by(&mut coop.checks, id, why, now);
+}
+
+/// A guest's hit the host refused: counted as [`refused`] does, and logged as a HIT REFUSED
+/// warning through the same once-a-second gate per reason (in place of the general line).
+fn refused_hit(coop: &mut Coop, id: u8, hit: &net::HitView, why: &'static str, now: f32) {
+    coop.checks.bad.push(id);
+    if coop.checks.refuse(why, now) {
+        warn!("{} ({} refused in all)", refused_hit_line(id, hit, why), coop.checks.total());
+    }
 }
 
 /// [`refused`] with only the checks' record at hand (`replication`). The guest is marked
@@ -2219,8 +2246,7 @@ fn take_events(
                     _ => Err(nvf_coop::world::why::NO_STATE),
                 };
                 if let Err(why) = verdict {
-                    info!("co-op: player {}'s hit on {} for {:.1} refused: {why}", id + 1, h.target, h.dealt);
-                    refused(coop, id, why, now);
+                    refused_hit(coop, id, &hit_view(&h), why, now);
                     continue;
                 }
                 if let Some(sim) = sim.as_deref() {
@@ -2620,10 +2646,18 @@ fn stand_ins(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     (mut stats, main_menu, mut peer_actors, mut meltdown): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<ResMut<nvf_play::coop_downed::CoopPeerActors>>, Option<ResMut<nvf_play::coop_downed::CoopMeltdown>>),
+    mut seat: Option<ResMut<nvf_play::coop_downed::CoopSeat>>,
 ) {
-    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let coop = &mut *coop;
     let host = coop.link.as_ref().is_some_and(|l| l.is_host());
+    // This game's seat, for what only the host's world makes (`nvf_play::combat`'s death drops).
+    if let Some(seat) = seat.as_deref_mut() {
+        let want = nvf_play::coop_downed::CoopSeat { host, guest: coop.link.as_ref().is_some_and(|l| !l.is_host()) };
+        if *seat != want {
+            *seat = want;
+        }
+    }
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let kept: HashSet<FormId> = if host { coop.peers.values().filter_map(|p| p.actor).collect() } else { HashSet::new() };
     for r in rt.game.coop_actors.keys().copied().collect::<Vec<_>>() {
         if !kept.contains(&r) {
@@ -4710,6 +4744,31 @@ mod tests {
         lost.samples.push_back((0.1, at(40.0)));
         lost.lost = true;
         assert!(!lost.pose(0.05).unwrap().3, "a player the link lost does not run on");
+    }
+
+    /// A refused hit is logged with who, what, how much and why.
+    #[test]
+    fn a_refused_hit_says_who_what_and_why() {
+        let hit = net::HitView { target: 0x00AB_C104, dealt: 12.5, weapon: 0x0E37, location: 1, critical: false, limb: None };
+        let line = refused_hit_line(1, &hit, "out of reach");
+        for part in ["HIT REFUSED", "player 2", "00ABC104", "00000E37", "12.5", "out of reach", "not applied"] {
+            assert!(line.contains(part), "{part} in {line}");
+        }
+    }
+
+    /// A refused hit is logged once a second per reason, as every refusal is, and still counted.
+    #[test]
+    fn refused_hits_are_counted_and_their_log_is_gated_per_reason() {
+        let mut coop = Coop::new("Host".into());
+        let hit = net::HitView { target: 1, dealt: 1.0, weapon: 2, location: 1, critical: false, limb: None };
+        for i in 0..5 {
+            refused_hit(&mut coop, 1, &hit, "out of reach", i as f32 * 0.1);
+        }
+        assert_eq!(coop.checks.total(), 5);
+        assert_eq!(coop.checks.bad.len(), 5);
+        // Past a second the same reason logs again.
+        assert!(coop.checks.refuse("out of reach", 1.6));
+        assert!(!coop.checks.refuse("out of reach", 1.7));
     }
 
     /// The puppets whose players have their Pip-Boy up are the ones whose arms are raised:

@@ -39,6 +39,7 @@ impl Plugin for NifMirrorPlugin {
             (
                 crate::camera_overlay::sync,
                 crate::nif_attachments::produce,
+                attach_model_nodes,
                 mirror,
             )
                 .chain()
@@ -110,6 +111,10 @@ struct Memory {
     /// transforms/hierarchy/visibility did not change skip `compute_node_bounds` and
     /// `Vec<SceneNode>` rebuilding [design].
     published_models: HashMap<(u32, ModelView), PublishedModelKey>,
+    /// The nodes marked [`ScriptHeldNode`] as of the last frame, and those found holding a
+    /// turn or a place this frame (gathered, then swapped in).
+    held_nodes: HashSet<Entity>,
+    held_nodes_now: HashSet<Entity>,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -181,6 +186,33 @@ fn file_tree(data: &GameData, model: &str) -> Vec<FileNode> {
         stack.extend(o.children.iter().rev().map(|&c| (c, Some(at))));
     }
     out
+}
+
+/// The node trees of the model files AttachModel attaches, read for the scene mirror
+/// (`SceneMirror::wanted_models`), so a script reads an attached model's nodes in the
+/// statement after its AttachModel (#5922): names, parents and local transforms as the
+/// file holds them, a few files a frame [design].
+fn attach_model_nodes(mut script: Option<ResMut<ScriptState>>, data: Option<Res<GameData>>) {
+    let (Some(rt), Some(data)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), data) else { return };
+    for model in rt.game.scene.wanted_models().into_iter().take(4) {
+        let nodes = file_tree(&data, &model)
+            .into_iter()
+            .map(|f| {
+                let (z, y, x) = f.rotation.to_euler(EulerRot::ZYX);
+                SceneNode {
+                    name: f.name,
+                    parent: f.parent,
+                    translation: f.translation.to_array(),
+                    rotation: [x.to_degrees(), y.to_degrees(), z.to_degrees()],
+                    scale: f.scale,
+                    flags: 0,
+                    material: None,
+                    info: None,
+                }
+            })
+            .collect();
+        rt.game.scene.set_model_nodes(&model, nodes);
+    }
 }
 
 /// A shape's alpha (flags, threshold) and stencil (flags, reference, mask) properties.
@@ -536,6 +568,14 @@ pub(crate) struct InsertedNode;
 /// only walks live ECS transforms on sighting chains that scripts actually edited [design].
 #[derive(Component)]
 pub(crate) struct ScriptTransformedNode;
+
+/// Marks a node a script holds a turn or a place on (SetNifBlockRotation,
+/// SetNifBlockTranslation: the mirror's bound holds) for as long as the hold lives, so other
+/// systems can ask it of a node: the third-person body motion stands down while a script
+/// turns or moves the player's spine, neck or head, or a node above them
+/// (`player_body::script_moves_body`) [design].
+#[derive(Component)]
+pub(crate) struct ScriptHeldNode;
 
 pub(crate) type NodeQuery<'w, 's> = Query<'w, 's, (Option<&'static Name>, &'static mut Transform, Option<&'static Children>, Has<NifHidden>, Has<RenamedNifNode>, Option<&'static crate::nif_attachments::AttachedNode>)>;
 
@@ -1154,6 +1194,8 @@ fn mirror_game_impl(
         flat_published,
         bounds_scratch,
         published_models,
+        held_nodes,
+        held_nodes_now,
     } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
@@ -1520,8 +1562,20 @@ fn mirror_game_impl(
         let rig = index.rig_names(r, view);
         let Some(entity) = bound_entity(root, identity, &nodes, &rig) else { return false };
         apply_value(entity, value.value, &mut nodes, &mut commands);
+        if value.value.translation.is_some() || value.value.rotation.is_some() {
+            held_nodes_now.insert(entity);
+        }
         true
     });
+    // Mark the nodes a turn or a place is held on, writing only the changes.
+    for &e in held_nodes_now.difference(held_nodes) {
+        commands.entity(e).try_insert(ScriptHeldNode);
+    }
+    for &e in held_nodes.difference(held_nodes_now) {
+        commands.entity(e).try_remove::<ScriptHeldNode>();
+    }
+    std::mem::swap(held_nodes, held_nodes_now);
+    held_nodes_now.clear();
     attachment_materials.retain(|e, _| {
         let alive = nodes.get(*e).is_ok_and(|n| n.5.is_some());
         if !alive { owned.remove(e); }

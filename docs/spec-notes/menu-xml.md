@@ -419,6 +419,26 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
 - [design] `menu` and `hotrect` contribute layout to children but emit no drawing item;
   hotrect input is T8 (§3.2). `rect`, `image`, `text`, `nif`, `radial` and `window` retain
   distinct kinds; producing a layout item does not implement model or radial drawing.
+  [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, `GSDocMitchellHouse`, `1280x720`
+  windowed, `xNVSE 6.4.9`, `JIP LN 57.30`, `JohnnyGuitar 5.28`, no mods besides the
+  script extenders; committed probe `tools/capture/hotrect_fill_probe.py`: extracted
+  `menus/main/hud_main_menu.xml` from `Fallout - Misc.bsa` with `fnvtool bsa extract`
+  into a separate staging copy never treated as the real install, appended the three
+  made-up sibling probe tiles (`P6791_HotLeaf` `<hotrect>`, `P6791_ImgCtrl` `<image>`,
+  `P6791_RectCtrl` `<rect>`) via `hotrect_fill_probe.py stage`, captured the `1280x720`
+  windowed frame, and counted exact magenta `(255, 0, 255)` non-black pixels over each
+  tile's bounding box via `hotrect_fill_probe.py measure`]
+  A leaf non-target `<hotrect>` with explicit `<red>255</red><green>0</green><blue>255</blue><alpha>255</alpha>`
+  and no `<filename>` draws a solid magenta quad: `hotrect_fill_probe.py measure`
+  reported `P6791_HotLeaf: non_black=4256/4256 magenta=3996/4256`, matching the sibling
+  `<image>` control (`P6791_ImgCtrl: non_black=4256/4256 magenta=3996/4256`), whereas the
+  sibling `<rect>` control drew `P6791_RectCtrl: non_black=0/4294 magenta=0/4294`. [observed: `fnvtool bsa extract` scan of all 121 vanilla
+  `menus/**/*.xml` files (253 `<hotrect>` tiles) in `Fallout - Misc.bsa`] Only one
+  vanilla leaf non-target `<hotrect>` (`menus/options/main_menu.xml`, `noblend1`, with
+  `alpha` 0) matches the explicit-fill condition (explicit `<alpha>`, no `<filename>`,
+  no live children, non-target, plus `<systemcolor>`, explicit `<red>`/`<green>`/`<blue>`,
+  or `<brightness>0</brightness>`), so zero visible vanilla `<hotrect>` tiles are newly
+  painted [design, #6785].
 - [design] Image `filename` is passed through (empty if absent); `texatlas` is retained
   as a raw value for later atlas resolution using interface.rs's existing `.tai` reader.
   [hypothesis] Missing `zoom` means 100 percent. [design] Explicit `zoom`, `tile`,
@@ -534,7 +554,9 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   no colour above it, white].
   `&hudmain;` is the HUD's colour (`interface::hud_rgb`, the settings'), `&pipboy;` the
   Pip-Boy's, `&nosystemcolor;` and `&uselocalcolor;` the tile's own, other names and
-  unknown non-zero numbers the HUD's [hypothesis]; numeric 1/2 map to hudmain/hudalt
+  unknown non-zero numbers the HUD's [hypothesis]; numeric 3 is a fixed green
+  (33, 231, 121) and 5 a fixed amber (255, 182, 66), whatever the HUD and Pip-Boy colours
+  [observed: the swatches below; #6926]; numeric 1/2 map to hudmain/hudalt
   [observed: private job hud_jip file_0032; hud_hardcore2 hc4-hc5], and numeric 4 maps to
   `interface::pipboy_rgb` [observed: `FalloutNV.exe 1.4.0.525`, 2026-12-08,
   `GSDocMitchellHouse`, `1280x720` windowed, `xNVSE 6.4.9`, `JIP LN 57.30`,
@@ -546,8 +568,7 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   `uHUDColor=0xC7FFA5FF` / `uPipboyColor=0xC5FFFFFF` gave `0`: `(255, 255, 255)`, `1`:
   `(199, 255, 165)` (tracks `uHUDColor`), `2`: `(255, 67, 42)`, `3`: `(33, 231, 121)`
   (fixed green), `4`: `(197, 255, 255)` (independently tracks `uPipboyColor`), `5`:
-  `(255, 182, 66)` (fixed amber, not following `uHUDColor`); `3` and `5` remain follow-up
-  work while `4` is mapped here]. `&hudalt;` is 255 67 42 [observed: Fallout_default.ini
+  `(255, 182, 66)` (fixed amber, not following `uHUDColor`)]. `&hudalt;` is 255 67 42 [observed: Fallout_default.ini
   `iSystemColorHUDAlt*`, radiation.md §6]. `brightness` (clamped to 0–255) scales the
   colour, `alpha` (§3.1.1's product) is its opacity.
 - [hypothesis] Stacking: the pieces draw in order of their summed `depth`, ties in
@@ -646,13 +667,27 @@ stands unchanged: every picture stretched, the shared atlas only.
   lacks is looked up in the shared index, then as its own file.
 - [design] `clips` as §3.1.2, a clipping node, and `clipwindow` where §3.1.1 reads it;
   the HUD's own clip tiles (`compass_icon`) clip their children only.
-- [hypothesis, T12e] A text's `zoom` scales neither its glyphs nor its laid-out box: the
-  Hardcore words read zoom 75 [observed: private job hud_hardcore2 hc0-hc11] and their
-  tiles' widths are font 7's at 100 (45 for "H20", as `HitPoints`' "HP" 30) [observed:
-  the capture, the font file], and on the original's screen they are as tall as "HP"
-  (17 pixels at 720 lines) [observed: hud_compare needs_limbs, hud.md §13]. T12b scaled
-  both by zoom/100 [hypothesis, corrected T12e]. The trait is kept as read
-  (`layout::Text::zoom`).
+- [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 + JohnnyGuitar 5.28,
+  2026-12-08, `GSDocMitchellHouse`, pure vanilla `FalloutNV.esm`, isolated staging copy
+  prepared via `fnvtool bsa extract` and `tools/capture/text_metrics_probe.py`] An empty
+  `<text>` tile reports the same layout `width` and `height` as a single space / one-line
+  text in that font, and `<zoom>` leaves `GetUIFloat` `width` and `height` unchanged:
+  - `P6856_EmptyText` (`<string></string>`, `<font>3</font>`): `w=14.000000 h=31.000000 zoom=-999.000000`,
+    matching `P6856_FullText` (`<string>A</string>`, `<font>3</font>`): `w=14.000000 h=31.000000 zoom=-999.000000`;
+    `menus::write_text_sizes_of` therefore delegates every `<text>` tile (empty or non-empty)
+    to `draw::measure_written` rather than special-casing `MM_Title` alone.
+  - `P6856_Zoom50`, `P6856_Zoom100`, `P6856_Zoom200` (`ZOOMTEST`, `<font>3</font>`, `<zoom>`
+    50 / 100 / 200): all report identical unscaled layout bounds `w=113.000000 h=31.000000`
+    (`zoom=50.000000`, `100.000000`, `200.000000`). Visual glyph pixel scaling under
+    `<zoom>` was not captured visually and remains unverified.
+  Earlier observations in the same direction: the empty `MM_Title` (font 6) read `14 x 38`
+  in `hud_menus` (2026-10-31), empty MCM rows read `14` in §10.2, and Hardcore HUD words
+  with `zoom` 75 read font 7's unscaled width (45 for `"H20"`) and matched `"HP"` in height
+  at 720 lines [observed: private job `hud_hardcore2` hc0-hc11, `hud_compare` `needs_limbs`,
+  hud.md §13]. T12b scaled both by `zoom / 100` [hypothesis, corrected T12e]. The trait is
+  kept as read (`layout::Text::zoom`). Note: the HUD's separate mod-width pass
+  (`tiles::draw::FontKit::write_mod_widths`) retains its own `#5471`/`#5803` `[design]`
+  zero-on-empty rule (hud.md §14.10).
 - [design] The compass strip is the one picture moved by code with no trait (hud.md
   §14.4): `HUDMainMenu/HitPoints/compass_window`'s picture is drawn twice side by side
   and moved by the heading as the hand-built HUD moves its own (1024 units a turn, the
@@ -989,13 +1024,26 @@ pages]
   the expression and write literal text.
 - [design] A script's numeric read of an omitted `visible` trait defaults to `1`
   on a single complete tile match in an eligible menu, including template clones,
-  and a single script setter can materialize that slot. The lifetime check
-  requires a closable menu to be logically open even when its tiles stay
-  resident (such as Pip-Boy tabs), while `HUDMainMenu` remains eligible
-  throughout the run. Authored `visible` traits take precedence, including for
-  existing-slot reads and writes during a close callback. Bulk setters operate
-  only on existing slots, and template declarations and the three pseudo-tiles
-  have no default.
+  and a single script setter can materialize that slot. For menu roots and
+  during synchronous `OnMenuClose` callbacks, the lifetime check requires a
+  closable menu to be logically open even when its tiles stay resident (such as
+  Pip-Boy tabs), while `HUDMainMenu` remains eligible throughout the run.
+  Authored `visible` traits take precedence, including for existing-slot reads
+  and writes during a close callback. Bulk setters operate only on existing
+  slots, and template declarations and the three pseudo-tiles have no default.
+- [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
+  + JohnnyGuitarNVSE 528, 2026-12-08, `GSDocMitchellHouse`, `FalloutNV.esm` only,
+  isolated staging copy, `tools/capture/nvse/catalogs/wave4_closed_resident_visible.json`:
+  closed non-resident `MessageMenu` root and children remain `-999.0` across `GetUIFloat` /
+  `SetUIFloat` / `SetUIFloatAlt`, while closed resident `InventoryMenu` omitted child
+  `IM_MainRect/IM_HeadlineRect/visible` reads `1.0` before any write and writes
+  `1.0 -> 0.0 -> 1.0`; design, #6747: keep menu roots and synchronous `OnMenuClose`
+  callbacks gated]
+  Outside a synchronous `OnMenuClose` callback, `GetUIFloat` / `GetUIFloatAlt`
+  read `1.0` and numeric `SetUIFloat` / `SetUIFloatAlt` materialize an omitted
+  `visible` trait on a non-root child tile of an always-loaded resident menu
+  while that menu is closed; menu roots and closed non-resident menus remain
+  gated by the open-menu check.
 - [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
   + JohnnyGuitarNVSE 528, 2026-12-08, `GSDocMitchellHouse`, `FalloutNV.esm` only,
   isolated staging copy, `tools/capture/nvse/catalogs/wave4_ui_string_omitted_traits.json`;
@@ -1048,8 +1096,11 @@ The original's update order is not known. NVForever's: every trait with operator
 worked out on load; after that, a trait is worked out again when a trait it read has
 changed since, until nothing changes (at most 32 passes; a loop of traits reading
 each other is reported) [design]. A value a script or the engine sets holds until
-something the trait's operators read changes [hypothesis: MCM and HUD mods set traits
-that also have operators; observer check §8 item 3].
+something the trait's operators read changes or the engine writes it again [hypothesis:
+MCM and HUD mods set traits that also have operators; observer check §8 item 3]. For
+`HUDMainMenu/Info`, `InfoWrap`, and `ReticleCenter`, engine-owned `x`/`y` layout traits
+are seeded once and written only when the computed layout changes (`hud.md` §14.3), so
+script relocations persist across steady frames [design].
 
 Vanilla, 2026-10-26: 3,529 tiles, 40,583 traits, 19,541 with operators, over the 49
 menus; every menu settles [observed: fnvtool ui menus; loading all 49 takes 0.4 s].
@@ -1695,10 +1746,20 @@ render's centre back from `_MapOriginX`/`_MapOriginY` to place the picture
 (`_PosXOffset = (_MapOriginX - _PlrX) * _WorldScale`, `_WorldScale = _MapScaleLocal /
 _Frustum`) and every icon. The picture spans `_FrustumSize` (`_Frustum` 2048 /
 `_MapScaleLocal`) game units each way, from a camera `_CameraOffset` (10,000) over the
-player. The mod's render-update handler writes `_PlrX`/`_PlrY`/`_PlrZ` and `_PlrDeg`.
+player. The mod's render-update handler writes `_PlrX`/`_PlrY`/`_PlrZ` and `_PlrDeg`. In
+the same file (`_MapMode`, `_ToggleUpdate`, `MapRender`/`WorldMap` `visible`,
+`_IconScaleMul`, and `_Render`), `_MapMode = 0` selects world-map mode and hides
+`MapRender`, while `_ToggleUpdate` copies `visible` on `ModernMinimap` and sits as an
+outermost `and` at the end of `_Render` (after `_ForceUpdate` and the `MapRender` offset
+checks), so `_ToggleUpdate = 0` suppresses `_Render` even when `_ForceUpdate` is non-zero
+or `_MapOriginX` is `-999999`.
 
 NVForever [design] (`nvf_play::tiles::modern_minimap`, `nvforever::minimap_render`): while
-`_Render` reads true, a camera straight down over `_PlrX`/`_PlrY` renders the picture,
+`_Render` reads true, `_MapMode` is absent or non-zero, and `_ToggleUpdate` is absent or
+non-zero (defaulting absent traits to enabled so minimal XML and tests are unchanged), and
+while `waiting_for_initial_pose` does not see an uninitialized `(0, 0, 0)` centre with the
+live player more than 1 unit away from the origin, a camera straight down over
+`_PlrX`/`_PlrY` renders the picture,
 given to `MapRender` as the runtime picture `nvf:modern_minimap`, and the render's
 centre is written to `_MapOriginX`/`_MapOriginY`. The file's own tint (`systemcolor`,
 `brightness`) colours it. Engine design choices: the camera draws the world layer only

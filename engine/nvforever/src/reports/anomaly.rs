@@ -8,7 +8,7 @@
 //!
 //! | kind | when |
 //! |---|---|
-//! | `fell_out_of_world` | the engine put the player back after falling through the land or out of an interior (nvf-play player.rs) |
+//! | `fell_out_of_world` | the engine put the player back after falling through the land or out of an interior, or from the world origin to where the game put them (nvf-play player.rs) |
 //! | `object_fell_through` | the engine caught a dropped item (nvf-play phys.rs) or a corpse (ragdoll.rs) that sank through the land (#2753) |
 //! | `gpu_error` | a GPU error stopped the game: out of GPU memory, a lost device (crash.rs `render_error`) |
 //! | `path_failure` | an actor cannot reach the place of its package (residents.rs) |
@@ -222,6 +222,10 @@ pub fn classify(level: &str, msg: &str) -> Option<Found> {
     }
     if warn && msg.starts_with("player fell out of interior") {
         return Some(Found::Now("fell_out_of_world", json!({ "space": "interior", "line": cut(msg) })));
+    }
+    // The player found at the world origin, not where the game put them (#6805).
+    if warn && msg.starts_with("player stood at the world origin") {
+        return Some(Found::Now("fell_out_of_world", json!({ "space": "origin", "line": cut(msg) })));
     }
     if warn && msg.starts_with("dropped 0x") && msg.contains(" fell through the world") {
         return Some(Found::Now("object_fell_through", json!({ "what": "dropped item", "line": cut(msg) })));
@@ -455,6 +459,7 @@ mod tests {
     fn the_engines_own_lines_become_anomalies() {
         assert_eq!(kind("WARN", "player fell through at (1, 2, -900), terrain z 100: back on the ground"), Some("fell_out_of_world"));
         assert_eq!(kind("WARN", "player fell out of interior 00106185 at (1, 2, 3), lowest collision z -40: back to where they last stood"), Some("fell_out_of_world"));
+        assert_eq!(kind("WARN", "player stood at the world origin (0, 0, 2), terrain z 7256, not where the game put them: back to (-68375, 4800, 8650.0)"), Some("fell_out_of_world"));
         assert_eq!(kind("INFO", "ai [12.0] Sunny: cannot reach the place of 0012AB34: no path"), Some("path_failure"));
         assert_eq!(kind("WARN", "model not loaded: meshes\\x.nif: broken"), Some("missing_asset"));
         // #3045: whose file a missing model is, and the base game's own dangling names.

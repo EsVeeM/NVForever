@@ -160,6 +160,12 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "iHackingMaxWords, 20.000000"].
     ("iHackingMaxWords", Setting::Int(20)),
+    // The XP the second level needs: FalloutNV.esm has no iXPBase GMST [observed:
+    // docs/spec-notes/experience.md §3], yet the original reads 200 and takes
+    // `SetNumericGameSetting "iXPBase" 1000` (SetLevel 6 then sets XP 6500)
+    // [observed: observer batch o37 on #6977;
+    // documented: GECK wiki Experience Settings, default 200].
+    ("iXPBase", Setting::Int(200)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).

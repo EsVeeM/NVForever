@@ -1060,7 +1060,7 @@ impl App {
         // Before anything reads the mods folder: finish what an install cut off by a crash left.
         app.recover_installs();
         app.mods_split = split_from_ini(ini_get(&app.ini_text, LAUNCHER, "ModsSplit").as_deref());
-        app.bar_h = ini_get(&app.ini_text, LAUNCHER, "BottomBar").and_then(|s| s.parse::<f32>().ok()).unwrap_or(56.0).clamp(48.0, 160.0);
+        app.bar_h = ini_get(&app.ini_text, LAUNCHER, "BottomBar").and_then(|s| s.parse::<f32>().ok()).filter(|h| h.is_finite()).unwrap_or(56.0).clamp(48.0, 160.0);
         if app.page == Page::Mods {
             app.enter_mods();
         }
@@ -2338,6 +2338,38 @@ enum OwnClose {
     Ask { why: &'static str, other_open: bool },
     /// Closing when the last copy ends; `other_open` when another launcher already runs.
     Wait { other_open: bool },
+}
+
+/// `path` resolved as far as it exists: its nearest existing folder made canonical, with the
+/// rest of the path after it. `None` when the rest climbs out (`..`) or nothing of it exists.
+fn resolve_existing(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            if rest.iter().any(|c: &std::path::Component| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+                return None;
+            }
+            return Some(rest.iter().rev().fold(real, |p, c| p.join(c)));
+        }
+        rest.push(at.components().next_back()?);
+        at = at.parent()?;
+    }
+}
+
+/// Whether `path` is `root` or inside it, for refusing a write there. A path that does not
+/// exist yet is judged by its nearest existing folder; one that cannot be judged (the rest
+/// climbs out with `..`, or `root` cannot be resolved while the paths match as written)
+/// counts as inside, so the write is refused (#4589, STRCMP-003).
+fn dir_is_under(path: &Path, root: &Path) -> bool {
+    if root.as_os_str().is_empty() {
+        return false;
+    }
+    match (resolve_existing(path), root.canonicalize()) {
+        (Some(path), Ok(root)) => path == root || path.starts_with(&root),
+        (None, Ok(_)) => true,
+        (_, Err(_)) => path.starts_with(root),
+    }
 }
 
 /// `<dest>.part`: where a Downloads copy is written before it is renamed into place.
@@ -6068,7 +6100,9 @@ impl App {
         match (from, result) {
             (PlaceFrom::Wizard, Ok(name)) => {
                 if let Some(w) = self.wizard.take() {
-                    self.store_choices(&w);
+                    if let Err(e) = self.store_choices(&w) {
+                        eprintln!("launcher: the installer's choices were not kept: {e}");
+                    }
                     w.forget_images(ctx);
                     w.discard();
                 }
@@ -7179,13 +7213,7 @@ impl App {
     }
 
     fn dir_is_under(&self, path: &Path, root: &Path) -> bool {
-        if root.as_os_str().is_empty() {
-            return false;
-        }
-        match (path.canonicalize(), root.canonicalize()) {
-            (Ok(path), Ok(root)) => path == root || path.starts_with(&root),
-            _ => false,
-        }
+        dir_is_under(path, root)
     }
 
     /// True when `path` is the original game's documents folder, or inside it.
@@ -7510,15 +7538,12 @@ impl App {
         }
     }
 
+    /// Turns the selected mods on or off, in the list's order, so the same selection always
+    /// ends the same way (#4589).
     fn set_selected_mods(&mut self, on: bool) {
-        let names: Vec<String> = self.mod_selected.iter().cloned().collect();
-        if names.is_empty() {
-            return;
-        }
-        for name in names {
-            if let Some(index) = self.mod_rows.iter().position(|r| !r.separator && r.name == name) {
-                self.set_mod_on(index, on);
-            }
+        let indexes: Vec<usize> = self.mod_rows.iter().enumerate().filter(|(_, r)| !r.separator && self.mod_selected.contains(&r.name)).map(|(i, _)| i).collect();
+        for index in indexes {
+            self.set_mod_on(index, on);
         }
     }
 
@@ -7721,14 +7746,16 @@ impl App {
         }
     }
 
-    fn store_choices(&self, wizard: &crate::fomod::Wizard) {
+    /// Keeps the installer's choices in `mod-meta/<mod>/choices.txt`, for the next install of
+    /// the same mod. An error is only said in a line: the install itself is done (#4589).
+    fn store_choices(&self, wizard: &crate::fomod::Wizard) -> Result<(), String> {
         if Self::one_name(&wizard.folder_name).is_err() {
-            return;
+            return Ok(());
         }
-        let Some(home) = &self.home else { return };
+        let Some(home) = &self.home else { return Ok(()) };
         let dir = home.root.join("mod-meta").join(&wizard.folder_name);
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("choices.txt"), wizard.choices_text());
+        let path = dir.join("choices.txt");
+        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, wizard.choices_text())).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn mod_note_path(&self, name: &str) -> Option<PathBuf> {
@@ -9844,6 +9871,25 @@ mod tests {
         assert_eq!(only_in_off_folders(&home, &off, &on, elsewhere), HashSet::from(["oldonly.esp".to_string()]));
         // With nothing else serving them, every plugin of a folder that is off is unticked.
         assert_eq!(only_in_off_folders(&home, &off, &HashMap::new(), |_| false).len(), 4);
+    }
+
+    /// #4589 (STRCMP-003): a profile folder not made yet is judged by its nearest existing
+    /// folder, and one that climbs out with `..` counts as inside, so the write is refused.
+    #[test]
+    fn dir_is_under_judges_folders_not_made_yet() {
+        let dir = crate::fomod::make_temp().unwrap();
+        let game = dir.join("Game");
+        let elsewhere = dir.join("Home");
+        std::fs::create_dir_all(game.join("Data")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert!(dir_is_under(&game, &game));
+        assert!(dir_is_under(&game.join("Data"), &game));
+        assert!(dir_is_under(&game.join("new").join("profile"), &game), "not made yet, still inside");
+        assert!(!dir_is_under(&elsewhere.join("new").join("profile"), &game));
+        assert!(dir_is_under(&elsewhere.join("new").join("..").join("..").join("Game"), &game), "climbs out: refused");
+        assert!(!dir_is_under(&game, Path::new("")));
+        assert!(dir_is_under(&dir.join("Gone").join("x"), &dir.join("Gone")), "root missing: judged as written");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Review of #5315: a Downloads copy goes through `.part`, skips a kept file of the same

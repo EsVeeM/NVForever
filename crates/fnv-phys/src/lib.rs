@@ -59,7 +59,7 @@ pub mod world;
 
 pub use actors::{HitVolume, PartCapsule};
 pub use arrival::Arrival;
-pub use character::{Character, CharacterInput, CharacterParams, CharacterStep, Push, SpotRefused, secs_reached, STUCK_RETRY_SECS};
+pub use character::{Character, CharacterInput, CharacterParams, CharacterStep, Freed, Push, SpotRefused, secs_reached, PINNED_SECS, STUCK_RETRY_SECS};
 pub use convert::ConvertError;
 pub use drawn::DRAWN_JUMP;
 pub use grab::{Grip, GripOn, HoldParams};

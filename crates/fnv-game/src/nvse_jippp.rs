@@ -150,14 +150,19 @@ impl Game<'_> {
             if weapon_changed || !wanted.iter().any(|w| w.0 == *target && w.1 == *model) {
                 for &v in views {
                     self.scene.attachment_change(FormId::PLAYER_REF, v, target, model, 2);
+                    self.scene.detach_nodes_now(FormId::PLAYER_REF, v, model);
                 }
             }
         }
         for (target, model) in &wanted {
             if weapon_changed || !prev.iter().any(|p| p.0 == *target && p.1 == *model) {
+                self.scene.want_model(model);
                 for &v in views {
                     self.scene.attachment_change(FormId::PLAYER_REF, v, target, model, 3);
                 }
+            }
+            for &v in views {
+                self.scene.attach_nodes_now(FormId::PLAYER_REF, v, target, model);
             }
         }
         self.jippp.replayed_weapon = equipped_weapon;

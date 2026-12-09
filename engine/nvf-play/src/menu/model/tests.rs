@@ -485,6 +485,26 @@ fn mouse_select_then_click_again_moves_one() {
     assert_eq!(m.apply(&mut w, Command::Select(Side::Container, 99)), Applied::default());
 }
 
+/// #6940: a move made by clicking the selected row counts as one made with the keys, so
+/// the companion reviews his equipment when the menu closes (`close_menu`); a click that
+/// only selects a row does not.
+#[test]
+fn a_click_that_moves_an_item_counts_as_a_move() {
+    use crate::menu::command_moves_items;
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    assert!(!command_moves_items(&m, Command::Select(Side::Player, 3)));
+    m.apply(&mut w, Command::Select(Side::Player, 3));
+    assert!(command_moves_items(&m, Command::Select(Side::Player, 3)));
+    assert!(!command_moves_items(&m, Command::Select(Side::Player, 2)));
+    assert!(!command_moves_items(&m, Command::Select(Side::Container, 3)));
+    assert!(command_moves_items(&m, Command::One));
+    assert!(!command_moves_items(&m, Command::Down));
+    let a = m.apply(&mut w, Command::Select(Side::Player, 3));
+    assert!(a.changed);
+}
+
 #[test]
 fn selection_scrolls_into_view() {
     let f = fixture();
@@ -1769,6 +1789,20 @@ fn refresh_items_list_rebuilds_open_inventory_container_barter_preserves_selecti
         .unwrap();
     app.update();
     assert!(!app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game.refresh_items_list_pending());
+}
+
+#[test]
+fn a_merchant_trading_its_own_inventory_does_not_offer_what_it_has_equipped() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    // No merchant container: the stock is the merchant itself (#6941).
+    w.inventory_mut(FormId(BOX_REF)).unwrap().add(FormId(PISTOL), 1);
+    w.inventory_mut(FormId(BOX_REF)).unwrap().add(FormId(VEST), 1);
+    w.equip(FormId(BOX_REF), FormId(PISTOL)).unwrap();
+    let m = MenuModel::open_barter(&mut w, FormId(BOX_REF), FormId(BOX_REF), FormId(CAPS), 50.0, 0).unwrap();
+    let has = |item: u32| m.list(Side::Container).rows.iter().any(|r| r.item == FormId(item));
+    assert!(!has(PISTOL), "the weapon in its hands is not for sale");
+    assert!(has(VEST) && has(RIFLE), "what it only carries is");
 }
 
 #[test]

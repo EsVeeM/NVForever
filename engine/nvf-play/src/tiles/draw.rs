@@ -158,10 +158,13 @@ pub(crate) fn string_measure_with_fonts(
 }
 
 /// A text tile's size as the code writes it into a tile-drawn menu (T15a,
-/// `super::menus::write_text_sizes`): [`measure`], an empty string one space wide [observed:
-/// hud_menus capture 2026-10-31, the empty `MM_Title` (font 6) 14 x 38 at three sizes, font
-/// 6's space advancing 14 and its tallest glyph 38; hypothesis: the rule]. Only the message
-/// box's title is measured empty (`write_text_sizes` gives other empty texts 0 x 0).
+/// `super::menus::write_text_sizes`): [`measure`], an empty string one space wide and one
+/// line high for every `<text>` tile [observed: hud_menus capture 2026-10-31, the empty
+/// `MM_Title` (font 6) `14 x 38` at three sizes; Fallout: New Vegas 1.4.0.525 with
+/// xNVSE 6.4.9, JIP LN 57.30, and JohnnyGuitar 5.28, 2026-12-08, `GSDocMitchellHouse`,
+/// pure vanilla `FalloutNV.esm`, isolated staging copy, `tools/capture/text_metrics_probe.py`:
+/// `P6856_EmptyText` (font 3, empty string) `w=14.000000 h=31.000000`, matching
+/// `P6856_FullText` (`A`, font 3) `w=14.000000 h=31.000000`].
 pub fn measure_written(font: &Font, number: u8, text: &str, wrap: Option<f64>) -> (f64, f64) {
     let (width, height) = measure(font, number, text, wrap);
     if text.is_empty() {
@@ -930,6 +933,10 @@ fn system_colour(v: &Value) -> Option<[f32; 3]> {
         Value::Num(n) if *n == 2.0 => Some(alt()),
         // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md §3.1.2]
         Value::Num(n) if *n == 4.0 => Some(rgb(interface::pipboy_rgb())),
+        // Fixed colours, the same whatever `uHUDColor` / `uPipboyColor` say [observed:
+        // FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md §3.1.2]: 3 green, 5 amber.
+        Value::Num(n) if *n == 3.0 => Some(rgb([33, 231, 121])),
+        Value::Num(n) if *n == 5.0 => Some(rgb([255, 182, 66])),
         // Other nonzero IDs retain the HUD colour [hypothesis: menu-xml.md §3.1.2].
         Value::Num(n) if *n != 0.0 => Some(rgb(interface::hud_rgb())),
         _ => None,
@@ -1049,8 +1056,12 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
     let mut alpha = (item.alpha / 255.0).clamp(0.0, 1.0) as f32;
     // A faint fill reads as the hand-built highlights' does, whose alpha is put through
     // the same curve (`crate::menu::look`, `crate::message_menu`) [design: not compared
-    // with a shot of the original, none shows a highlight yet].
-    if matches!(item.kind, Kind::Hotrect) {
+    // with a shot of the original, none shows a highlight yet]. Explicit-alpha leaf
+    // `<hotrect>` fill emission is [observed: FalloutNV.exe 1.4.0.525, 2026-12-08,
+    // tools/capture/hotrect_fill_probe.py, menu-xml.md]; keeping linear alpha for
+    // translucent values (< 255) instead of `powf(2.2)` so background hotrects match
+    // adjacent `<image>` fade strips is NVForever's own choice [design, #6785].
+    if matches!(item.kind, Kind::Hotrect) && tile.get(layout::HOTRECT_FILL).is_some_and(Value::truthy) {
         alpha = alpha.powf(2.2);
     }
     let turn = match &look {
@@ -4141,6 +4152,46 @@ mod tests {
         assert_eq!(painted_extent(2.0, 1.0), 2.0);
         // At 1080p desktop scale (1.125 px/unit), 960/1080 is already 1.0 px.
         assert!((painted_extent(960.0 / 1080.0, 1.125) - (960.0 / 1080.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn explicit_alpha_leaf_hotrect_paints_linear_fill_while_vanilla_hotrect_stays_unpainted() {
+        let xml = r#"<menu name="BarterMenu">
+            <rect name="PanelBackground">
+                <locus>1</locus><x>100</x><y>80</y><width>400</width><height>300</height><alpha>255</alpha>
+                <hotrect name="Background">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                    <alpha><copy src="parent" trait="alpha"/><div>2</div></alpha>
+                    <brightness>0</brightness>
+                </hotrect>
+                <hotrect name="RgbProbeLeaf">
+                    <x>10</x><y>10</y><width>120</width><height>40</height>
+                    <red>255</red><green>0</green><blue>255</blue><alpha>255</alpha>
+                </hotrect>
+                <hotrect name="VanillaHighlight">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                    <alpha>255</alpha>
+                </hotrect>
+                <hotrect name="OmittedAlpha">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                </hotrect>
+            </rect>
+        </menu>"#;
+        let src = MemSource::default().with("barter.xml", xml);
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "barter.xml").unwrap();
+        ui.update();
+        let measure = |_: f64, _: &str, _: Option<f64>| (0.0, 0.0);
+        let drawn = pieces(&ui, menu, &measure, Select::Whole { kept: &[], strip: None }, true).0;
+        let bg = drawn.iter().find(|p| ui.tile(p.tile).name == "Background").expect("Background fill box");
+        assert_eq!(bg.look, Look::Box);
+        assert!((bg.colour[3] - 0.5).abs() < 1e-4, "linear alpha matches adjacent borders: {}", bg.colour[3]);
+        assert_eq!(bg.colour[..3], [0.0, 0.0, 0.0], "darkened by brightness 0");
+        let probe = drawn.iter().find(|p| ui.tile(p.tile).name == "RgbProbeLeaf").expect("RgbProbeLeaf fill box");
+        assert_eq!(probe.look, Look::Box);
+        assert_eq!(probe.colour, [1.0, 0.0, 1.0, 1.0], "explicit-RGB leaf hotrect paints solid magenta");
+        assert!(drawn.iter().all(|p| ui.tile(p.tile).name != "VanillaHighlight"), "unmarked vanilla hotrect stays unpainted");
+        assert!(drawn.iter().all(|p| ui.tile(p.tile).name != "OmittedAlpha"), "omitted-alpha hotrect stays unpainted");
     }
 
 }

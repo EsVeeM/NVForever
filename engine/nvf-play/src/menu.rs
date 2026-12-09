@@ -643,6 +643,28 @@ fn release_cursor(mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>) {
     }
 }
 
+/// Whether `cmd`, about to be applied to `m`, moves items between the lists (or uses or
+/// drops them), so a companion whose inventory changed reviews his equipment when the
+/// menu closes (#6092). A click on the row already selected acts on it as `One` does
+/// (`MenuModel::apply`): a move made with the mouse counts as one made with the keys
+/// (#6940, a player's Raul did not put his armour back on after it was stored by click).
+fn command_moves_items(m: &MenuModel, cmd: Command) -> bool {
+    match cmd {
+        Command::One
+        | Command::OneSingle
+        | Command::Stack
+        | Command::TakeAll
+        | Command::StoreAll
+        | Command::Drop
+        | Command::DropSingle
+        | Command::DropStack
+        | Command::Accept
+        | Command::AmountOk => true,
+        Command::Select(side, idx) => m.quantity.is_none() && m.focus == side && m.selected[side as usize] == idx,
+        _ => false,
+    }
+}
+
 fn close_menu(
     mut commands: Commands,
     mut active: ResMut<ActiveMenu>,
@@ -1434,7 +1456,10 @@ fn apply_input(
             let Some(m) = active.0.as_mut() else { return };
             // The player's tweak: the quantity to store with a companion stops at what it can
             // carry [design: docs/design/tweaks.md].
-            if let (Command::One, Mode::Container(c)) = (cmd, m.mode) {
+            // What the command moves is judged before it applies: a click on the row already
+            // selected acts on it as `One` does (#6940).
+            let moves_items = command_moves_items(m, cmd);
+            if let (true, Mode::Container(c)) = (moves_items && matches!(cmd, Command::One | Command::Select(..)), m.mode) {
                 let cap = script.as_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.tweaks.quantity_companion_cap && rt.game.is_teammate(c)).map(|rt| {
                     crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value(&mut rt.game, c, fnv_game::actor_values::CARRY_WEIGHT).unwrap_or(0.0)) as f32
                 });
@@ -1552,7 +1577,6 @@ fn apply_input(
             if let Some(event) = crate::ui_sounds::menu_event(cmd, &before, m, &a) {
                 sounds.write(crate::ui_sounds::UiSound { menu: crate::ui_sounds::UiMenu::of(m.mode), event });
             }
-            let moves_items = matches!(cmd, Command::One | Command::OneSingle | Command::Stack | Command::TakeAll | Command::StoreAll | Command::Drop | Command::DropSingle | Command::DropStack | Command::Accept | Command::AmountOk);
             m.moved_items |= moves_items && a.changed;
             if moves_items || a.changed {
                 if let Some(s) = m.status.as_deref().filter(|s| !s.is_empty()) {

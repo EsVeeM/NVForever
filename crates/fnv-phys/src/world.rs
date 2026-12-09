@@ -1048,6 +1048,13 @@ impl PhysWorld {
     /// wall ~97 units off the camera target's origin, Classic Inspiration's photo
     /// targets [observed]). `None` without colliders.
     pub fn ref_collision_middle(&self, form_id: u32) -> Option<[f32; 3]> {
+        let (lo, hi) = self.ref_collision_box(form_id)?;
+        Some([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0])
+    }
+
+    /// The bounding box (least and greatest corner) of a reference's colliders, game
+    /// units. `None` without colliders.
+    pub fn ref_collision_box(&self, form_id: u32) -> Option<([f32; 3], [f32; 3])> {
         let k = self.k;
         let colliders = self.refs.get(&form_id)?.iter().filter_map(|&b| self.w.bodies.get(b)).flat_map(|b| b.colliders().iter().copied());
         let (lo, hi) = colliders.filter_map(|c| self.w.colliders.get(c).map(|c| c.compute_aabb())).fold((None::<[f32; 3]>, None::<[f32; 3]>), |(lo, hi), a| {
@@ -1055,7 +1062,7 @@ impl PhysWorld {
             (Some(lo.map_or(m, |l| [l[0].min(m[0]), l[1].min(m[1]), l[2].min(m[2])])), Some(hi.map_or(x, |h| [h[0].max(x[0]), h[1].max(x[1]), h[2].max(x[2])])))
         });
         let (lo, hi) = (lo?, hi?);
-        Some([(lo[0] + hi[0]) / 2.0 / k, (lo[1] + hi[1]) / 2.0 / k, (lo[2] + hi[2]) / 2.0 / k])
+        Some((lo.map(|v| v / k), hi.map(|v| v / k)))
     }
 
     /// The Havok material code of a reference's first collider that has one (a convex
@@ -1107,8 +1114,14 @@ impl PhysWorld {
     /// Lift every body of a reference by `dz` game units, as a placement (a teleport: each
     /// body wakes, and the next query sees it there). How many bodies moved.
     pub fn lift_ref(&mut self, form_id: u32, dz: f32) -> usize {
+        self.shift_ref(form_id, [0.0, 0.0, dz])
+    }
+
+    /// Move every body of a reference by `by` game units, as [`PhysWorld::lift_ref`] does
+    /// upwards. How many bodies moved.
+    pub fn shift_ref(&mut self, form_id: u32, by: [f32; 3]) -> usize {
         let Some(bodies) = self.refs.get(&form_id).cloned() else { return 0 };
-        let by = Vector::Z * dz * self.k;
+        let by = vec3(by) * self.k;
         let mut moved = 0;
         for b in bodies {
             let Some(body) = self.w.bodies.get_mut(b) else { continue };
