@@ -215,16 +215,21 @@ fn progressive_components(bytes: &[u8]) -> Option<u8> {
 /// The memory a decode is estimated to need: its output buffer, the file's bytes (the JPEG
 /// decoder keeps a copy, `codecs/jpeg/decoder.rs`), and for a progressive JPEG the decoder's
 /// 16-bit coefficients for every sample of every component (zune-jpeg `mcu_prog.rs`), with a
-/// tenth more for block padding. Other kinds count their output twice (measured later; see the
-/// design doc).
+/// tenth more for block padding. Other kinds count their output twice. Every kind adds the
+/// shrunk picture twice over as RGBA (the resize's output and the RGBA copy), at the largest
+/// size a picture is shrunk to: measured on 8000 px pictures, the decode's peak was up to 1.22x
+/// the estimate without them (`decode_peaks_against_the_estimate`, the design doc).
 pub fn estimate(bytes: &[u8], format: ImageFormat, width: u32, height: u32, output: u64) -> u64 {
     let pixels = width as u64 * height as u64;
     let file = bytes.len() as u64;
-    match (format, progressive_components(bytes)) {
-        (ImageFormat::Jpeg, Some(c)) => output + file + pixels * 2 * c as u64 * 11 / 10,
-        (ImageFormat::Jpeg, None) => output + file,
-        _ => output * 2 + file,
-    }
+    let (sw, sh) = shrunk(width, height, TARGET);
+    let shrink = 2 * 4 * sw as u64 * sh as u64;
+    shrink
+        + match (format, progressive_components(bytes)) {
+            (ImageFormat::Jpeg, Some(c)) => output + file + pixels * 2 * c as u64 * 11 / 10,
+            (ImageFormat::Jpeg, None) => output + file,
+            _ => output * 2 + file,
+        }
 }
 
 /// The size a picture of `w` by `h` is shrunk to so its long side is at most `cap`
@@ -641,12 +646,16 @@ mod tests {
         b.push(4);
         assert_eq!(progressive_components(&b), Some(4));
         let out = 1000 * 1000 * 3;
+        // The shrunk picture twice over as RGBA (1000 px is not shrunk).
+        let shrink = 2 * 4 * 1000 * 1000;
         let e = estimate(&b, ImageFormat::Jpeg, 1000, 1000, out);
-        assert!(e >= out + 8_000_000, "{e}");
+        assert!(e >= out + shrink + 8_000_000, "{e}");
         // Baseline (SOF0): no coefficients counted.
         b[3] = 0xC0;
         assert_eq!(progressive_components(&b), None);
-        assert_eq!(estimate(&b, ImageFormat::Jpeg, 1000, 1000, out), out + b.len() as u64);
+        assert_eq!(estimate(&b, ImageFormat::Jpeg, 1000, 1000, out), out + b.len() as u64 + shrink);
+        // A big picture counts the size it is shrunk to, not its own.
+        assert_eq!(estimate(&b, ImageFormat::Jpeg, 8000, 8000, 0), b.len() as u64 + 2 * 4 * 3840 * 3840);
         // Pictures with alpha count the 8-bit RGBA copy made before premultiplying.
         assert_eq!(alpha_copy(ColorType::La16, 10), 40);
         assert_eq!(alpha_copy(ColorType::Rgba8, 10), 0);
@@ -754,6 +763,106 @@ mod tests {
                 let floor = crate::readable::min_panel_alpha_over(&t.palette, dark, light);
                 eprintln!("{} {}: range {:?}-{:?}, floor {} %", f.file_name().unwrap().to_string_lossy(), t.id, d.range.lo, d.range.hi, crate::readable::least_percent(floor.alpha));
             }
+        }
+    }
+
+
+    /// Counts the bytes the measuring thread holds, for [`decode_peaks_against_the_estimate`].
+    /// A global allocator is `unsafe` by its trait; this one only passes calls to `System`.
+    #[allow(unsafe_code)]
+    mod counting {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static ON: Cell<bool> = const { Cell::new(false) };
+            static NOW: Cell<u64> = const { Cell::new(0) };
+            static PEAK: Cell<u64> = const { Cell::new(0) };
+        }
+
+        pub struct Counter;
+
+        fn add(n: u64) {
+            let _ = ON.try_with(|on| {
+                if on.get() {
+                    let now = NOW.with(|c| {
+                        c.set(c.get() + n);
+                        c.get()
+                    });
+                    PEAK.with(|p| p.set(p.get().max(now)));
+                }
+            });
+        }
+
+        fn sub(n: u64) {
+            let _ = ON.try_with(|on| {
+                if on.get() {
+                    NOW.with(|c| c.set(c.get().saturating_sub(n)));
+                }
+            });
+        }
+
+        // SAFETY: every call goes straight to `System`; the counters are const-initialised
+        // thread-locals without destructors, so counting never allocates.
+        unsafe impl GlobalAlloc for Counter {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                add(layout.size() as u64);
+                // SAFETY: the caller's contract, passed on.
+                unsafe { System.alloc(layout) }
+            }
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                sub(layout.size() as u64);
+                // SAFETY: the caller's contract, passed on.
+                unsafe { System.dealloc(ptr, layout) }
+            }
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                add(layout.size() as u64);
+                // SAFETY: the caller's contract, passed on.
+                unsafe { System.alloc_zeroed(layout) }
+            }
+            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new: usize) -> *mut u8 {
+                add(new as u64);
+                sub(layout.size() as u64);
+                // SAFETY: the caller's contract, passed on.
+                unsafe { System.realloc(ptr, layout, new) }
+            }
+        }
+
+        /// The most bytes `f` held at once on this thread, beyond what it started with.
+        pub fn peak<R>(f: impl FnOnce() -> R) -> (R, u64) {
+            NOW.with(|c| c.set(0));
+            PEAK.with(|p| p.set(0));
+            ON.with(|on| on.set(true));
+            let r = f();
+            ON.with(|on| on.set(false));
+            (r, PEAK.with(Cell::get))
+        }
+    }
+
+    #[global_allocator]
+    static COUNTER: counting::Counter = counting::Counter;
+
+    /// The memory a decode really takes against [`estimate`], on big pictures
+    /// (`NVF_PICTURE_SAMPLES=<folder> cargo test -p nvf-launcher --lib
+    /// decode_peaks_against_the_estimate -- --ignored --nocapture`; none are committed). Every
+    /// peak stays within the budget; the line says how close the estimate came.
+    #[test]
+    #[ignore]
+    fn decode_peaks_against_the_estimate() {
+        let Some(dir) = std::env::var_os("NVF_PICTURE_SAMPLES") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        files.sort();
+        for f in files {
+            let bytes = std::fs::read(&f).unwrap();
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            let guess = open(&bytes).map(|(d, (w, h), _)| estimate(&bytes, sniff(&bytes).unwrap(), w, h, d.total_bytes() + alpha_copy(d.color_type(), w as u64 * h as u64)));
+            let (r, peak) = counting::peak(|| decode(&bytes, TARGET).map(|d| (d.width, d.height)));
+            let mib = |n: u64| n as f64 / MIB as f64;
+            match guess {
+                Ok(g) => eprintln!("{name}: {:?}, peak {:.0} MiB, estimate {:.0} MiB ({:.2}x)", r, mib(peak), mib(g), peak as f64 / g as f64),
+                Err(e) => eprintln!("{name}: refused before decoding ({e:?}), peak {:.0} MiB", mib(peak)),
+            }
+            assert!(peak <= BUDGET, "{name}: {peak}");
         }
     }
 

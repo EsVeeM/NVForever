@@ -275,6 +275,12 @@ number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<forma
     `picture-loading` marker in `<home>` (pid, path, length, modified time) is written; a marker left by
     a dead launcher makes that file skipped once ("The last picture did not load, so it was not tried
     again."). Pictures are premultiplied once at decode (no fringe at see-through edges).
+  - Memory: a picture whose estimated decode (output, file copy, progressive JPEG coefficients, the
+    shrunk picture twice over as RGBA) is over 512 MB is refused before decoding. Measured with a
+    counting allocator on 8000 x 8000 pictures (the ignored test `decode_peaks_against_the_estimate`):
+    peaks of 225 MiB (PNG, baseline JPEG), 286 MiB (lossy WebP) and 427 MiB (lossless WebP), each
+    under its estimate (0.47-0.89x); a 16-bit PNG, a progressive and a CMYK JPEG of that size are
+    refused. Before the shrink buffers were counted the estimate fell short by up to 1.22x.
 - **Buttons:** four kinds, through wrappers: `primary_button` (main buttons), `nav_button` (tabs and
   top-bar page buttons), `normal_button` (plain `ui.button`, `small_button`, `egui::Button`). Buttons with
   their own fill (red, gold) keep it; combo boxes, radio buttons, selectable labels and menus keep palette
