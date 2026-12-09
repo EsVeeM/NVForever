@@ -4,7 +4,7 @@
 //! 0.25.10 source.
 
 use crate::custom_theme::Fit;
-use eframe::egui::{pos2, vec2, Rect, Vec2};
+use eframe::egui::{pos2, vec2, Color32, Rect, Vec2};
 use image::{ColorType, DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -189,11 +189,19 @@ pub fn shrunk(w: u32, h: u32, cap: u32) -> (u32, u32) {
     (side(w), side(h))
 }
 
-/// A decoded picture, ready to become a texture: RGBA, not premultiplied, already shrunk.
+/// A decoded picture, ready to become a texture: RGBA with premultiplied alpha (egui's
+/// `Color32` form, so it is uploaded with `ColorImage::from_rgba_premultiplied`), already shrunk
+/// and turned upright.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decoded {
     pub width: u32,
     pub height: u32,
+    /// The picture's own size, after its EXIF orientation (so in the same axes as `width` and
+    /// `height`).
+    pub source: (u32, u32),
+    /// How much each axis was shrunk: `width / source.0` and `height / source.1` (1 when the
+    /// picture was not shrunk). The two can differ a little from rounding to whole pixels.
+    pub scale: (f32, f32),
     pub rgba: Vec<u8>,
 }
 
@@ -234,16 +242,27 @@ fn read_pixels(decoder: impl ImageDecoder) -> Result<DynamicImage, Reason> {
     })
 }
 
-/// Fully transparent pixels get black colour channels, in place, so a shrink (which averages
-/// colour without weighting it by alpha) cannot bleed hidden colours into the edges.
-fn clear_hidden(img: &mut DynamicImage) {
-    match img {
-        DynamicImage::ImageLumaA8(b) => b.pixels_mut().filter(|p| p.0[1] == 0).for_each(|p| p.0[0] = 0),
-        DynamicImage::ImageRgba8(b) => b.pixels_mut().filter(|p| p.0[3] == 0).for_each(|p| p.0[..3].fill(0)),
-        DynamicImage::ImageLumaA16(b) => b.pixels_mut().filter(|p| p.0[1] == 0).for_each(|p| p.0[0] = 0),
-        DynamicImage::ImageRgba16(b) => b.pixels_mut().filter(|p| p.0[3] == 0).for_each(|p| p.0[..3].fill(0)),
-        DynamicImage::ImageRgba32F(b) => b.pixels_mut().filter(|p| p.0[3] == 0.0).for_each(|p| p.0[..3].fill(0.0)),
-        _ => {}
+/// Premultiplies RGBA bytes in place the way egui's `Color32::from_rgba_unmultiplied` does
+/// (each colour channel times alpha / 255, rounded, in gamma space; ecolor 0.37 `color32.rs`).
+/// A shrink then averages premultiplied colour, so a hidden or half-hidden pixel adds only as
+/// much colour as it shows (the image crate's resizers expect premultiplied input,
+/// `imageops/sample.rs`).
+fn premultiply(rgba: &mut [u8]) {
+    for p in rgba.chunks_exact_mut(4) {
+        if p[3] != 255 {
+            p.copy_from_slice(&Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]).to_array());
+        }
+    }
+}
+
+/// The extra memory the decode needs to turn a picture with alpha into 8-bit RGBA before it is
+/// premultiplied (the native buffer is alive during the copy); none for 8-bit RGBA (converted in
+/// place) or a picture without alpha (nothing to premultiply).
+fn alpha_copy(color: ColorType, pixels: u64) -> u64 {
+    if color.has_alpha() && color != ColorType::Rgba8 {
+        pixels * 4
+    } else {
+        0
     }
 }
 
@@ -270,20 +289,30 @@ pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
     if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS {
         return Err(Reason::TooLarge);
     }
-    if estimate(bytes, format, w, h, decoder.total_bytes()) > BUDGET {
+    if estimate(bytes, format, w, h, decoder.total_bytes() + alpha_copy(decoder.color_type(), w as u64 * h as u64)) > BUDGET {
         return Err(Reason::Memory);
     }
     let _ = decoder.set_limits(limits);
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = read_pixels(decoder)?;
-    clear_hidden(&mut img);
+    // Alpha first: 8-bit RGBA, premultiplied, before any shrink averages pixels.
+    if img.color().has_alpha() {
+        let mut rgba = img.into_rgba8();
+        premultiply(&mut rgba);
+        img = DynamicImage::ImageRgba8(rgba);
+    }
     let (tw, th) = shrunk(w, h, max_side.clamp(1, TARGET));
     if (tw, th) != (w, h) {
         img = img.thumbnail_exact(tw, th);
     }
+    // Turned upright after the shrink: a quarter turn swaps both sizes alike, so the result is
+    // the same as turning first, without a second full-size copy of the picture.
     img.apply_orientation(orientation);
+    let source = if (img.width(), img.height()) == (tw, th) { (w, h) } else { (h, w) };
     let rgba = img.into_rgba8();
-    Ok(Decoded { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+    let (width, height) = (rgba.width(), rgba.height());
+    let scale = (width as f32 / source.0 as f32, height as f32 / source.1 as f32);
+    Ok(Decoded { width, height, source, scale, rgba: rgba.into_raw() })
 }
 
 /// Where a picture of `size` (pixels) is drawn in a window of `screen` (points), and the part
@@ -432,16 +461,29 @@ mod tests {
         let img = DynamicImage::ImageRgba8(ImageBuffer::from_vec(2, 1, vec![255, 0, 0, 0, 0, 0, 255, 255]).unwrap());
         let d = decode(&encode(&img, ImageFormat::Png), 1).unwrap();
         assert_eq!(d.rgba[0], 0, "{:?}", d.rgba);
-        // Alpha is kept (drawing puts the picture over the background colour).
+        // Alpha is kept and the colour premultiplied as egui's Color32 does it.
         let half = DynamicImage::ImageRgba8(ImageBuffer::from_vec(1, 1, vec![10, 20, 30, 128]).unwrap());
-        assert_eq!(decode(&encode(&half, ImageFormat::Png), TARGET).unwrap().rgba, vec![10, 20, 30, 128]);
+        let want = Color32::from_rgba_unmultiplied(10, 20, 30, 128).to_array().to_vec();
+        assert_eq!(decode(&encode(&half, ImageFormat::Png), TARGET).unwrap().rgba, want);
     }
 
     #[test]
-    fn orientation_turns_the_picture() {
-        // A 4x2 JPEG with EXIF orientation 6 (turn 90 degrees clockwise) is drawn 2x4.
-        let img = DynamicImage::new_rgb8(4, 2);
-        let jpeg = encode(&img, ImageFormat::Jpeg);
+    fn a_half_transparent_dark_edge_stays_dark_when_shrunk() {
+        // Half-transparent black beside fully transparent white: averaged without premultiplying,
+        // the white would turn the edge grey; premultiplied it stays black, only fainter.
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_vec(2, 1, vec![0, 0, 0, 128, 255, 255, 255, 0]).unwrap());
+        let d = decode(&encode(&img, ImageFormat::Png), 1).unwrap();
+        assert_eq!(&d.rgba[..3], &[0, 0, 0], "{:?}", d.rgba);
+        assert!((60..=68).contains(&d.rgba[3]), "{:?}", d.rgba);
+        // A grey-and-alpha picture goes the same way.
+        let la = DynamicImage::ImageLumaA16(ImageBuffer::from_vec(2, 1, vec![0, 32896, 65535, 0]).unwrap());
+        let d = decode(&encode(&la, ImageFormat::Png), 1).unwrap();
+        assert_eq!(&d.rgba[..3], &[0, 0, 0], "{:?}", d.rgba);
+    }
+
+    /// A JPEG of `w` by `h` with EXIF orientation 6 (turn 90 degrees clockwise).
+    fn turned_jpeg(w: u32, h: u32) -> Vec<u8> {
+        let jpeg = encode(&DynamicImage::new_rgb8(w, h), ImageFormat::Jpeg);
         // An APP1 Exif segment, big-endian TIFF, one IFD entry: Orientation (0x0112) = 6.
         let tiff: Vec<u8> = [b"MM\0\x2a".as_slice(), &8u32.to_be_bytes(), &1u16.to_be_bytes(), &[0x01, 0x12, 0, 3], &1u32.to_be_bytes(), &[0, 6, 0, 0], &0u32.to_be_bytes()].concat();
         let body: Vec<u8> = [b"Exif\0\0".as_slice(), &tiff].concat();
@@ -450,8 +492,27 @@ mod tests {
         with.extend(((body.len() + 2) as u16).to_be_bytes());
         with.extend(&body);
         with.extend(&jpeg[2..]);
-        let d = decode(&with, TARGET).unwrap();
-        assert_eq!((d.width, d.height), (2, 4));
+        with
+    }
+
+    #[test]
+    fn orientation_turns_the_picture() {
+        // A 4x2 JPEG with EXIF orientation 6 is drawn 2x4.
+        let d = decode(&turned_jpeg(4, 2), TARGET).unwrap();
+        assert_eq!((d.width, d.height, d.source, d.scale), (2, 4, (2, 4), (1.0, 1.0)));
+    }
+
+    #[test]
+    fn orientation_and_a_shrink_together() {
+        // 400x200 turned upright is 200x400; shrunk to a long side of 100 it is 50x100, a
+        // quarter on both axes, and the sizes are given upright.
+        let d = decode(&turned_jpeg(400, 200), 100).unwrap();
+        assert_eq!((d.width, d.height, d.source), (50, 100, (200, 400)));
+        assert_eq!(d.scale, (0.25, 0.25));
+        // An uneven shrink: 301x100 to a long side of 150 rounds the short side.
+        let d = decode(&png(301, 100), 150).unwrap();
+        assert_eq!((d.width, d.height, d.source), (150, 50, (301, 100)));
+        assert!((d.scale.0 - 150.0 / 301.0).abs() < 1e-6 && (d.scale.1 - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -469,6 +530,10 @@ mod tests {
         b[3] = 0xC0;
         assert_eq!(progressive_components(&b), None);
         assert_eq!(estimate(&b, ImageFormat::Jpeg, 1000, 1000, out), out + b.len() as u64);
+        // Pictures with alpha count the 8-bit RGBA copy made before premultiplying.
+        assert_eq!(alpha_copy(ColorType::La16, 10), 40);
+        assert_eq!(alpha_copy(ColorType::Rgba8, 10), 0);
+        assert_eq!(alpha_copy(ColorType::Rgb16, 10), 0);
         let rgb = encode(&DynamicImage::new_rgb8(8, 8), ImageFormat::Jpeg);
         assert_eq!(progressive_components(&rgb), None);
     }
