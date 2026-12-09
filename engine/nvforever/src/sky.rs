@@ -5000,8 +5000,10 @@ mod tests {
         assert_eq!(at_start, init);
 
         // Advance less than a half-minute step: `sky.hour` stays at 10.0, `smooth_sun` advances.
+        // The day stays the sky's own (0): a later day would read as a whole-day wait (#5483)
+        // and step the sky's hour.
         let sub_step = 10.0 + 1.0 / 360.0;
-        app.world_mut().resource_mut::<SkyState>().follow_game_clock(sub_step, 1.0);
+        app.world_mut().resource_mut::<SkyState>().follow_game_clock(sub_step, 0.0);
         assert_eq!(app.world().resource::<SkyState>().hour, 10.0);
         let expected = smooth_sun_value(app.world().resource::<SkyState>().sun_light_dir());
         assert_ne!(expected, at_start);
@@ -5016,7 +5018,7 @@ mod tests {
             photo.coop = true;
         }
         let held_step = 10.0 + 2.0 / 360.0;
-        app.world_mut().resource_mut::<SkyState>().follow_game_clock(held_step, 1.0);
+        app.world_mut().resource_mut::<SkyState>().follow_game_clock(held_step, 0.0);
         app.update();
         let while_held = app.world().resource::<Assets<ShaderBuffer>>().get(&handle).unwrap().cast_slice::<[f32; 4]>().unwrap()[0];
         assert_eq!(while_held, expected);
@@ -5060,7 +5062,8 @@ mod tests {
         assert!((pos0 - dir0 * SUN_DISTANCE).length() < 1e-2);
 
         // Sub-step advance (< 1/120 h): moon transform moves smoothly while `sky.hour` holds.
-        app.world_mut().resource_mut::<SkyState>().follow_game_clock(22.0 + 1.0 / 360.0, 1.0);
+        // Same day as the sky's (0), so it is not read as a whole-day wait (#5483).
+        app.world_mut().resource_mut::<SkyState>().follow_game_clock(22.0 + 1.0 / 360.0, 0.0);
         assert_eq!(app.world().resource::<SkyState>().hour, 22.0);
         let dir1 = -app.world().resource::<SkyState>().sun_light_dir();
         app.update();
