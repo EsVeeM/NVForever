@@ -677,7 +677,13 @@ impl Ai {
             Wanted::Nothing => None,
             w => {
                 let area = Area { centre: Some(centre), radius: u.area.radius };
-                let found = self.objects(game, actor, w, &area, centre, false, true, false, feet);
+                // Nearest to the package's location, not to the actor: The King, coming up
+                // from his throne, took a floor mattress a floor below the suite chair his
+                // package names (#6936) [hypothesis: the original's pick is not observed].
+                // An "in cell" location (no radius) has no point to measure from: nearest
+                // to the actor there.
+                let from = if u.area.radius.is_finite() { centre } else { feet };
+                let found = self.objects(game, actor, w, &area, centre, false, true, false, from);
                 found.into_iter().map(|x| x.1).filter(|r| free(game, *r)).filter(|r| !u.sit_down || sit(game, *r)).find(|r| self.furniture.fits_assigned(game, actor, *r))
             }
         };

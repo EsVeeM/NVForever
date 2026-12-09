@@ -445,8 +445,8 @@ impl Game<'_> {
     /// ghosted player is still hurt: "Though NPCs and creatures can not be damaged in this
     /// state, the player can" [documented: GECK wiki SetGhost notes].
     pub fn is_immune(&self, r: FormId) -> bool {
-        let invulnerable = self
-            .base_data_source(r)
+        let invulnerable = base_of(self, r)
+            .and_then(|b| self.own_flags_source(b, r))
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
         let ghost = r != FormId::PLAYER_REF && self.is_ghost(r);
         invulnerable || ghost || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
@@ -468,6 +468,11 @@ impl Game<'_> {
             _ => d.attack_damage.unwrap_or(0) as f64,
         };
         Some((damage, d.attack_reach.map(f64::from)))
+    }
+
+    /// The actors that died in play since the last call ([`Game::deaths`]).
+    pub fn take_deaths(&mut self) -> Vec<FormId> {
+        std::mem::take(&mut self.deaths)
     }
 
     /// Run the ITR health-loss hooks before committing a positive amount of damage.
@@ -610,6 +615,7 @@ impl Game<'_> {
         e.died_day = day;
         e.killer = killer;
         e.killing_hit = fatal;
+        self.deaths.push(r);
         // A dead actor immediately stops detecting on the same tick
         // [observed: w4g_05_isactordetected_and_setclass_invalid].
         self.detection.forget_detector(r);
@@ -768,8 +774,8 @@ impl Game<'_> {
     /// dmg0(d=1,hp=0.0,dNeg=1)|ghost(g=1,d=1,hp=-400.0)|chdD=0|essD=0]; Invulnerable
     /// creatures remain spared [hypothesis].
     fn is_damageav_immune(&self, r: FormId) -> bool {
-        let invulnerable = self
-            .base_data_source(r)
+        let invulnerable = base_of(self, r)
+            .and_then(|b| self.own_flags_source(b, r))
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
         invulnerable || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
     }

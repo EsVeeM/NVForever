@@ -2554,7 +2554,7 @@ fn kill_challenges_count_the_players_kills() {
 #[test]
 fn forced_reactions_vats_targets_and_water_objects() {
     use fnv_game::anim_state::AnimState;
-    use fnv_game::vats::{VatsShot, MODE_PLAYBACK};
+    use fnv_game::vats::{VatsShot, MODE_PLAYBACK, VATS_ACTION_ATTACK};
     let f = fixture();
     let mut g = game(&f);
     let adult = FormId(ADULT_REF);
@@ -2566,7 +2566,7 @@ fn forced_reactions_vats_targets_and_water_objects() {
     assert_eq!(call(&mut g, 0x1259, Some(ADULT_REF), &[]), 0.0);
     // GetVATSTargetHeight: the leaving shot's height, 0 with none.
     assert_eq!(call(&mut g, 0x10EB, None, &[]), 0.0);
-    g.set_vats(MODE_PLAYBACK, Some(VatsShot { weapon: FormId(WEAP), target: adult, distance: 300.0, condition: None, success: true, height: 42.5 }));
+    g.set_vats(MODE_PLAYBACK, Some(VatsShot { weapon: FormId(WEAP), target: adult, distance: 300.0, condition: None, success: true, height: 42.5, action: VATS_ACTION_ATTACK }));
     assert_eq!(call(&mut g, 0x10EB, None, &[]), 42.5);
     g.set_vats(0, None);
     assert_eq!(call(&mut g, 0x10EB, None, &[]), 0.0);

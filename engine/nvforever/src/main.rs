@@ -52,6 +52,7 @@ mod stall_watch;
 mod native_crash_unix;
 mod camera_overlay;
 mod nif_mirror;
+mod codemod_visual;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -104,6 +105,8 @@ mod creator_view;
 mod death_cam;
 mod deaths;
 mod decals;
+#[cfg(not(target_os = "android"))]
+mod deferred_present;
 mod dismember;
 mod distant_lights;
 mod knockouts;
@@ -132,6 +135,7 @@ mod hdr_calibrate;
 mod aerial;
 mod fly;
 mod foot_ik;
+mod npc_diagonal;
 mod upright;
 mod foreign_modules;
 mod anti_lag;
@@ -392,6 +396,12 @@ struct Args {
     /// is a layer in name order, and folder on/off is not applied.
     #[arg(long = "mod-layer")]
     mod_layers: Vec<PathBuf>,
+    /// Disable all code mods for this run.
+    #[arg(long)]
+    no_codemods: bool,
+    /// Load an extra code-mod folder and allow reloading that folder from the console.
+    #[arg(long, value_name = "FOLDER")]
+    codemod: Option<PathBuf>,
     /// Record schema directory.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv"))]
     esm_schema: PathBuf,
@@ -1199,6 +1209,15 @@ struct Args {
     /// the animation as it is (foot_ik.rs, docs/spec-notes/actors.md §13).
     #[arg(long)]
     no_foot_ik: bool,
+    /// NPC diagonal movement: an NPC going at an angle while it faces its target turns its
+    /// legs toward where it goes, the upper body staying on the target (npc_diagonal.rs);
+    /// off unless given (owner 2026-12-08, #6536); a switch of the settings page.
+    #[arg(long, conflicts_with = "no_npc_diagonal_movement")]
+    npc_diagonal_movement: bool,
+    /// No NPC diagonal movement (npc_diagonal.rs), the default; a switch of the settings
+    /// page.
+    #[arg(long)]
+    no_npc_diagonal_movement: bool,
     /// Test aid without --play: the free camera stands in for the player, so actors near
     /// it look at it.
     #[arg(long, conflicts_with_all = ["play", "no_head_tracking"])]
@@ -1694,13 +1713,18 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The mods folders: with --mo2, an MO2 profile's mods from the highest priority down
     // with its overwrite folder first (#1526), as on main; otherwise NVForever's own mods
     // folder, whose enabled folders are the layers below.
+    // A start from Mod Organizer 2 (its virtual file system already shows its mods in Data)
+    // uses none of the launcher's mod folders, as --mo2 does, unless --mod-layer names some
+    // (#6738).
+    let mo2_start = mo2.is_none() && fnv_install::mo2::usvfs_loaded();
+    let launcher_mods = setup::launcher_mods_used(mo2_start, !args.mod_layers.is_empty());
     let mods: Vec<PathBuf> = match &mo2 {
         Some(l) => {
             let mut roots = l.mod_roots();
             roots.reverse();
             roots
         }
-        None if stock_benchmark => Vec::new(),
+        None if stock_benchmark || !launcher_mods => Vec::new(),
         None => fnv_install::EngineHome::user().map(|h| h.mods()).into_iter().collect(),
     };
     // Test aid (reflections, #2981): the PBR reflection field's generated sets written into a
@@ -1737,6 +1761,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     } else {
         Vec::new()
     };
+    if mo2.is_none() && !stock_benchmark {
+        eprintln!("{}", setup::launcher_mods_line(launcher_mods, mo2_start, !args.mod_layers.is_empty(), launcher_layers.len()));
+    }
     let opened = if stock_benchmark {
         world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &[], n))
     } else if mo2.is_some() {
@@ -2797,6 +2824,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // player's: no INI, no key bindings, no launcher page, no saves (`BenchmarkRun`).
         if benchmarking {
             app.insert_resource(nvf_play::BenchmarkRun);
+        } else {
+            install_code_mods(&mut app, &args, fnv_install::EngineHome::user);
         }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
@@ -2854,6 +2883,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(turret_aim::TurretAimPlugin);
         // Also with --no-foot-ik: the settings page can switch it on.
         app.add_plugins(foot_ik::FootIkPlugin { enabled: !args.no_foot_ik });
+        // Off unless --npc-diagonal-movement: the settings page can switch it on.
+        app.add_plugins(npc_diagonal::NpcDiagonalPlugin { on: args.npc_diagonal_movement });
         app.add_plugins(upright::UprightPlugin);
         // DLLs other programs put into the game from its folder, named in the log (#6058).
         app.add_plugins(foreign_modules::ForeignModulesPlugin);
@@ -3077,6 +3108,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                             anim: Res<AnimCost>,
                             actor_anim: Res<locomotion::ActorAnimCost>,
                             mut commands: Commands,
+                            mut run_time: ResMut<handoff::RunTime>,
                             mut t: Local<(f32, u32)>| {
             // While a menu holds the picture (the virtual clock is paused: --menu-pause
             // original, the Esc pause menu) the limit counts real time, so a run always
@@ -3090,6 +3122,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 t.0 += if still { clocks.1.delta_secs().min(0.25) } else { time.delta_secs() };
             }
             t.1 += 1;
+            // A hand-over to a new run (handoff.rs) gives it the seconds that are left.
+            run_time.0 = t.0;
             // The seconds a late start held the world test aids back (`--play` with
             // NVF_PLAY_AIDS_FROM_SCRIPTS, `nvf_play::pause::WorldAidClock`) are added, so
             // their last steps still run.
@@ -3164,7 +3198,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 commands.write_message(AppExit::Success);
             }
         };
-        app.add_systems(Update, summary);
+        app.init_resource::<handoff::RunTime>().add_systems(Update, summary);
     }
     // A stored or quality benchmark says it once its rows are set (`fix_smooth_terrain`).
     // A battle scene's play mode (#5421) does not fix it through the play mode's settings.
@@ -3256,6 +3290,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(job) = benchmark {
         benchmark::install(&mut app, job, launched);
     }
+    #[cfg(not(target_os = "android"))]
+    deferred_present::install(&mut app);
     #[cfg(target_os = "ios")]
     app.add_plugins(ios_input::IosInputPlugin);
     let exit = app.run();
@@ -3410,7 +3446,24 @@ fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, s
     }
     // Before the log is set up: straight to the output.
     eprintln!("load: {} ({}, level {}, {}): starting at {:?}", path.display(), header.player_name, header.level, header.location, pl);
-    Ok(nvf_play::save::PendingLoad { path, body, order })
+    Ok(nvf_play::save::PendingLoad { path, body, order, code_mod_versions: header.codemods })
+}
+
+fn install_code_mods(
+    app: &mut App,
+    args: &Args,
+    home: impl FnOnce() -> Option<fnv_install::EngineHome>,
+) {
+    if args.no_codemods {
+        return;
+    }
+    let vfs = app.world().resource::<GameData>().vfs.clone();
+    if let Some(mut launch) = nvf_play::codemods::Launch::discover(
+        home().as_ref(), vfs, &args.plugins, args.codemod.as_deref(),
+    ) {
+        codemod_visual::install(app, &mut launch);
+        app.insert_resource(launch);
+    }
 }
 
 /// The whole days a run starts on: the game's start clock (`--day`, else the plugins'), and
@@ -3673,6 +3726,14 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
 fn report_script_weather(g: &mut fnv_game::Game<'_>, sky: &sky::SkyState) {
     let (shown, raining) = (fnv_sim::FormId(sky.weather.form_id), sky.raining());
     g.set_shown_weather(shown, raining);
+    // During an active fade, sync `Game::weather.outgoing` to `SkyState::prev` so 3-way
+    // mid-fade switches (`A -> B -> C` while `fade < 0.5`, where `SkyState::fade_to` keeps
+    // `A` as the outgoing sky) report the actual outgoing form; once settled
+    // (`sky.prev.is_none()`), the last outgoing form is retained [hypothesis:
+    // `docs/handoff/observer-checks/5483-climate-control-weather.md`; design: #5483].
+    if let Some(prev) = sky.prev.as_ref() {
+        g.weather.outgoing = Some(fnv_sim::FormId(prev.form_id));
+    }
     // Progress changes even while the shown form and stable-rain flag do not.
     g.set_shown_weather_sample(sky.fade, sky.weather.classification, sky.prev.is_none());
 }
@@ -3864,6 +3925,9 @@ fn screenshot_and_exit(
         commands.write_message(AppExit::Success);
     }
 }
+
+#[cfg(test)]
+mod codemod_args_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4289,6 +4353,11 @@ End)"#, Default::default()).unwrap();
 
 #[cfg(test)]
 mod mesh_blend_shader_tests;
+
+// A dev-dependency only for its feature (Cargo.toml, #6725): it keeps `-p nvforever --lib`
+// on the whole workspace's feature set.
+#[cfg(test)]
+use bevy_winit as _;
 
 /// Serialize test fixtures that save and restore process-wide mod file roots.
 #[cfg(test)]

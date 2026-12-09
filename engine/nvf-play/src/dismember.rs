@@ -34,6 +34,9 @@ pub struct Check {
     pub dir: V3,
     /// KillActor's limb: this fate, no roll.
     pub scripted: Option<Fate>,
+    /// Pre-rolled value in `[0, 1)` from Classic VATS (`crate::vats_mode`), so actual
+    /// dismemberment matches the pre-rolled `VatsOutcome::dismember` / `explode`.
+    pub roll: Option<f32>,
 }
 
 /// A body part went (docs/spec-notes/dismemberment.md §5).
@@ -121,7 +124,7 @@ pub fn resolve(
                 let sole_part = data.parts.len() == 1;
                 let blow = Blow { on_hit: k.on_hit, corpse: k.corpse, crippled: k.crippled, overkill: k.overkill, max_health: k.max_health, bloody_mess, sole_part };
                 let (pe, ps) = dismember::chances(part, &blow, &settings);
-                let fate = dismember::decide(part, &blow, &settings, d.rng.next_f32());
+                let fate = dismember::decide(part, &blow, &settings, k.roll.unwrap_or_else(|| d.rng.next_f32()));
                 let absolute = if sole_part && !part.severable() && part.explodable() && part.location() == 0 && part.explodable_absolute() { ", sole Absolute torso" } else { "" };
                 (fate, format!("overkill {:.0} of limb share {:.0}, explode {pe:.0} %, sever {ps:.0} %{absolute}{}", k.overkill, dismember::limb_health(part, k.max_health), if bloody_mess { ", Bloody Mess" } else { "" }))
             }
@@ -192,7 +195,7 @@ pub fn scripted_check(c: &Combat, parts: &ActorParts, sim: &SimState, actor: For
         None => fate,
     };
     let point = sim.world.peek(actor).map_or([0.0; 3], |s| [s.pos[0], s.pos[1], s.pos[2] + 40.0]);
-    Some(Check { target: actor, part, on_hit: OnHit::Normal, crippled: true, corpse: true, overkill: 0.0, max_health: 0.0, by, point, dir: [0.0, 0.0, 1.0], scripted: Some(fate) })
+    Some(Check { target: actor, part, on_hit: OnHit::Normal, crippled: true, corpse: true, overkill: 0.0, max_health: 0.0, by, point, dir: [0.0, 0.0, 1.0], scripted: Some(fate), roll: None })
 }
 
 #[cfg(test)]
@@ -203,6 +206,10 @@ mod tests {
     use fnv_sim::{SimConfig, World as SimWorld};
 
     fn resolve_check(parts_list: Vec<BodyPart>, on_hit: OnHit, target: FormId) -> (Vec<Dismembered>, Vec<(i32, bool)>, u32, u32) {
+        resolve_check_with_roll(parts_list, on_hit, target, None)
+    }
+
+    fn resolve_check_with_roll(parts_list: Vec<BodyPart>, on_hit: OnHit, target: FormId, roll: Option<f32>) -> (Vec<Dismembered>, Vec<(i32, bool)>, u32, u32) {
         let script = ScriptState::over_no_plugins();
         let (forms, refs) = {
             let game = &script.rt.as_ref().unwrap().game;
@@ -227,6 +234,7 @@ mod tests {
             point: [0.0, 0.0, 10.0],
             dir: [1.0, 0.0, 0.0],
             scripted: None,
+            roll,
         });
 
         let mut app = App::new();
@@ -305,6 +313,29 @@ mod tests {
             ..BodyPart::default()
         };
         let (events, gone, exploded, severed) = resolve_check(vec![no_explode], OnHit::Normal, FormId(0x1003));
+        assert!(events.is_empty() && gone.is_empty() && exploded == 0 && severed == 0);
+    }
+
+    #[test]
+    fn resolve_honors_prerolled_dismember_roll() {
+        let head = BodyPart {
+            part_type: Some("Head 1".into()),
+            flags: vec!["Severable".into(), "Explodable".into()],
+            health_percent: 25,
+            actor_value: Some("Perception Condition".into()),
+            explodable_chance_percent: 50,
+            ..BodyPart::default()
+        };
+        // Default severable+explodable head: 52.5% explode, 22.5% sever, 25% intact.
+        let (events, gone, exploded, severed) = resolve_check_with_roll(vec![head.clone()], OnHit::Normal, FormId(0x1010), Some(0.0));
+        assert_eq!(gone, vec![(1, true)]);
+        assert_eq!((exploded, severed, events.len()), (1, 0, 1));
+
+        let (events, gone, exploded, severed) = resolve_check_with_roll(vec![head.clone()], OnHit::Normal, FormId(0x1012), Some(0.6));
+        assert_eq!(gone, vec![(1, false)]);
+        assert_eq!((exploded, severed, events.len()), (0, 1, 1));
+
+        let (events, gone, exploded, severed) = resolve_check_with_roll(vec![head], OnHit::Normal, FormId(0x1011), Some(0.99));
         assert!(events.is_empty() && gone.is_empty() && exploded == 0 && severed == 0);
     }
 }

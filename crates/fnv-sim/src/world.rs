@@ -221,7 +221,8 @@ pub struct RefState {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub dropped_by: Option<FormId>,
     /// A created item reference the player dropped (by hand, a script's drop, a weapon
-    /// lost from the player's hand): in co-op every player sees it and any one can take
+    /// lost from the player's hand), or a co-op host's NPC dropped as it died
+    /// ([`World::drop_death_weapon`]): in co-op every player sees it and any one can take
     /// it [design]. Saved with the reference.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub player_drop: bool,
@@ -246,6 +247,13 @@ pub struct RefState {
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub shot: bool,
+    /// A dropped item still at the place the drop put it: the point it was dropped from,
+    /// its holder's position at the item's height. The engine checks the way from there to
+    /// the item before it gives the item collision, so an item put [`DROP_AHEAD`] in front
+    /// of a holder facing a wall is not left in or behind the wall (#6804); it is cleared
+    /// once the item moves. Saved with the reference.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dropped_from: Option<[f32; 3]>,
 }
 
 impl RefState {
@@ -1190,6 +1198,7 @@ impl<'a> World<'a> {
             made_at: None,
             made_rot: None,
             shot: false,
+            dropped_from: None,
             outfitted: false,
         })
     }
@@ -1903,6 +1912,39 @@ impl<'a> World<'a> {
         self.drop_groups(from, item, groups, Placing::Ahead)
     }
 
+    /// The weapon an actor drops as it dies: its equipped unit as [`World::drop_equipped`],
+    /// or one carried unit as [`World::drop_item`] when none is equipped. Each new
+    /// reference is listed beside the body ([`RefState::dropped_by`]). With `shared` (a
+    /// co-op host's world: the one world every player sees) it is also marked
+    /// [`RefState::player_drop`], so replication sends it to the guests and a pickup by
+    /// any player takes it for all [design: the host makes the drop, the guests' games
+    /// make none].
+    pub fn drop_death_weapon(&mut self, actor: FormId, item: FormId, shared: bool) -> Result<Vec<FormId>, SimError> {
+        let refs = match self.drop_equipped(actor, item) {
+            Ok(refs) if !refs.is_empty() => refs,
+            _ => self.drop_item(actor, item, 1)?,
+        };
+        for r in &refs {
+            if let Ok(s) = self.get(*r) {
+                s.dropped_by = Some(actor);
+                s.player_drop |= shared;
+            }
+        }
+        Ok(refs)
+    }
+
+    /// A co-op guest's side of a death drop: the unit [`World::drop_death_weapon`] would
+    /// drop (the equipped one, or one carried unit when none is equipped) leaves the
+    /// actor's inventory and no reference is placed. The host's world made the drop and
+    /// its reference is sent to the guest, so the guest's copy of the body must not keep a
+    /// second copy of the weapon [design]. Returns whether a unit was taken.
+    pub fn take_death_weapon(&mut self, actor: FormId, item: FormId) -> Result<bool, SimError> {
+        let equipped: i32 = self.inventory(actor)?.take_equipped(item).iter().map(|g| g.1).sum();
+        let taken = if equipped > 0 { equipped } else { self.inventory(actor)?.remove(item, 1) };
+        self.prune_equip_locks(actor);
+        Ok(taken > 0)
+    }
+
     fn drop_groups(&mut self, from: FormId, item: FormId, groups: Vec<(Extra, i32)>, placing: Placing) -> Result<Vec<FormId>, SimError> {
         let holder = self.get(from)?.clone();
         // A z rotation turns clockwise seen from above and 0 faces +Y (world.md §4), so
@@ -1946,6 +1988,7 @@ impl<'a> World<'a> {
                     made_at: None,
                     made_rot: None,
                     shot: false,
+                    dropped_from: Some([holder.pos[0], holder.pos[1], pos[2]]),
                 },
             );
             self.note_dynamic_touch(id, Some(item));
@@ -2888,6 +2931,7 @@ impl<'a> World<'a> {
                 made_at: Some((cell, pos)),
                 made_rot: Some(rot),
                 shot: false,
+                dropped_from: None,
             },
         );
         self.note_dynamic_touch(id, Some(base));

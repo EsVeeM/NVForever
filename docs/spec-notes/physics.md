@@ -617,6 +617,24 @@ So [design, #2753]:
 - Whether a shapeless `nvvoid` placeholder laid out dead should get a ragdoll at all is a
   question for the owner (owner-review.md).
 
+**Falling out of interiors (#6804).** Players' logs put the Bison Steve hotel
+(BisonSteve01/02), Silver Rush, the NCR prison and the REPCONN basement at the top of
+`dropped 0x… fell through the world` [observed: player reports, 0.8.1-0.9.2, issue #6804].
+A drop goes 50 units ahead of its holder and 30 over its feet (simulation.md §5) with no look at what
+is there. In an interior nothing lies under the far side of a wall: in BisonSteve01 a rifle
+dropped by the player facing a 40-unit wall from 25 units away was put inside the wall, pushed
+out on the far side and fell; one dropped from 5 units away was put beyond it and fell; both
+were put back where they were dropped and fell again on the next build of their collision
+[observed: smoke `interior-drop-against-wall`, 2026-12-09, before the fix]. So [design,
+#6804]: a drop records where it was dropped from (`RefState::dropped_from`: the holder's x, y
+at the item's height; cleared once physics moves the item), and before the item gets its
+collision a level ray from there to the item's box middle, ignoring actors, loose bodies and
+the layers a character passes through, looks for anything fixed up to the box's far side.
+One found pulls the item back along the way until its box clears it by 2 units, at most to
+the point it was dropped from (`collision of dropped 0x… pulled back N units towards where it
+was dropped from …`). This covers an NPC's death drop, a scripted drop and the player's hand
+drop (whose ring places may also lie behind the player).
+
 ### 4.3.1 Clutter at cell load: asleep, jointed objects held (`engine/nvf-play`, 2026-10-11)
 
 **The playtest.** Loading Chet's store (GSGeneralStore) threw the shelves' items about
@@ -3145,6 +3163,38 @@ Advanced Riot Gear in The Divide, at (7997, 7957, 18635), cell 0x04002FD8 of
   `crates/fnv-phys/scripts/lr_false_stair_walk.json` and `..._run.json` (the player's own
   parameters).
 
+### 6.9.4 Ranger Station Charlie's mobile home: the plank under the door header (issue #6053, 2026-12-09)
+
+In the mobile home `MobileHomeASNV` 0x000BB9A2 the plank `WoodPlanksGroup01` 0x000CD1B0 pokes
+into the doorway; its top end lies 19 units over the floor (6864 on 6845), right under the
+door's header, whose lower edge is about 6990 [observed: `fnvtool phys walk`, vertical rays].
+With the player's measured height (§ "Capsule height", 130 below a ceiling) the doorway is a
+few units too low once the plank lifts the player: NVForever's character gets out in 4 of 51
+walks [observed: `fnvtool phys walk`, 2026-12-05].
+
+**The original lets the player through** [observed: capture job `o37f_trailer_walk_6053`, save
+nvfstrip, `cow WastelandNV 1 -12`, the player set inside at z 6850 facing heading 135, forward
+held 3.5 s by `HoldControl 0`, GetPos every 3 loops; 2026-12-09]:
+
+- From the middle of the doorway, (4176, −49106) and (4188, −49121), the player got out every
+  time: running (the save's always-run), walking and sneaking (running). Along the walk the
+  feet stay at 6845.6 to about 50 units from the start, rise onto the plank to **6864–6870**
+  at 70–100 units (6865.1 at the highest sample walking, 6869.7 sneaking), then go down the
+  plank and the ground outside (6820 at 210 units). The rise is smooth, a few units a sample:
+  no stop and no dip under the header.
+- From 62 units to the side, (4146, −49164), the player stopped 56 units out at floor height
+  (6845.6) walking and running, and at 6861 sneaking, against the door frame, and stayed
+  there for the rest of the 3.5 s.
+- Walking in from outside (from (4296, −49226), heading 315) went up the plank (6863.9 at its
+  top) and down onto the floor inside.
+
+So the original's player passes under the header with the feet at 6865–6870, a head of
+about 130 units reaching 6995–7000, above the header's measured lower edge (about 6990).
+Either the header's collision lies higher than the vertical rays found, or the original's
+character leaves the head some give over a ledge it is stepping up [hypothesis; neither is
+measured]. NVForever should let a character through the middle of this doorway in every gait;
+the engine change is #6053.
+
 ### 6.8.1 Dead actors' characters, small actors' characters (playtest list 7 items 14 and 35, 2026-10-23)
 
 - **Item 14** [observed: owner, "bodies glide along the floor ... like they are still
@@ -3179,6 +3229,44 @@ Advanced Riot Gear in The Divide, at (7997, 7957, 18635), cell 0x04002FD8 of
   never met the player (ragdoll.md). Smoke `mantis-nymph-step-on`. Not done: the player
   does not step *onto* a living small creature (its block stops the player at 32 units
   from a nymph; the nymph's own script kills it at 50, so in that cell this never shows).
+
+### 6.9.4 Pinned between boulders: freed to the nearest free spot (issue #6935, 2026-12-09)
+
+**Report** [observed: player report R-966B2865, 0.9.2]: north-west of Goodsprings (WastelandNV
+cell -13,1) the player could not walk or jump out of a hollow ringed by boulders and used
+the console; the report's snapshot puts the feet at (-50903, 7008, 8339).
+
+**Where** [observed: `fnvtool world refs`, `fnvtool phys walk`, 2026-12-09]: two placed
+`NVNRockCanyon12` boulders, 0x00122057 at (-50892, 7076, 8320) and 0x00122058 at (-50837,
+6942, 8373), both tilted 0.2-0.34 rad about x and y, leave a slot over the landscape
+between them. Their collision is one closed packed triangle mesh each (84 triangles, every
+welded edge shared by two). A character falling between them from their tops (placed at
+(-50950, 6960, 8440) and walked north-east, or placed at (-50870, 7071, 8409) and walked
+south) comes to rest on the landscape at (-50903, 7008, 8340), touching both. There every
+sweep in 8 directions at run speed, the step up and a jump moved it 0 units, 8.5 s on end;
+an upward cast of the shape meets rock at once, 45.9 units above the feet (in its lower
+half: a face leaning over its side within the controller's contact distance), and no
+step of 8 units in 16 directions makes headway. The arrival puts a character placed at
+(-50903, 7008) in the same spot (`--pos`), where the run's feet stayed at the end
+[observed: smoke run before the fix].
+
+**Original** [hypothesis]: no capture; the original's player is not known to be caught so
+there (no other report). Its controller's shape is not ours (§6, capsule height), so
+whether the same slot would hold it is open.
+
+**Rule** [design, `fnv_phys` `Character::free_when_pinned`, on for the player only]: a
+character on the ground, out of the water, asked to move or jump, whose step makes no
+headway (under 0.25 units) while its shape cannot rise 1 unit because what is above meets
+it in its lower half (a ceiling at the head never counts) is pinned; after 0.5 s pinned
+(`PINNED_SECS`), if a step of 8 units in none of 16 directions makes headway, it is put on
+the nearest spot where it stands and fits (`character_spot`, from the feet's level or 48
+above) and is not pinned again: rings 8 units apart out to 96, each tried first in the
+direction asked. Log line `physics: the player was pinned by the feet at (..) under an
+edge N units up; put at (..)`. In the slot it is put 8 units away on a boulder's edge and
+runs on in every direction [observed: `fnvtool phys walk` with `"free_when_pinned": true`].
+The parity-checked walks do not set it, so their rules are unchanged. Smoke
+`boulder-hollow-walk-out`; tests `a_player_pinned_in_a_slot_is_freed`,
+`a_player_against_a_wall_or_under_a_low_ceiling_is_left_where_it_is`.
 
 ### 6.10 Heavy bodies do not give way to characters (playtest list 7 item 37, 2026-10-23)
 
@@ -3503,7 +3591,9 @@ instead, scaled by the stroke cycle of its optional `stroke` (`"forward"`, `"bac
 `"side"`; `fnv_phys::swim`, §6.6) counted from the first swimming step with a non-zero
 `swim_velocity`; without `stroke` the speed is constant (§6.6 says why that stays the
 default). A segment's optional `place` ([x, y, z]) puts the feet there before its first
-step, keeping the swimming state, as the game's `SetPos` does. Output:
+step, keeping the swimming state, as the game's `SetPos` does. A top-level
+`"free_when_pinned": true` frees the character when pinned, as the game's player is
+(§6.9.4); the output then has `freed` (`step`, `from`, `to`, `overhang`). Output:
 the `phys cell` document's world fields (`cell` ... `refs`, with `params` and `character`
 as used), then
 
@@ -3645,3 +3735,9 @@ on by default), `engine/nvf-play/src/collision_view.rs` (drawing, Bevy gizmos).
 [design] A crate-level landing damage calculation applies the actor's fall
 multiplier before `FallDamageInput { actor: u32, base: f64 }`, which returns
 `FallDamageOutput { damage: f64 }` in nonnegative health points.
+
+[design] Live landing damage invokes the hook after the fall rules and both the
+actor and power-armor multipliers, before the engine applies damage.
+`FallDamageInput` carries the landing actor's form ID and the resulting damage
+in health points. The output must be finite and within `0..=f32::MAX` health
+points.

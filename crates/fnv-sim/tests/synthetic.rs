@@ -2067,6 +2067,8 @@ fn drops_land_ahead_of_and_above_the_holder() {
     let pos = w.peek(r).unwrap().pos;
     assert!((pos[0] - (10.0 + DROP_AHEAD)).abs() < 1e-3 && (pos[1] - 20.0).abs() < 1e-3, "{pos:?}");
     assert_eq!(pos[2], 30.0 + DROP_ABOVE);
+    // Where it was dropped from: the holder at the item's height (#6804).
+    assert_eq!(w.peek(r).unwrap().dropped_from, Some([10.0, 20.0, 30.0 + DROP_ABOVE]));
 }
 
 #[test]
@@ -2930,4 +2932,39 @@ fn builtin_default_gmsts_resolve_mutate_and_yield_to_esm_overrides() {
     assert_eq!(w_esm.setting_value("FCharacterDefaultTurningSpeed"), Some(&Setting::Float(135.0)));
     w_esm.change_setting("FCharacterDefaultTurningSpeed", Setting::Float(225.0)).unwrap();
     assert_eq!(w_esm.setting_f32("fCharacterDefaultTurningSpeed"), Some(225.0));
+}
+
+/// An actor's death drop is the host's to make in co-op: it is marked as one every player
+/// sees and any one can take, which is what sends it to the guests (`player_drop`); in a
+/// single-player world it stays an ordinary created reference. Either way it is listed
+/// beside the body.
+#[test]
+fn a_death_drop_is_shared_only_when_the_world_is_a_hosts() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let holder = id(SAFE_REF);
+    w.add_item(holder, id(PISTOL), 2).unwrap();
+    let solo = w.drop_death_weapon(holder, id(PISTOL), false).unwrap();
+    assert_eq!(solo.len(), 1);
+    assert!(!w.peek(solo[0]).unwrap().player_drop, "single player: not shared");
+    let shared = w.drop_death_weapon(holder, id(PISTOL), true).unwrap();
+    assert_eq!(shared.len(), 1);
+    assert!(w.peek(shared[0]).unwrap().player_drop, "a co-op host's: every player sees it");
+    assert_eq!(w.dropped_beside(holder), vec![solo[0], shared[0]], "both lie beside the body");
+}
+
+/// A co-op guest's game takes the weapon of an actor that died out of its copy of the body
+/// and places nothing: the only copy is the reference the host's world dropped. One unit
+/// goes, as one unit is dropped on the host.
+#[test]
+fn a_guests_death_weapon_leaves_the_body_without_a_reference() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let holder = id(SAFE_REF);
+    w.add_item(holder, id(PISTOL), 2).unwrap();
+    assert!(w.take_death_weapon(holder, id(PISTOL)).unwrap());
+    assert_eq!(w.item_count(holder, id(PISTOL)).unwrap(), 1, "one unit left the body");
+    assert!(w.dropped_beside(holder).is_empty(), "the guest's world places no reference");
+    assert!(w.take_death_weapon(holder, id(PISTOL)).unwrap());
+    assert!(!w.take_death_weapon(holder, id(PISTOL)).unwrap(), "nothing left to take");
 }

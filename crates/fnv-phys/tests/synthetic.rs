@@ -497,6 +497,84 @@ fn door_walkers() -> Vec<(&'static str, CharacterParams)> {
     vec![("player", player), ("npc", npc), ("creature 30", small(30.0)), ("creature 60", small(60.0))]
 }
 
+/// A tight square well round the origin: walls 60 high whose inner faces pass `half`
+/// from the axis 46 up, those across x leaning in by `lean` radians (towards the axis
+/// going up), with an extra box `extra` (centre, half extents) when given.
+fn well(half: f32, lean: f32, extra: Option<([f32; 3], [f32; 3])>) -> PhysWorld {
+    let mut w = ground();
+    let (t, zl) = (10.0f32, 16.0f32);
+    for (id, side) in [(1, 1.0f32), (2, -1.0)] {
+        // Turned about y so the inner face (local x = -side·t) leans in going up.
+        let (s, c) = (-side * lean).sin_cos();
+        let rotation = [c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c];
+        // The face's point at local z = zl lies at (side·half, 0, 46).
+        let (lx, lz) = (-side * t, zl);
+        let position = [side * half - (c * lx + s * lz), 0.0, 46.0 - (-s * lx + c * lz)];
+        w.add_ref(&RefPose { form_id: id, position, rotation, scale: 1.0 }, &[object(boxed([t, half + 2.0 * t, 30.0]), Motion::Static)]);
+    }
+    for (id, side) in [(3, 1.0f32), (4, -1.0)] {
+        w.add_ref(&at(id, [0.0, side * (half + t), 30.0]), &[object(boxed([half + 2.0 * t, t, 30.0]), Motion::Static)]);
+    }
+    if let Some((centre, h)) = extra {
+        w.add_ref(&at(5, centre), &[object(boxed(h), Motion::Static)]);
+    }
+    w
+}
+
+#[test]
+fn a_player_pinned_in_a_slot_is_freed() {
+    // Issue #6935: between two boulders north-west of Goodsprings the player stood where
+    // no sweep, step up or jump moved it (rock within the controller's contact distance
+    // all round, a face leaning over it met 46 units up) and needed the console. Here a
+    // tight well of walls 60 high, two leaning in. After `PINNED_SECS` of asking to move
+    // it is put on the nearest free spot, a wall's top.
+    let p = CharacterParams::default();
+    let mut w = well(p.radius + 0.6, 0.005, None);
+    let mut c = w.add_character(1, p, [0.0, 0.0, 0.5]);
+    c.free_when_pinned = true;
+    settle(&mut w, &mut c, 30);
+    let start = c.feet;
+    let pinned = (PINNED_SECS * 60.0) as usize - 2;
+    let steps = walk(&mut w, &mut c, [-344.0, 0.0], pinned);
+    assert!(steps.iter().all(|s| s.feet == start) && c.freed.is_none(), "not pinned: {:?}", c.feet);
+    walk(&mut w, &mut c, [-344.0, 0.0], 4);
+    let f = c.freed.take().expect("freed");
+    assert_eq!(f.from, start);
+    assert!(f.overhang < p.height / 2.0, "{f:?}");
+    // On top of the wall in the direction asked.
+    assert!(c.feet[0] < -p.radius && c.feet[2] > 59.0, "{:?}", c.feet);
+    assert!(w.queries().character_overlap(&c, c.feet).is_empty(), "put where it fits: {:?}", c.feet);
+}
+
+#[test]
+fn a_player_against_a_wall_or_under_a_low_ceiling_is_left_where_it_is() {
+    // The rule of #6935 moves no one who presses into a wall, nor one boxed in under a
+    // ceiling at its head (met in the upper half).
+    let p = CharacterParams::default();
+    let mut w = ground();
+    w.add_ref(&at(1, [110.0, 0.0, 100.0]), &[object(boxed([10.0, 200.0, 100.0]), Motion::Static)]);
+    let mut c = w.add_character(1, p, [0.0, 0.0, 0.5]);
+    c.free_when_pinned = true;
+    settle(&mut w, &mut c, 30);
+    walk(&mut w, &mut c, [344.0, 0.0], 240);
+    assert!(c.freed.is_none() && c.feet[0] < 100.0 && c.feet[0] > 70.0, "{:?} {:?}", c.freed, c.feet);
+
+    let top = p.height + 1.0;
+    let mut w = well(p.radius + 0.6, 0.0, Some(([0.0, 0.0, top + 5.0], [40.0, 40.0, 5.0])));
+    let mut c = w.add_character(1, p, [0.0, 0.0, 0.5]);
+    c.free_when_pinned = true;
+    settle(&mut w, &mut c, 30);
+    let start = c.feet;
+    for (v, jump) in [([344.0, 0.0], false), ([0.0, 344.0], true)] {
+        for _ in 0..90 {
+            w.move_character(&mut c, CharacterInput { velocity: v, jump, ..Default::default() });
+            w.step();
+        }
+    }
+    assert!(c.freed.is_none(), "{:?}", c.freed);
+    assert!((c.feet[0] - start[0]).abs() < 1.0 && (c.feet[1] - start[1]).abs() < 1.0, "{:?}", c.feet);
+}
+
 #[test]
 fn character_walks_out_over_a_threshold_lip() {
     // Issue #2494: walking out of a caravan the cone bottom rests on the lip's edge, which
