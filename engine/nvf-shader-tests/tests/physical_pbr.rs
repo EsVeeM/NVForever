@@ -478,7 +478,7 @@ fn every_world_material_compiles_with_physical_aerial_lut() {
 }
 
 /// Distant lights shader (`distant_lights.wesl`): compiles and validates across Display and
-/// Physical modes, aerial LUT on/off, depth prepass on/off, fog on/off, and tonemap on/off;
+/// Physical modes, aerial LUT on/off, depth prepass on/off and fog on/off;
 /// binds `nvf_aerial` (53) only under `NVF_PHYSICAL_PBR && NVF_AERIAL_LUT`, omits
 /// `view_transmission_texture` (24) under `NVF_PHYSICAL_PBR`, and never references
 /// fragment-only bindings (13, 20, 24–25, 53–55) from the vertex entry point.

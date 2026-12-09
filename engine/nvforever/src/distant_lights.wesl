@@ -96,7 +96,7 @@ struct GlowOut {
     // (read only under Physical lighting with the depth prepass).
     @location(5) soft_dist: f32,
     // Nyquist-safe upper bound on Physical pinpoint core exponent `core_k` so cores never
-    // shrink below ~0.70 render pixels FWHM and strobe during camera pans.
+    // shrink below about 0.7 render pixels in half width and strobe during camera pans.
     @location(6) @interpolate(flat) core_max_k: f32,
 }
 
@@ -211,7 +211,8 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
     var shimmer: f32 = 1.0;
     var flame_tint = vec3<f32>(1.0, 1.0, 1.0);
     @if(NVF_PHYSICAL_PBR) {
-        let t_wrap = globals.time % TIME_WRAP;
+        // Held at 0: the remainder may come out a hair below it just under a multiple.
+        let t_wrap = max(globals.time % TIME_WRAP, 0.0);
         if motion > 0.5 && motion < 1.5 {
             // Organic 2-octave fire crackle; warm-amber dip tint gated by source warmth so
             // flickering white/blue neon keeps its true hue.
@@ -250,8 +251,12 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
     var widths = vec2<f32>(1.0, 1.0);
     var kind = select(0.0, 3.0, vertex.shape.w > 2.5);
     // Keep soft depth band strictly inside `pull` so unoccluded wall-mounted signs stay at
-    // full brightness (`gap ≈ pull >= soft_dist`).
-    var soft_dist = min(pull * 0.85, clamp(own * 0.35, 12.0, 90.0));
+    // full brightness. The fade measures the gap in view depth, and a pull along the line
+    // to the eye gives `pull * toward` of it (`toward`: that line against the view's back
+    // axis, under 1 away from the screen's centre), so the band takes the same share.
+    let back = normalize(view.world_from_view[2].xyz);
+    let toward = max(dot(to_cam, back), 0.0);
+    var soft_dist = min(pull * toward * 0.85, clamp(own * 0.35, 12.0, 90.0));
     var is_shaft = false;
     if vertex.shape.w > 0.5 && vertex.shape.w < 2.5 {
         // A shaft, when it shows as one: both ends in front of the camera, its length on
@@ -290,11 +295,12 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
                     end_pull = min(min(own_w * 0.35, end_d * 0.02), WALL_PULL);
                 }
                 share = clamp(own_w / half_w, glow.extra.x, 1.0) * vertex.shape.z;
-                world = end + normalize(side) * (vertex.corner.x * half_w) + ((view.world_position.xyz - end) / max(end_d, 1e-4)) * end_pull;
+                let end_to_cam = (view.world_position.xyz - end) / max(end_d, 1e-4);
+                world = end + normalize(side) * (vertex.corner.x * half_w) + end_to_cam * end_pull;
                 corner = vec2<f32>(vertex.corner.x * half_w, select(0.0, 1.0, at_b));
                 kind = vertex.shape.w;
                 // Per-end soft distance so narrow lamp bases are never eaten by the wide end.
-                soft_dist = min(end_pull * 0.85, clamp(half_w * 0.65, 12.0, 160.0));
+                soft_dist = min(end_pull * max(dot(end_to_cam, back), 0.0) * 0.85, clamp(half_w * 0.65, 12.0, 160.0));
                 is_shaft = true;
             }
         }
@@ -443,7 +449,9 @@ fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
         let scene_depth = prepass_utils::prepass_depth(in.position, 0u);
         if scene_depth > 0.0 {
             let gap = depth_ndc_to_view_z(max(in.position.z, 1e-7)) - depth_ndc_to_view_z(max(scene_depth, 1e-7));
-            soft = smoothstep(0.0, max(in.soft_dist, 1.0), gap);
+            // No floor of a unit: a narrow shaft end is pulled by less than that, and a band
+            // wider than its pull would dim it with nothing in front.
+            soft = smoothstep(0.0, max(in.soft_dist, 1e-3), gap);
             if soft <= 0.001 {
                 discard;
             }
@@ -479,7 +487,8 @@ fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
         }
         @if(NVF_AERIAL_LUT) {
             if nvf_aerial.weather_range.w >= 0.5 {
-                // 3-channel Rayleigh wavelength-selective reddening normalized to unit
+                // 3-channel Rayleigh wavelength-selective reddening (the coefficients per
+                // km of physical_aerial_lut.wesl `BETA_R`) normalized to unit
                 // luminance so total attenuation still comes exclusively from `post()`.
                 let d_km = cam_d * max(nvf_aerial.params.y, 1e-7);
                 let t_rgb = exp(-vec3<f32>(5.802e-3, 13.558e-3, 33.100e-3) * (d_km * 1.15));

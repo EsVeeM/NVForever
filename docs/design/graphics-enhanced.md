@@ -4090,19 +4090,19 @@ what the feature mostly shows.
   [design: fitted by picture]:
   - *Round cards and placed lights*: a tight core, e^(-k r^2) (1 - r^2) with k 16 (24 for a
     placed light) easing to 10 (14) from 45,000 to 95,000 units and held so the core stays
-    about 0.7 render pixels wide, plus a glare skirt (1 - r^2) / (1 + s r^2)^2 whose s runs
+    about 0.7 render pixels in half width, plus a glare skirt (1 - r^2) / (1 + s r^2)^2 whose s runs
     from 11 on a clear night to 3.8 in haze and whose weight runs from 0.14 to 0.42 (0.72
     of that for a static's round glow). The haze figure is the weather's (its class, rain
     and fog distance on the CPU, `sky_overcast`; the physical aerial table's mist and
-    clearness where the view has it) plus up to 0.28 from 18,000 to 95,000 units. The card
-    is widened by 1 + 0.30 (22,000 to 82,000 units) + 0.80 x the haze to give the skirt
-    room; a core over a luminance of 1.2 turns toward warm white by up to 0.45. With the
+    clearness where the view has it) times 0.85, plus up to 0.28 from 18,000 to 95,000
+    units. The card is widened by 1 + 0.30 (22,000 to 82,000 units) + 0.80 x the CPU's
+    weather figure to give the skirt room; a core over a luminance of 1.2 turns toward warm white by up to 0.45. With the
     aerial table the light reddens with distance (Rayleigh coefficients per channel, kept
     at the same luminance: the fog alone dims it). A shaft drawn as a shaft has 0.55 of its
     light.
-  - *Town glow*: lights close together (within 5,500 units, at least 5 of them) get one
+  - *Town glow*: lights close together (within 5,500 units, at least 5 of them, their strengths times brightest colour channel summing to 5) get one
     wide dome above them (`CARD_SKYGLOW`, stronger in haze), and clusters within 2,400
-    units (at least 2) a flat pool at their feet (`CARD_POOL`), from 10,000 and 7,500 units
+    units (at least 2, summing to 2) a flat pool at their feet (`CARD_POOL`), from 10,000 and 7,500 units
     out; at most 32 domes and 48 pools (`synthesize_macro_glows`: by where the lights are,
     never by a cell's or town's name).
   - *Brightness per model*: a glowing static takes a strength from its glowing parts' mean
@@ -4116,7 +4116,7 @@ what the feature mostly shows.
     The clock wraps every 1,200 s and every rate is a whole number of cycles in that time,
     so nothing jumps at the wrap.
   - *Against the scene*: where the view has a depth prepass, a card is drawn up to 32
-    units nearer the camera (`WALL_PULL`; 0.35 of the light's own half size at most) so
+    units nearer the camera (`WALL_PULL`; 0.35 of the light's own half size and 0.02 of its distance at most) so
     the wall a lamp hangs on does not cut it, and fades out where the scene is close
     behind it, over a band held inside that pull (domes and pools over their own wider
     bands; a pool is pulled up to 160 units). So a lamp more than 32 units behind a
