@@ -48,6 +48,9 @@ pub enum Reason {
     TooSlow,
     NotTried,
     NoPath,
+    StillReading,
+    PlainPath,
+    Hidden,
 }
 
 impl Reason {
@@ -68,6 +71,9 @@ impl Reason {
             Reason::TooSlow => "The picture took too long to load.",
             Reason::NotTried => "The last picture did not load, so it was not tried again.",
             Reason::NoPath => "Drop the file from a folder, or type its path.",
+            Reason::StillReading => "A picture in this theme is still being read; try again in a moment or restart the launcher.",
+            Reason::PlainPath => "Paste a plain path.",
+            Reason::Hidden => "Picture hidden: text is hard to read.",
         }
     }
 }
@@ -96,11 +102,41 @@ pub fn check_file(name: &str) -> Result<(), Reason> {
     Ok(())
 }
 
+/// A file's size and change time, so a replaced picture is loaded again. A FAT32 drive keeps
+/// times in 2 s steps and some copies keep the old time: Use or Refresh reloads then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Stamp {
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+impl Stamp {
+    pub fn of(meta: &std::fs::Metadata) -> Stamp {
+        Stamp { len: meta.len(), modified: meta.modified().ok() }
+    }
+}
+
+/// A picture file's stamp without opening it (a link counts as itself in a theme's folder).
+pub fn stamp(path: &Path, in_place: bool) -> Option<Stamp> {
+    let meta = if in_place { std::fs::symlink_metadata(path) } else { std::fs::metadata(path) }.ok()?;
+    meta.is_file().then(|| Stamp::of(&meta))
+}
+
+/// The bytes read between two progress calls of [`read_file_with`].
+const CHUNK: usize = 256 * 1024;
+
 /// Reads a picture file whole, at most [`MAX_FILE`] bytes. A file in a theme's folder (`in_place`)
 /// must not be a link; a file the launcher copies may be one (a linked wallpaper is common on
 /// Linux). Only regular files are opened (a FIFO would block the open), and on Unix the file
 /// opened must be the one looked at.
+#[cfg(test)]
 pub fn read_file(path: &Path, in_place: bool) -> Result<Vec<u8>, Reason> {
+    read_file_with(path, in_place, &mut || {}).map(|(b, _)| b)
+}
+
+/// [`read_file`], calling `progress` each time bytes arrive (the loader's stall clock), and the
+/// file's stamp as it was opened.
+pub fn read_file_with(path: &Path, in_place: bool, progress: &mut dyn FnMut()) -> Result<(Vec<u8>, Stamp), Reason> {
     let gone = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Reason::Gone } else { Reason::LinkOrNotFile };
     let meta = if in_place { std::fs::symlink_metadata(path) } else { std::fs::metadata(path) }.map_err(gone)?;
     if !meta.is_file() {
@@ -122,11 +158,23 @@ pub fn read_file(path: &Path, in_place: bool) -> Result<Vec<u8>, Reason> {
         }
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|_| Reason::Damaged)?;
+    let mut src = file.take(MAX_FILE + 1);
+    let mut chunk = vec![0u8; CHUNK];
+    loop {
+        match src.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                bytes.extend_from_slice(&chunk[..n]);
+                progress();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(Reason::Damaged),
+        }
+    }
     if bytes.len() as u64 > MAX_FILE {
         return Err(Reason::TooBig);
     }
-    Ok(bytes)
+    Ok((bytes, Stamp::of(&opened)))
 }
 
 /// The picture kind from its first bytes, not its name.
@@ -196,12 +244,6 @@ pub fn shrunk(w: u32, h: u32, cap: u32) -> (u32, u32) {
 pub struct Decoded {
     pub width: u32,
     pub height: u32,
-    /// The picture's own size, after its EXIF orientation (so in the same axes as `width` and
-    /// `height`).
-    pub source: (u32, u32),
-    /// How much each axis was shrunk: `width / source.0` and `height / source.1` (1 when the
-    /// picture was not shrunk). The two can differ a little from rounding to whole pixels.
-    pub scale: (f32, f32),
     pub rgba: Vec<u8>,
 }
 
@@ -266,11 +308,9 @@ fn alpha_copy(color: ColorType, pixels: u64) -> u64 {
     }
 }
 
-/// Decodes a picture's bytes: PNG, JPEG or WebP by their first bytes, the first frame (an
-/// animated WebP) or the default image (an APNG), EXIF orientation applied, shrunk so its long
-/// side is at most `max_side` (the smaller of [`TARGET`] and the graphics card's largest
-/// texture), RGBA. Refused before any big allocation when too large for the caps.
-pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
+/// Opens a picture's decoder and checks its header against the caps: its size and the memory
+/// its decode is estimated to need.
+fn open(bytes: &[u8]) -> Result<(impl ImageDecoder + '_, (u32, u32), Limits), Reason> {
     let format = sniff(bytes)?;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
@@ -278,7 +318,7 @@ pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(BUDGET);
     reader.limits(limits.clone());
-    let mut decoder = reader.into_decoder().map_err(|e| match e {
+    let decoder = reader.into_decoder().map_err(|e| match e {
         image::ImageError::Limits(_) => Reason::TooLarge,
         _ => Reason::Damaged,
     })?;
@@ -292,6 +332,15 @@ pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
     if estimate(bytes, format, w, h, decoder.total_bytes() + alpha_copy(decoder.color_type(), w as u64 * h as u64)) > BUDGET {
         return Err(Reason::Memory);
     }
+    Ok((decoder, (w, h), limits))
+}
+
+/// Decodes a picture's bytes: PNG, JPEG or WebP by their first bytes, the first frame (an
+/// animated WebP) or the default image (an APNG), EXIF orientation applied, shrunk so its long
+/// side is at most `max_side` (the smaller of [`TARGET`] and the graphics card's largest
+/// texture), RGBA. Refused before any big allocation when too large for the caps.
+pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
+    let (mut decoder, (w, h), limits) = open(bytes)?;
     let _ = decoder.set_limits(limits);
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = read_pixels(decoder)?;
@@ -308,11 +357,8 @@ pub fn decode(bytes: &[u8], max_side: u32) -> Result<Decoded, Reason> {
     // Turned upright after the shrink: a quarter turn swaps both sizes alike, so the result is
     // the same as turning first, without a second full-size copy of the picture.
     img.apply_orientation(orientation);
-    let source = if (img.width(), img.height()) == (tw, th) { (w, h) } else { (h, w) };
     let rgba = img.into_rgba8();
-    let (width, height) = (rgba.width(), rgba.height());
-    let scale = (width as f32 / source.0 as f32, height as f32 / source.1 as f32);
-    Ok(Decoded { width, height, source, scale, rgba: rgba.into_raw() })
+    Ok(Decoded { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }
 
 /// Where a picture of `size` (pixels) is drawn in a window of `screen` (points), and the part
@@ -499,20 +545,14 @@ mod tests {
     fn orientation_turns_the_picture() {
         // A 4x2 JPEG with EXIF orientation 6 is drawn 2x4.
         let d = decode(&turned_jpeg(4, 2), TARGET).unwrap();
-        assert_eq!((d.width, d.height, d.source, d.scale), (2, 4, (2, 4), (1.0, 1.0)));
+        assert_eq!((d.width, d.height), (2, 4));
     }
 
     #[test]
     fn orientation_and_a_shrink_together() {
-        // 400x200 turned upright is 200x400; shrunk to a long side of 100 it is 50x100, a
-        // quarter on both axes, and the sizes are given upright.
+        // 400x200 turned upright is 200x400; shrunk to a long side of 100 it is 50x100.
         let d = decode(&turned_jpeg(400, 200), 100).unwrap();
-        assert_eq!((d.width, d.height, d.source), (50, 100, (200, 400)));
-        assert_eq!(d.scale, (0.25, 0.25));
-        // An uneven shrink: 301x100 to a long side of 150 rounds the short side.
-        let d = decode(&png(301, 100), 150).unwrap();
-        assert_eq!((d.width, d.height, d.source), (150, 50, (301, 100)));
-        assert!((d.scale.0 - 150.0 / 301.0).abs() < 1e-6 && (d.scale.1 - 0.5).abs() < 1e-6);
+        assert_eq!((d.width, d.height), (50, 100));
     }
 
     #[test]
@@ -561,6 +601,11 @@ mod tests {
         let file = dir.join("a.png");
         std::fs::write(&file, png(4, 4)).unwrap();
         assert_eq!(read_file(&file, true).unwrap(), png(4, 4));
+        let mut calls = 0;
+        let (_, st) = read_file_with(&file, true, &mut || calls += 1).unwrap();
+        assert!(calls >= 1);
+        assert_eq!(Some(st), stamp(&file, true));
+        assert_eq!(st.len, png(4, 4).len() as u64);
         assert_eq!(read_file(&dir.join("none.png"), true), Err(Reason::Gone));
         assert_eq!(read_file(&dir, true), Err(Reason::LinkOrNotFile));
         let big = dir.join("big.png");
@@ -610,7 +655,7 @@ mod tests {
     #[test]
     fn every_reason_is_one_sentence() {
         use Reason::*;
-        for r in [TooBig, NotPicture, TooLarge, Memory, Damaged, NoAnswer, LinkOrNotFile, Gone, Name, Extension, Relative, Crashed, TooSlow, NotTried, NoPath] {
+        for r in [TooBig, NotPicture, TooLarge, Memory, Damaged, NoAnswer, LinkOrNotFile, Gone, Name, Extension, Relative, Crashed, TooSlow, NotTried, NoPath, StillReading, PlainPath, Hidden] {
             let t = r.text();
             assert!(t.ends_with('.') && !t.ends_with("..") && t.chars().next().unwrap().is_uppercase(), "{t}");
         }
