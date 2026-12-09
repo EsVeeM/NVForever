@@ -508,7 +508,7 @@ while a shot leaves see it:
 | 3 | Target In List (a FLST) | 1 if the target's base or reference is in the list |
 | 4 | Target Distance | the distance from the player to the target, units |
 | 5 | Targeted Part (a body part's condition actor value) | 1 if the mark's part names that condition: the BPTD part's own Actor Value, as combat's limb hits read it (`fnv_game::combat::limb_condition`, 25–31) |
-| 6 | VATS Action | 1 for the code of the attack action (0) [hypothesis: Attack is the first] |
+| 6 | VATS Action | 1 if the parameter matches the shot's action: `0` (`VATS_ACTION_ATTACK`) for VATS attacks, `18` (`VATS_ACTION_KILL_CAM`) for real-time kill cameras outside VATS (§19.3) [hypothesis; observed: `*KC` paths test 18 `== 1`, their twins `== 0`, perk-entry-points.md §4; design: #6910] |
 | 7 | Is Success | 1 if the shot's hit roll succeeded (§17.4); 0 while a mark's chance is worked out |
 | 8–14 | Is Critical, Crit Effect Is, Crit Effect In List, Is Fatal, Explode Part, Dismember Part, Cripple Part | 0: none of them is known before the shot lands [design]; while a kill camera is chosen 8 and 11–14 answer about the landed shot (§19.3) |
 | 15 | Weapon Type Is (an animation type) | 1 if the weapon's DNAM animation type is it |
@@ -635,7 +635,9 @@ a single-shot weapon's line is unchanged (`<n> AP a shot`).
 
 Owner 2026-10-20: "for melee swap it to a teleport to target and attack but set it to a
 has to be in range within 5 meters or so for it to be allowed". (First written as a run
-at each mark; replaced before it was built into a run.)
+at each mark; replaced before it was built into a run.) Owner 2026-12-09 (#6990): the
+teleport holds for both styles, Classic as well as Dead Eye; a walking approach is not
+wanted.
 
 - **Marking** works as for guns, but only within `MELEE_MARK_REACH`, 350 units of the
   eye (5 m at 70 units a metre, `fnv-phys`): a click on an actor farther away marks
@@ -914,8 +916,9 @@ ours (§1), so where they fit in it is [design]. What they do comes from the rec
   `MUSMysteriousStrangerA01`, `A02`. The challenge "He Moves in Mysterious Ways"
   (NVChallengeMysterious) counts misc statistic 25, Mysterious Stranger Visits, to 15; its
   script adds Friendly Help.
-- Not used here: the camera path `MysteriousStrangerCameras` and its 13 shots (the
-  original's kill camera; VATS mode has none, §14).
+- Camera path `MysteriousStrangerCameras` and its 13 shots: Classic VATS asks for
+  `MysteriousStrangerCameras` via `GetVATSValue(16)` when the Stranger arrives (§19,
+  `docs/design/vats-classic.md` §8) [design: #6909]; Dead Eye does not (§14).
 
 ### 18.2 The helpers in VATS mode [design]
 
@@ -1064,7 +1067,8 @@ styles:
   then holds to the ragdoll's centre, followed smoothly (0.1 s), and to the last place
   seen when there is none. Before, it lost the target a frame after the kill and stood
   about the attacker, with the room about the two measured as none.
-- The last shot is held 3 real seconds longer.
+- The last shot is held 3 real seconds longer (`CLASSIC_HOLD` + `KILL_HOLD`, owner playtest
+  decision 2026-11-10).
 
 The settings page's Kill camera row (`kill-camera` in NVForever.ini, Gameplay; owner's
 playtest requests #1035 and #1037, 2026-10-31) narrows that [design: combat is not a
@@ -1077,6 +1081,15 @@ parity target; the original is thought to play one on any killing shot, hypothes
   player's.
 - **Every kill**: on every such kill, as before.
 - **Off**: never.
+
+When the Tweaks tab's **Kill Camera Outside V.A.T.S.** switch
+(`TweakSettings::kill_cam_outside_vats`, default `false`) is on, real-time kills by the
+player outside VATS mode (`combat::PLAYER_KILLS`, excluding VATS-originated hits and kills
+while VATS is active) also play a kill camera under the same `KillCamSetting` and
+`kill_cam_chance` rules, selecting the masters' `*KC` paths via `GetVATSValue(6, 18)`
+(`VATS_ACTION_KILL_CAM`) and waiting `fKillCameraCooldown` (20 s of unpaused virtual time) after each
+outside-VATS kill camera that actually plays (skipped kills do not consume the cooldown)
+[design: #6910].
 
 While one plays (#1034, #1036) [design] the HUD, the crosshair and the corner and quest
 notices are hidden (the notices wait, as under a message box), and the gameplay controls
@@ -1094,12 +1107,20 @@ entered; its first child chosen so wins, else the path itself when it has shots;
 passing path that gives nothing is passed over for its next sibling. The conditions run
 on the player with the target as target, while:
 
-- GetVATSValue answers about the last shot, with what is known once it landed: Is
-  Success 1, Is Fatal 1, Is Critical from the killing hit, Explode Part and Dismember
-  Part when a part of the target is gone (`Game::kill_outcome`), Cripple Part 0 [design];
-  VATS Action stays 1 only for action 0 (§12), so the `…KC` paths (action 18) and
-  `PlayerDeath` (15) are not taken [hypothesis: 18 is the original's kill camera outside
-  VATS, `fKillCameraCooldown`; 15 the player's death].
+- GetVATSValue answers about the shot, with its pre-rolled outcome (Classic VATS attack
+  cameras) or landed outcome (kill cameras): Is Success, Is Critical, Crit Effect Is (9,
+  matching `WEAP` `CRDT.effect` when critical), Crit Effect In List (10, matching an FLST
+  of critical effects when critical), Is Fatal (11), Explode Part (12), Dismember Part
+  (13), Cripple Part (14), Weapon Type Is (15), and Is Stranger (16, matching
+  `MysteriousStrangerCameras` during a Classic VATS Mysterious Stranger visit) [documented:
+  GECK wiki GetVATSValue, the names of 9–15; hypothesis: 16, observed only on
+  MysteriousStrangerCameras, perk-entry-points.md §4; design: #6909]; VATS Action (6)
+  compares against `VatsShot::action`
+  (`VATS_ACTION_ATTACK = 0` for VATS attacks, `VATS_ACTION_KILL_CAM = 18` for outside-VATS
+  real-time kills, so real-time kill cameras route to `DefaultHitsKC`, `MeleeWeaponAttackKC`,
+  `CloseCameras/*KC`, and `MrHouseKC` while VATS attacks skip them, and `PlayerDeath` (15)
+  remains untouched) [hypothesis: 18 is the original's kill camera outside VATS,
+  `fKillCameraCooldown`; 15 the player's death; design: #6910].
 - A GetDistance naming no reference measures to the target [hypothesis].
 - The area functions read the room measured by rays at the moment of the kill
   (`nvf_play::kill_cam::measure_room`): AreaFree, how far the way is free from the
@@ -1116,28 +1137,53 @@ landed, so its Shoot and Fly shots have passed].
 
 `nvf_play::kill_cam`:
 
-- It plays for its Max Time in real seconds (0.5 to 10) [hypothesis: with nothing to cut
-  to sooner, the most the page allows]; the world's clock runs at its Global time
-  multiplier (0.25 for most hit shots [observed]) in place of VATS mode's own scale, with
-  the sounds slowed as for VATS mode (§4); the player's and the target's multipliers are
-  not applied [design: one clock for the world]; its image space modifier plays.
+- It plays for its Max Time in real seconds (0.5 to 10, plus `CLASSIC_HOLD + KILL_HOLD`
+  on the last shot of a kill camera) [hypothesis: with nothing to cut to sooner, the most
+  the page allows]; the world's clock runs at its Global time multiplier (0.25 for most
+  hit shots [observed]) in place of VATS mode's own scale, with the sounds slowed as for
+  VATS mode (§4); the player's body, weapon cycle and queue scale by its Player time
+  multiplier (`KillCam::player_scale`, capped at `PLAYER_FASTEST` of real time), and the
+  target actor's locomotion, stance, combat pose, death, and idle clip advances in
+  `locomotion::drive` and `idles::drive` scale by its Target time multiplier
+  (`KillCam::target_scale`, when `time_target > 0.0`), while physics stepping and
+  hit-reaction elapsed timers stay on the world clock [documented: GECK wiki CameraShot
+  for the multiplier fields; design: #6909]; its image space modifier plays on kill
+  cameras.
 - The camera [hypothesis: the models carry no frame; this one puts their cameras where
   the shot names say, a front shot's at (−59, −226, 18) between the target and the
-  attacker, observed]: the model's animated root in a frame centred on the actor the shot
-  is held by (its Location; a projectile counts as the attacker) at its middle, +Y level
-  from the attacker to the target, +Z up; the frame follows the actor with Position
-  Follows Location, else it stays where the shot began. It looks at its Target actor's
-  middle moved Target % Between Actors of the way to the other actor (followed with
-  Rotation Follows Target, else as at the start), plus the model's own turn since its
-  first key as a sway. Don't Follow Bone is not told apart: the middle is used for every
-  shot [design]. It keeps in front of walls between the look point and it.
+  attacker, observed]: `CameraModel::sample` composes the animated root with the child
+  `NiCamera` node chain (`CameraModel::camera`) in a frame centred on the actor the shot
+  is held by (its Location: attacker, target, or tracked projectile via
+  `Combat::projectile_pose`, retaining the last projectile pose after impact and falling
+  back to the attacker when none was spawned [design: #6909]) at its middle, +Y level
+  from the attacker to the target (or projectile heading when Location is Projectile),
+  +Z up; when `START_AT_TIME_ZERO` is set the track starts at `0.0`, else at the
+  controller's `start_time` [hypothesis: inferred from the flag name; design: #6909]. With
+  Position Follows Location the frame follows the actor/projectile, else it stays where
+  the shot began. It looks at its Target actor's (or projectile's) middle moved Target %
+  Between Actors of the way to the other actor (followed with Rotation Follows Target,
+  else held at the initial look point), plus the model's own turn since its first key as a
+  sway. When `DONT_FOLLOW_BONE` is set, the camera drops only the bone-specific
+  hit-location focus offset (`focus` / `part_rise`) and anchors on the actor's center
+  while still honoring Position Follows Location and Rotation Follows Target [hypothesis:
+  inferred from the flag name; design: #6909]. It keeps in front of walls between the look
+  point and it.
+- When the model's `NiCamera` specifies a horizontal field of view (`CameraModel::fov_x`),
+  it is clamped to 15°–120°, converted to Bevy vertical FOV using the game's 4:3 Hor+
+  convention (`shot_vertical_fov` / `free_cam::vertical_fov`), and applied for the shot
+  (and carried across a model-driven attack's linger), then restored cleanly when the shot
+  and any linger end or switch to an angle or first-person shot; `KillCam::underlying`
+  exposes the saved pre-camera FOV so `aim_zoom`, `dialogue_zoom` and `free_cam` never
+  mistake the shot's FOV for the player's base FOV [design: #6909].
+- When `NO_TRACER` is set (`KillCam::no_tracer`), bullet tracer streaks and ballistic
+  hitscan tracer models are suppressed while the shot plays [hypothesis: inferred from the
+  flag name; design: #6909].
 - A First Person Camera shot leaves the view where it is (the slow motion and the
   modifier still play).
 - While a model's camera has the view, it counts as third person
   (`PlayerControl::cinematic`): the body is drawn, the first-person arms are not.
 - The player's death or any menu ends it.
-- Not built: the No Tracer flag; the shots' fields of view
-  (the player's stays); the death cameras (§19.5).
+- Not built: the death cameras (§19.5).
 
 ### 19.5 Death cameras
 
@@ -1151,6 +1197,11 @@ loaded but not played: the death camera is the owner's own design (`death_cam.rs
   <EDID>, …; room right/left/back/front …, target seen …`, or `… no camera path chosen`
 - `kill camera: shot <k> of <n> <EDID>: <model>, held by the <Location>, looking at the
   <Target>, <s> s at world speed <x>[, image space modifier <EDID>]`
+- `kill camera: a kill outside VATS mode (tweak), VATS Action 18: path <EDID> < <parent
+  EDID> < …; the next waits <s> s (fKillCameraCooldown)` for a real-time kill's camera
+  (§19.2, #6910)
+- `camera shot: the model's field of view, <x> degrees across (held to <h>; <v> high)` as a
+  shot's model field of view is put on the view (spec-notes/camera.md §5, #6909)
 - `kill camera: skipped, <n> enemies still in combat (<name> <ref>, …)` (Last enemy) or
   `kill camera: off in the settings` for a kill that shows none
 - `hud: hidden: the kill camera has the view` and `hud: back after the kill camera`;
@@ -1165,8 +1216,11 @@ loaded but not played: the death camera is the owner's own design (`death_cam.rs
 - Smoke: `vats-kill-cam` (one mark on a Goodsprings dog left with 1 health, the Fiends
   about it killed first: the shot kills it, a path and its shots play, the HUD goes and
   comes back, a held W and a look are held, the camera ends),
-  `vats-kill-cam-others-fighting` (another dog set on the player: skipped) and
-  `vats-kill-cam-off` (the row set to Off: none).
+  `vats-kill-cam-others-fighting` (another dog set on the player: skipped),
+  `vats-kill-cam-off` (the row set to Off: none), `kill-cam-outside-vats` (the tweak on: a
+  real-time kill's camera under a `*KC` path, the cooldown only when one plays) and
+  `vats-classic-camera-model` (a classic attack's camera through its NIF model and field
+  of view).
 
 ## 20. Placed objects as targets (2026-10-25)
 

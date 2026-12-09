@@ -665,7 +665,7 @@ fn draw(
     // have the view [observed: the owner's screenshots of the original's VATS, 2026-11-10,
     // no crosshair and no prompt].
     // Nor while it plays its queued attacks (`VatsMode::playing_back`).
-    let targeting = vats.is_some_and(|v| v.selected().is_some() || v.playing_back());
+    let targeting = vats.is_some_and(|v| v.classic_target().is_some() || v.playing_back());
     let playing = *state.get() == PlayState::Playing && !creator.is_some_and(|c| c.is_open()) && !held && !killcam && !targeting && !wheel.is_some_and(|w| w.is_open());
     // What the idle keeps off the screen, once per target.
     let kept = held.then(|| target.0.as_ref().map(|t| t.name.clone())).flatten();

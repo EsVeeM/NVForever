@@ -808,6 +808,7 @@ pub fn read_controls(
     stance: Option<Res<crate::inertia::MovementInertia>>,
     campfire: Option<Res<crate::campfire::SecondAction>>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
+    vats: Option<Res<crate::vats_mode::VatsMode>>,
 ) {
     control.holstered_by_input = false;
     if let Some(held) = held_sneak.as_deref_mut() {
@@ -996,7 +997,7 @@ pub fn read_controls(
     let wheel = switches.is_none_or(|s| s.vanity_wheel);
     // The player's tweak: the wheel moves the camera only with Toggle View held [design: docs/design/tweaks.md].
     let wheel = wheel && !(tweaks.as_ref().is_some_and(|t| t.camera_wheel_needs_pov) && !input.pressed(Control::TogglePov));
-    if wheel && c.third_person_view() && scroll.delta.y != 0.0 && !input.suppressed() && !input.hold.as_deref().is_some_and(|h| h.glance) && !crate::quick_loot::holds_input() {
+    if wheel && c.third_person_view() && scroll.delta.y != 0.0 && !input.suppressed() && !input.hold.as_deref().is_some_and(|h| h.glance) && !crate::quick_loot::holds_input() && !vats.as_deref().is_some_and(|v| v.holds_view()) {
         c.distance = zoom(c.distance, scroll.delta.y);
     }
     // The player's tweak: drawing goes to first person, holstering to third [design: docs/design/tweaks.md].
@@ -2340,5 +2341,26 @@ mod tests {
         assert_eq!(stats.held, [1, 0, 0, 0, 0, 0, 0]);
         assert_eq!(stats.summary(), "movement 1");
         assert_eq!(LockStats::default().summary(), "nothing");
+    }
+
+    #[test]
+    fn third_person_wheel_zoom_yields_while_classic_vats_holds_view() {
+        use crate::vats_mode::{Phase, VatsMode};
+
+        let mut a = app();
+        a.world_mut().resource_mut::<PlayerControl>().pov = Pov::Third;
+        let start = a.world().resource::<PlayerControl>().distance;
+
+        // Classic VATS marking holds the view: scroll wheel must not change third-person distance.
+        a.insert_resource(VatsMode::for_test_classic(Phase::Marking, Some(1)));
+        a.world_mut().resource_mut::<AccumulatedMouseScroll>().delta.y = -2.0;
+        a.update();
+        assert_eq!(a.world().resource::<PlayerControl>().distance, start, "Classic VATS holds wheel from third-person camera zoom");
+
+        // Dead Eye does not hold the view: scroll wheel still zooms third-person distance.
+        a.insert_resource(VatsMode::for_test_dead_eye(Phase::Marking));
+        a.world_mut().resource_mut::<AccumulatedMouseScroll>().delta.y = -2.0;
+        a.update();
+        assert!(a.world().resource::<PlayerControl>().distance > start, "Dead Eye leaves third-person wheel zoom active");
     }
 }

@@ -1119,8 +1119,13 @@ impl App {
                 }
             });
         }
-        // The temporary folders of installs a launcher stopped before they ended (#5395).
+        // The temporary folders of installs a launcher stopped before they ended, and the
+        // `.part` files of Downloads copies cut short (#5395).
         std::thread::spawn(|| crate::fomod::sweep_stale_temps(&std::env::temp_dir(), crate::fomod::process_alive));
+        if let Some(h) = &app.home {
+            let downloads = h.root.join(DOWNLOADS);
+            std::thread::spawn(move || sweep_parts(&downloads, crate::fomod::process_alive));
+        }
         // Test aid: NVF_LAUNCHER_PAGE=mods opens the mod page for a layout shot.
         if std::env::var("NVF_LAUNCHER_PAGE").ok().as_deref() == Some("mods") {
             app.page = Page::Mods;
@@ -2372,11 +2377,45 @@ fn dir_is_under(path: &Path, root: &Path) -> bool {
     }
 }
 
-/// `<dest>.part`: where a Downloads copy is written before it is renamed into place.
+/// `<dest>.nvf<pid>.part`: where a Downloads copy is written before it is renamed into place.
+/// The launcher's process id in the name tells [`sweep_parts`] whose copy it is.
 fn part_path(dest: &Path) -> PathBuf {
     let mut part = dest.as_os_str().to_owned();
-    part.push(".part");
+    part.push(format!(".nvf{}.part", std::process::id()));
     PathBuf::from(part)
+}
+
+/// The launcher that writes a `.part` file: the pid in `<name>.nvf<pid>.part` ([`part_path`]),
+/// `Some(None)` for a plain `<name>.part` (launchers before #5395's sweep), `None` for a name
+/// that is no `.part` at all.
+fn part_owner(name: &str) -> Option<Option<u32>> {
+    let stem = name.strip_suffix(".part")?;
+    let pid = stem.rsplit_once(".nvf").map(|(_, pid)| pid).filter(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())).and_then(|pid| pid.parse().ok());
+    Some(pid)
+}
+
+/// On start (#5395): removes the `.part` files of Downloads copies cut short, in `dir` only
+/// (not its subfolders): those of a launcher that is gone (`alive` says no), and plain ones
+/// from launchers before the pid was in the name. Never this launcher's own, never a folder
+/// or a link. Returns what was removed; each one is also said in a line.
+fn sweep_parts(dir: &Path, alive: impl Fn(u32) -> bool) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut removed = Vec::new();
+    for entry in rd.flatten() {
+        let Some(owner) = entry.file_name().to_str().and_then(part_owner) else { continue };
+        if owner.is_some_and(|pid| pid == std::process::id() || alive(pid)) {
+            continue;
+        }
+        let path = entry.path();
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            eprintln!("launcher: removed a Downloads copy cut short: {}", path.display());
+            removed.push(path);
+        }
+    }
+    removed
 }
 
 /// Copies `src` to `dest` through `<dest>.part`, renamed into place once the copy is whole,
@@ -9871,6 +9910,36 @@ mod tests {
         assert_eq!(only_in_off_folders(&home, &off, &on, elsewhere), HashSet::from(["oldonly.esp".to_string()]));
         // With nothing else serving them, every plugin of a folder that is off is unticked.
         assert_eq!(only_in_off_folders(&home, &off, &HashMap::new(), |_| false).len(), 4);
+    }
+
+    /// #5395: on start, the `.part` files of copies cut short go: a gone launcher's and old
+    /// plain ones; a running launcher's, this one's, archives, folders and subfolders stay.
+    #[test]
+    fn sweep_parts_removes_only_cut_short_copies() {
+        assert_eq!(part_owner("Mod.7z.nvf42.part"), Some(Some(42)));
+        assert_eq!(part_owner("Mod.7z.part"), Some(None));
+        assert_eq!(part_owner("Mod.nvf.part"), Some(None));
+        assert_eq!(part_owner("Mod.nvfx1.part"), Some(None));
+        assert_eq!(part_owner("Mod.7z"), None);
+        assert_eq!(part_owner("Mod.part.7z"), None);
+        let mine = part_path(Path::new("Mine.7z"));
+        assert_eq!(part_owner(mine.to_str().unwrap()), Some(Some(std::process::id())));
+        let dir = crate::fomod::make_temp().unwrap();
+        let me = std::process::id();
+        for name in ["Gone.7z.nvf7.part", "Old.7z.part", "Running.7z.nvf8.part", "Kept.7z", &format!("Mine.7z.nvf{me}.part")] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("Folder.part")).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("Deep.7z.part"), b"x").unwrap();
+        let mut removed: Vec<String> = sweep_parts(&dir, |pid| pid == 8).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        removed.sort();
+        assert_eq!(removed, ["Gone.7z.nvf7.part", "Old.7z.part"]);
+        for kept in ["Running.7z.nvf8.part", "Kept.7z", &format!("Mine.7z.nvf{me}.part"), "Folder.part", "sub/Deep.7z.part"] {
+            assert!(dir.join(kept).exists(), "{kept}");
+        }
+        assert!(sweep_parts(&dir.join("missing"), |_| false).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #4589 (STRCMP-003): a profile folder not made yet is judged by its nearest existing

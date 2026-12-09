@@ -197,7 +197,7 @@ pub const SECTIONS: &[Section] = &[
     section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
-    section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction"]),
+    section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction", "deferred-present"]),
     section("Display", Some("Interface"), &["language", "menu-font", "sneak-gauges", "caravan-tips", "location-load-screens", "ui-scale", "menu-scale"]),
     // The crosshair's own category (#6663): the switch first, the style right after it;
     // the look's lists, Own opacity with its Opacity right after it; what shows in each
@@ -1331,6 +1331,12 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     // `TerrainLayersKey`), so the row greys while it is on (the game's page also says so by
     // its own rule, nvforever settings.rs `parallax_status`).
     ("terrain-parallax", "terrain-anti-tiling", &["Off"], "Not with Terrain anti-tiling."),
+    // The presenter cannot run with frame generation (its presenter owns the stand-ins) or
+    // latency reduction (whose markers describe the render thread's own present);
+    // deferred_present.rs keeps both off whatever the row says. "Off" here is the parent's
+    // state that keeps the row usable: the row greys with either mode on.
+    ("deferred-present", "frame-generation", &["Off"], "Not with frame generation."),
+    ("deferred-present", "latency-reduction", &["Off"], "Not with Latency reduction."),
 ];
 
 /// What a row needs of another row to apply: `parent` on (a switch on, a list past its first

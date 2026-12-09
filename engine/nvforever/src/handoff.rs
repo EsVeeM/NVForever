@@ -60,6 +60,10 @@
 //! hands over like the return to the main menu, and gives the new run the reason
 //! (`--load-refused`) for its message box.
 //!
+//! A timed run (`--run-seconds`) keeps its limit across the hand-over: the new run is given
+//! the seconds left ([`Budget`]), and a run whose time is up ends instead of handing over
+//! (log: `load: the run's time (--run-seconds) is up: the run ends ...`) [design, #6186].
+//!
 //! The new run gets this run's arguments but none of its test aids (`NVF_PLAY_TEST_*`:
 //! a console line that loads would load again in every new run), except test aid
 //! `NVF_PLAY_TEST_HANDOFF_EXIT=1`: the new run ends once it has taken over and its world
@@ -261,6 +265,66 @@ impl Handoff {
     }
 }
 
+/// Seconds of a timed run's limit (`--run-seconds`) that have counted so far, kept by the
+/// limit's own system (main.rs), so a hand-over to a new run can give it what is left.
+#[derive(Resource, Default)]
+pub struct RunTime(pub f32);
+
+/// A timed run's limit is for the whole run, however many processes it takes: a new run
+/// started by a load or the return to the main menu (a guest whose host's lobby ended,
+/// say) is given the seconds that are left, and no new run starts when none are [design:
+/// the unattended runs that give `--run-seconds` end on time; before this a new run had
+/// the whole limit again, and a second game ran after the first one's end].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Budget {
+    /// No limit given: a game played by hand.
+    Untimed,
+    /// This many seconds are left for the new run.
+    Left(f32),
+    /// The time is up (or too little is left for a new run to show anything): end.
+    Over,
+}
+
+/// Seconds a new run for the main menu needs to be worth starting [design: its loading
+/// screen alone takes longer; a limit that ends sooner would stop before it showed].
+pub const MENU_RUN_MIN_SECS: f32 = 10.0;
+
+/// The `--run-seconds` value in a command line, if there is one.
+fn run_seconds_of(args: &[String]) -> Option<f32> {
+    let mut found = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--run-seconds" {
+            found = it.next().and_then(|v| v.parse().ok());
+        } else if let Some(v) = a.strip_prefix("--run-seconds=") {
+            found = v.parse().ok();
+        }
+    }
+    found
+}
+
+/// What is left of a timed run's limit after `elapsed` seconds counted. `menu`: the new
+/// run is only the main menu, which is not started for a few seconds ([`MENU_RUN_MIN_SECS`]).
+pub fn run_budget(args: &[String], elapsed: f32, menu: bool) -> Budget {
+    let Some(limit) = run_seconds_of(args) else { return Budget::Untimed };
+    let left = limit - elapsed;
+    if left <= 0.0 || (menu && left < MENU_RUN_MIN_SECS) { Budget::Over } else { Budget::Left(left) }
+}
+
+/// The new run's command line with its `--run-seconds` set to what is left.
+pub fn with_run_seconds(args: &mut [String], left: f32) {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--run-seconds" && i + 1 < args.len() {
+            args[i + 1] = format!("{left:.1}");
+            i += 1;
+        } else if args[i].starts_with("--run-seconds=") {
+            args[i] = format!("--run-seconds={left:.1}");
+        }
+        i += 1;
+    }
+}
+
 /// The new run's arguments: this run's without those the save or the window decide
 /// (`keep`), and what to open.
 pub fn new_run_args(keep: &[String], what: Option<&LoadRequest>, placement: Option<Placement>, file: &Path) -> Vec<String> {
@@ -339,7 +403,7 @@ fn ready_file() -> PathBuf {
 #[allow(clippy::too_many_arguments)]
 pub fn leave(
     (mut asked, mut to_menu, mut refused): (MessageReader<LoadRequest>, MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<nvf_play::save::LoadRefused>),
-    (writes, hold): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>),
+    (writes, hold, run_time): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>, Option<Res<RunTime>>),
     mut handoff: ResMut<Handoff>,
     (mut cover, mut uncover): (MessageWriter<CoverRequest>, MessageWriter<Uncover>),
     #[cfg(not(target_os = "android"))]
@@ -382,6 +446,15 @@ pub fn leave(
             *h = Leaving::HandedOver;
             exit.write(AppExit::Success);
         }
+        // A timed run (`--run-seconds`) whose time is up ends instead of starting a new run
+        // with the whole limit again (`Budget`): a guest whose host's run ended first
+        // started a second game that ran on for the full time.
+        #[cfg(not(target_os = "android"))]
+        Leaving::Covered(r, _) if run_budget(&crate::command_line(), run_time.as_deref().map_or(0.0, |t| t.0), r.is_none()) == Budget::Over => {
+            info!("load: the run's time (--run-seconds) is up: the run ends instead of handing over to a new run");
+            *h = Leaving::HandedOver;
+            exit.write(AppExit::Success);
+        }
         Leaving::Covered(r, _) => {
             let file = ready_file();
             let _ = std::fs::remove_file(&file);
@@ -403,6 +476,9 @@ pub fn leave(
             #[cfg(not(target_os = "android"))]
             let started = {
                 let mut args = new_run_args(&keep, r.as_ref(), window.single().ok().map(|(e, w)| placement(w, e)), &file);
+                if let Budget::Left(left) = run_budget(&crate::command_line(), run_time.as_deref().map_or(0.0, |t| t.0), r.is_none()) {
+                    with_run_seconds(&mut args, left);
+                }
                 args.extend(handoff.1.iter().map(|why| format!("--load-refused={why}")));
                 std::env::current_exe()
                     .map_err(|e| format!("cannot find this program to start it again: {e}"))
@@ -1036,6 +1112,44 @@ mod tests {
         assert_eq!(old_run_done(false, None, s(300.0)), None);
         assert_eq!(old_run_done(false, Some(s(5.0)), s(5.0 + OLD_RUN_WAIT_SECS - 0.1)), None);
         assert_eq!(old_run_done(false, Some(s(5.0)), s(5.0 + OLD_RUN_WAIT_SECS)), Some(false));
+    }
+
+    fn line(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn a_timed_run_hands_over_only_the_time_it_has_left() {
+        // Played by hand: no limit.
+        assert_eq!(run_budget(&line(&["--play", "--menu"]), 500.0, true), Budget::Untimed);
+        // The guest of a pair: the host's lobby ended 143 s into a 170 s run.
+        let timed = line(&["--play", "--run-seconds", "170", "--no-music"]);
+        assert_eq!(run_budget(&timed, 143.0, false), Budget::Left(27.0));
+        assert_eq!(run_budget(&timed, 143.0, true), Budget::Left(27.0));
+        // Time up: no new run, with or without a save to load.
+        assert_eq!(run_budget(&timed, 170.0, false), Budget::Over);
+        assert_eq!(run_budget(&timed, 171.5, true), Budget::Over);
+        // A main-menu run for the last seconds is not worth starting; a load still is.
+        assert_eq!(run_budget(&timed, 165.0, true), Budget::Over);
+        assert_eq!(run_budget(&timed, 165.0, false), Budget::Left(5.0));
+        // The `=` form counts too, and the last value wins as it does for the parser.
+        assert_eq!(run_budget(&line(&["--run-seconds=60"]), 20.0, true), Budget::Left(40.0));
+    }
+
+    #[test]
+    fn the_new_run_is_given_the_time_left_not_the_whole_limit() {
+        let keep = crate::restart_args(&line(&["--play", "--run-seconds", "170", "--join", "x", "--no-music"]));
+        let mut args = new_run_args(&keep, None, None, Path::new("ready"));
+        with_run_seconds(&mut args, 27.0);
+        assert_eq!(args, ["--play", "--run-seconds", "27.0", "--no-music", "--menu", "--handoff", "ready"]);
+        assert_eq!(run_seconds_of(&args), Some(27.0));
+        let mut eq = line(&["--run-seconds=90", "--menu"]);
+        with_run_seconds(&mut eq, 12.5);
+        assert_eq!(eq, ["--run-seconds=12.5", "--menu"]);
+        // No limit given: nothing is added.
+        let mut none = line(&["--play"]);
+        with_run_seconds(&mut none, 5.0);
+        assert_eq!(none, ["--play"]);
     }
 
     #[test]

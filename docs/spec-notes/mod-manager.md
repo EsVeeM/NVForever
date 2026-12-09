@@ -66,7 +66,11 @@ The home also keeps the Downloads tab's archives in `downloads/`: a copy of each
 be installed again. The copy is made off the window's
 thread after the install. Nothing is downloaded there. The mod
 each archive made is read from the install record in `mod-meta/<mod>/source.txt`
-[design] (code: `App::keep_download`, `App::library_tab`).
+[design] (code: `App::keep_download`, `App::library_tab`). A copy is written as
+`<archive>.nvf<pid>.part` (the launcher's process id) and renamed once whole; the tab never
+lists a `.part`. On start the launcher removes the `.part` files of copies cut short: those
+whose launcher is gone, and plain `<archive>.part` ones from earlier launchers, never a running
+launcher's [design, #5395] (code: `part_path`, `sweep_parts`).
 
 A `mod-order.txt` in the launcher's earlier form is still read: lowest priority
 first, `*` on, a bare name off, `=` locked, `% name` a separator, `;` a comment.

@@ -1617,6 +1617,54 @@ impl Peer {
     }
 }
 
+impl Peer {
+    /// Where the guest's feet are at `now` for the host's hits and collisions, apart from
+    /// where its puppet is drawn (`pose`, [`DELAY`] behind): its newest state carried on by
+    /// its velocity (from the two newest states, level only) for the time since the state
+    /// came, at most [`HIT_LEAD_MAX`]. The drawn puppet is smoothed behind the guest, and a
+    /// hit volume left there met a runner 35 to 60 units behind where it was.
+    fn hit_feet(&self, now: f32, place: Place) -> Option<[f32; 3]> {
+        let &(tn, newest) = self.samples.back()?;
+        // The newest state may already be in the next place while the stand-in is still in the
+        // delayed one: then it is left where it is drawn.
+        if newest.place != place {
+            return None;
+        }
+        // The latest earlier state at least a gap before the newest.
+        let before = self.samples.iter().rev().skip(1).find(|(t, _)| tn - *t >= MIN_GAP);
+        let Some(&(tp, prev)) = before else { return Some(newest.feet) };
+        let gap = tn - tp;
+        let step = (0..3).map(|k| (newest.feet[k] - prev.feet[k]).powi(2)).sum::<f32>().sqrt();
+        if prev.place != newest.place || gap > HIT_LEAD_GAP_MAX || step > HIT_LEAD_TELEPORT || newest.has(flag::DOWN) || self.lost {
+            return Some(newest.feet);
+        }
+        let mut vel = [(newest.feet[0] - prev.feet[0]) / gap, (newest.feet[1] - prev.feet[1]) / gap];
+        let speed = vel[0].hypot(vel[1]);
+        if speed > HIT_LEAD_SPEED_MAX {
+            vel = vel.map(|v| v * HIT_LEAD_SPEED_MAX / speed);
+        }
+        let ahead = (now - tn).clamp(0.0, HIT_LEAD_MAX);
+        Some([newest.feet[0] + vel[0] * ahead, newest.feet[1] + vel[1] * ahead, newest.feet[2]])
+    }
+}
+
+/// The most the host carries a guest's hit position on from its newest state (seconds)
+/// [design: the drawn puppet is [`DELAY`] behind, a state is up to a send interval old and
+/// the state took a one-way trip; a longer guess overshoots a stop].
+const HIT_LEAD_MAX: f32 = 0.15;
+
+/// The fastest the carried-on position moves (units a second) [design: above a sprint, so a
+/// glitched pair of states cannot throw the hit position across the cell].
+const HIT_LEAD_SPEED_MAX: f32 = 450.0;
+
+/// A step between the two states longer than this (units) in one place is a teleport, not
+/// a run: nothing is carried on from it [design: a sprint over the longest gap, 0.5 s, is
+/// 225 units].
+const HIT_LEAD_TELEPORT: f32 = 300.0;
+
+/// States further apart than this (seconds) give no velocity [design: a stall, not a run].
+const HIT_LEAD_GAP_MAX: f32 = 0.5;
+
 /// The speed (units a second) from which a player between two states counts as moving.
 const MOVING_SPEED: f32 = 45.0;
 
@@ -2645,6 +2693,7 @@ fn stand_ins(
     actor_world: Option<Res<ActorWorld>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut hit_poses: Option<ResMut<nvf_play::hitvol::CoopHitPoses>>,
     (mut stats, main_menu, mut peer_actors, mut meltdown): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<ResMut<nvf_play::coop_downed::CoopPeerActors>>, Option<ResMut<nvf_play::coop_downed::CoopMeltdown>>),
     mut seat: Option<ResMut<nvf_play::coop_downed::CoopSeat>>,
 ) {
@@ -2658,6 +2707,10 @@ fn stand_ins(
         }
     }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    // Made again below, for the stand-ins that are in this world this frame.
+    if let Some(h) = hit_poses.as_deref_mut().filter(|h| !h.0.is_empty()) {
+        h.0.clear();
+    }
     let kept: HashSet<FormId> = if host { coop.peers.values().filter_map(|p| p.actor).collect() } else { HashSet::new() };
     for r in rt.game.coop_actors.keys().copied().collect::<Vec<_>>() {
         if !kept.contains(&r) {
@@ -2752,12 +2805,19 @@ fn stand_ins(
             // Outdoors: the grid cell under its feet (far away in the host's worldspace too).
             Place::Exterior(w) => sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&fnv_world::cell_of(feet[0], feet[1]))).copied().or(if place == here { cell } else { None }),
         };
+        // The place it is met and hit at is the guest's own, carried on from its newest
+        // state, not the smoothed place its puppet is drawn at (`Peer::hit_feet`).
+        let hit_feet = p.hit_feet(now, place).unwrap_or(feet);
         if let Ok(s) = sim.world.get(r) {
-            s.pos = feet;
+            s.pos = hit_feet;
             s.rot = [0.0, 0.0, yaw];
             s.cell = own_cell.or(cell);
         }
-        let _ = sim.world.set_enabled(r, (place == here || own_cell.is_some()) && !p.lost && !newest.has(flag::DOWN));
+        let live = (place == here || own_cell.is_some()) && !p.lost && !newest.has(flag::DOWN);
+        let _ = sim.world.set_enabled(r, live);
+        if let Some(h) = hit_poses.as_deref_mut().filter(|_| live && host) {
+            h.0.insert(r.0, nvf_play::hitvol::CoopHitPose { feet: hit_feet, crouched: newest.has(flag::SNEAKING) });
+        }
         if let Some(n) = rt.game.coop_actors.get_mut(&r).filter(|n| **n != p.name && !p.name.is_empty()) {
             n.clone_from(&p.name);
         }
@@ -4744,6 +4804,60 @@ mod tests {
         lost.samples.push_back((0.1, at(40.0)));
         lost.lost = true;
         assert!(!lost.pose(0.05).unwrap().3, "a player the link lost does not run on");
+    }
+
+    /// A runner's hit position is where the guest is, not where its smoothed puppet is
+    /// drawn: the drawn pose ([`DELAY`] behind) trails by tens of units at a run.
+    #[test]
+    fn a_runners_hit_position_leads_its_drawn_pose() {
+        let at = |x: f32| PlayerState::at(Place::Exterior(0xA001), [x, 0.0, 0.0], 0.0);
+        let mut p = Peer::default();
+        // 400 units a second, a state every 50 ms; the newest came at 1.0 s.
+        for i in 0..=20 {
+            p.samples.push_back((i as f32 * 0.05, at(i as f32 * 20.0)));
+        }
+        let now = 1.04;
+        let drawn = p.pose(now - DELAY).unwrap().1[0];
+        let hit = p.hit_feet(now, Place::Exterior(0xA001)).unwrap()[0];
+        // The guest, by its own velocity, is at 400 * 1.04.
+        assert!((hit - 416.0).abs() < 1.0, "hit {hit}");
+        assert!(hit - drawn > 35.0, "the drawn pose trails the hit position by {} units", hit - drawn);
+        // A guest that stopped: the newest two states agree, so nothing is carried on.
+        p.samples.push_back((1.05, at(400.0)));
+        assert!((p.hit_feet(1.1, Place::Exterior(0xA001)).unwrap()[0] - 400.0).abs() < 1e-3);
+    }
+
+    /// The lead is capped, never thrown across places, never past a down or a lost link.
+    #[test]
+    fn the_hit_position_lead_is_capped_and_stops_at_a_place_change_or_down() {
+        let at = |x: f32| PlayerState::at(Place::Exterior(0xA001), [x, 0.0, 0.0], 0.0);
+        let mut p = Peer::default();
+        p.samples.push_back((0.0, at(0.0)));
+        p.samples.push_back((0.05, at(20.0)));
+        // A second later and no state: no more than HIT_LEAD_MAX of 400 units a second.
+        let x = p.hit_feet(1.05, Place::Exterior(0xA001)).unwrap()[0];
+        assert!((x - (20.0 + 400.0 * HIT_LEAD_MAX)).abs() < 1e-2, "{x}");
+        // A glitched pair is held to the top speed.
+        let mut jump = Peer::default();
+        jump.samples.push_back((0.0, at(0.0)));
+        jump.samples.push_back((0.05, at(5000.0)));
+        assert_eq!(jump.hit_feet(0.2, Place::Exterior(0xA001)).unwrap()[0], 5000.0, "a teleport is not carried on");
+        let mut moved = Peer::default();
+        moved.samples.push_back((0.0, at(0.0)));
+        moved.samples.push_back((0.05, PlayerState::at(Place::Interior(7), [20.0, 0.0, 0.0], 0.0)));
+        // The delayed place is still the old one: left where it is drawn.
+        assert_eq!(moved.hit_feet(0.2, Place::Exterior(0xA001)), None);
+        // Once the stand-in is in the new place, the newest state's feet, no lead across it.
+        assert_eq!(moved.hit_feet(0.2, Place::Interior(7)).unwrap()[0], 20.0);
+        let mut down = Peer::default();
+        down.samples.push_back((0.0, at(0.0)));
+        down.samples.push_back((0.05, PlayerState { flags: flag::DOWN, ..at(20.0) }));
+        assert_eq!(down.hit_feet(0.2, Place::Exterior(0xA001)).unwrap()[0], 20.0);
+        let mut lost = Peer::default();
+        lost.samples.push_back((0.0, at(0.0)));
+        lost.samples.push_back((0.05, at(20.0)));
+        lost.lost = true;
+        assert_eq!(lost.hit_feet(0.2, Place::Exterior(0xA001)).unwrap()[0], 20.0);
     }
 
     /// A refused hit is logged with who, what, how much and why.

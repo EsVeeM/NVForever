@@ -68,8 +68,9 @@ Each phase is its own issue and pull request.
   (removed at start if left over) and a rename; re-saving an existing theme writes file by file,
   theme.json last. Deleting moves the folder to the system trash (`trash`), after a confirm; where the
   trash fails, a second confirm offers a permanent delete.
-- The `themes` folder is kept on uninstall, like saves (listed in `install-layout.md`; the maintainer
-  decides in #6949).
+- The `themes` folder lives in the home beside `saves\` (listed in `install-layout.md`). Nothing
+  NVForever ships deletes the home on desktop (the release is a folder; there is no uninstaller); on
+  Android, uninstalling the app deletes the home, saves and themes alike (`android.md`).
 
 ### theme.json
 
@@ -141,14 +142,18 @@ Save & Apply confirm and the update popup:
 | `gold` (as a fill or stroke) on `bg`, `panel` | 3:1 (warning only) |
 | `good`, `bad`, `gold` apart from each other | OKLab distance 0.10 or more |
 
-- `line` is a decorative border and has no floor. (None of the built-ins reaches 3:1 on `bg` and `panel`:
-  Classic 1.35-1.45:1, Mojave amber 1.72-1.81:1, Phosphor green 1.88-1.97:1.)
+- `line` has no floor, as on main. None of the built-ins reaches 3:1 on `bg` and `panel` (Classic
+  1.35-1.45:1, Mojave amber 1.72-1.81:1, Phosphor green 1.88-1.97:1). Panel and window borders are
+  decorative, but `line` is also the resting edge of controls (`widgets.inactive.bg_stroke`: an unchecked
+  checkbox, a text box), where 3:1 is the usual floor for a control's edge. This work keeps the built-ins'
+  look; raising `line` is left to the maintainer as a follow-up (#6949).
 - `winner` equals `good` (as in every built-in).
 - A theme **fails the table** when a 4.5:1 pair fails. Only that triggers the "Save anyway?" confirm,
   the dropdown's switch to the base colours and the update popup; 3:1 pairs and the distance show a
   warning in the editor.
 - Named exceptions for the built-ins record the exact pair and colours: Classic `weak` on
-  `button_active` (`#9AA3B2` on `#333B4D`, 4.41:1). A custom theme keeps an exception while both colours of
+  `button_active` (`#9AA3B2` on `#333B4D`, 4.41:1; dim text on a button only while it is held down, kept
+  so Classic stays main's look). A custom theme keeps an exception while both colours of
   that pair are unchanged. (Checked against `theme.rs`'s values: Mojave amber and Phosphor green pass every
   4.5:1 pair; the smallest OKLab distance in any built-in is Mojave's `good`-`gold`, 0.125.)
 - Scanlines: the darkened pairs are checked the same way (as `scanlines_keep_text_readable` does for the
