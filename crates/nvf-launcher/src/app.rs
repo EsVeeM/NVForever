@@ -491,6 +491,8 @@ pub struct App {
     /// Test aid: `NVF_LAUNCHER_SHOT=<file.png>[;page]` saves the window once the news has
     /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop, benchmark).
     shot: Option<(PathBuf, u32)>,
+    /// Frames the shot waited for a background picture.
+    shot_wait: u32,
 }
 
 /// One press of the Benchmark page's Run: what every run of it starts with, its runs and the
@@ -1026,6 +1028,7 @@ impl App {
             bench_upload: false,
             bench_uploads: HashMap::new(),
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
+            shot_wait: 0,
         };
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
@@ -1905,8 +1908,16 @@ fn take_links(ctx: &egui::Context) -> Vec<String> {
 
 impl App {
     fn test_shot(&mut self, ctx: &egui::Context) {
+        let loading = self.pictures.loading();
         let Some((path, frames)) = &mut self.shot else { return };
-        if self.news_rx.is_none() {
+        // A background picture must be drawn before the shot; one that never loads fails it.
+        if loading {
+            self.shot_wait += 1;
+            if self.shot_wait > 1200 {
+                eprintln!("launcher: screenshot {}: the background picture did not load", path.display());
+                std::process::exit(3);
+            }
+        } else if self.news_rx.is_none() {
             *frames += 1;
         }
         if *frames == 20 {

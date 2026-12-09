@@ -278,6 +278,11 @@ impl Pictures {
         }
     }
 
+    /// Whether a picture is still loading (the screenshot aid waits for it).
+    pub(super) fn loading(&self) -> bool {
+        self.in_use.load == Load::Loading || self.draft.load == Load::Loading
+    }
+
     /// Whether a loader thread has a file under `folder` open (Windows cannot rename or bin it).
     #[cfg(windows)]
     pub(super) fn reading_under(&self, folder: &Path) -> bool {

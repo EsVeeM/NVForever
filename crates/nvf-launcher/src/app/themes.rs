@@ -51,6 +51,8 @@ pub(super) struct Editor {
     pub(super) path_text: String,
     /// The pictures in the saved theme's folder.
     pub(super) files: Vec<String>,
+    /// Test aid: the editor opens scrolled to the Background picture section.
+    scroll_to_picture: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -66,7 +68,7 @@ impl Editor {
     /// made, so the picture state is always set up.
     fn new(draft: Custom, saved: Option<String>) -> Editor {
         let name = draft.name.clone();
-        Editor { draft, saved, name, show: false, hex: HashMap::new(), said: None, ask: None, pick: None, path_text: String::new(), files: Vec::new() }
+        Editor { draft, saved, name, show: false, hex: HashMap::new(), said: None, ask: None, pick: None, path_text: String::new(), files: Vec::new(), scroll_to_picture: false }
     }
 
     /// The colours the edits give.
@@ -638,15 +640,17 @@ impl App {
     }
 
     /// Test aid: `NVF_LAUNCHER_OPEN=theme-editor` opens the editor (on the custom theme in use,
-    /// else a new one) and `theme-popup` the update popup for the custom theme in use, for
-    /// screenshots (`NVF_LAUNCHER_SHOT`).
+    /// else a new one), `theme-editor-picture` the same scrolled to the Background picture
+    /// section, and `theme-popup` the update popup for the custom theme in use, for screenshots
+    /// (`NVF_LAUNCHER_SHOT`).
     pub(super) fn theme_test_open(&mut self) {
         match std::env::var("NVF_LAUNCHER_OPEN").as_deref() {
-            Ok("theme-editor") => {
+            Ok(which @ ("theme-editor" | "theme-editor-picture")) => {
                 let edit = self.custom_in_use().is_some();
                 self.open_editor(edit);
                 if let Some(ed) = self.themes.editor.as_mut() {
                     ed.show = true;
+                    ed.scroll_to_picture = which == "theme-editor-picture";
                 }
             }
             Ok("theme-popup") => self.themes.popup = self.custom_in_use().map(|c| c.folder.clone()),
@@ -813,7 +817,10 @@ fn editor_ui(ui: &mut egui::Ui, ed: &mut Editor, palette: &Palette, used_bg: Col
             ui.checkbox(&mut ed.draft.palette.scanlines, "Offer scanlines");
             ui.add_space(6.0);
             ui.separator();
-            ui.label(RichText::new("Background picture").strong());
+            let title = ui.label(RichText::new("Background picture").strong());
+            if std::mem::take(&mut ed.scroll_to_picture) {
+                title.scroll_to_me(Some(egui::Align::TOP));
+            }
             if let Some(p) = picture_section(ui, ed, pv) {
                 act = Some(Act::Picture(p));
             }

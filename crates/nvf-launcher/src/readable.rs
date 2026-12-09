@@ -626,4 +626,15 @@ mod tests {
         assert!(contrast(p.text, b) >= ROOM);
         assert!(!fails(&p));
     }
+
+    #[test]
+    fn floors_of_the_built_ins() {
+        // Reported in the pull request (phase 2 plan, "Expect high floors").
+        for t in crate::theme::THEMES {
+            let f = min_panel_alpha(&t.palette);
+            eprintln!("floor {}: alpha {} = {} % (unreadable {})", t.id, f.alpha, least_percent(f.alpha), f.unreadable);
+            assert!(!f.unreadable, "{}", t.id);
+        }
+    }
+
 }
