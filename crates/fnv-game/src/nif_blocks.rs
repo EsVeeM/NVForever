@@ -398,6 +398,41 @@ impl SceneMirror {
         self.trees.contains_key(&(r, self.resolve_view(r, view)))
     }
 
+    /// The forms the mirror holds a tree of (any model), each once, into `out` (cleared
+    /// first): the drawn ones the runtime node lists are replayed into each frame
+    /// (`Game::insert_runtime_nodes`), a handful where the lists may hold thousands [design].
+    pub(crate) fn drawn_forms_into(&self, out: &mut Vec<FormId>) {
+        out.clear();
+        out.extend(self.trees.keys().map(|(r, _)| *r));
+        out.sort_unstable_by_key(|r| r.0);
+        out.dedup();
+    }
+
+    /// Whether [`SceneMirror::attach_nodes_now`] would change nothing for a model whose
+    /// [`attach_spec`] is `spec` (`None`: not a `.nif`, which it ignores): the model's
+    /// nodes are shown already, or it cannot show them yet and has asked for the file
+    /// already, or there is no tree or target to show them in. Reads only and allocates
+    /// nothing, so the equipped weapon's replay can skip a frame in which nothing changed
+    /// [design].
+    pub(crate) fn attach_settled(&self, r: FormId, view: ModelView, target: &str, spec: Option<&(String, String)>) -> bool {
+        let Some((suffix, path)) = spec else { return true };
+        let Some(nodes) = self.model_nodes.get(path) else { return self.wanted_models.contains(path) };
+        let view = self.resolve_view(r, view);
+        let Some(t) = self.trees.get(&(r, view)) else { return true };
+        let at = if target.is_empty() { t.iter().position(|n| n.parent.is_none()) } else { find(t, target) };
+        if at.is_none() {
+            return true;
+        }
+        let Some(root) = nodes.iter().find(|n| n.parent.is_none()) else { return true };
+        // `find(t, root + suffix).is_some()` without building the name: `find` matches
+        // exactly or else ignoring ASCII case, so a case-blind match is the same answer.
+        let (a, b) = (root.name.as_bytes(), suffix.as_bytes());
+        t.iter().any(|n| {
+            let n = n.name.as_bytes();
+            n.len() == a.len() + b.len() && n[..a.len()].eq_ignore_ascii_case(a) && n[a.len()..].eq_ignore_ascii_case(b)
+        })
+    }
+
     /// The engine tells a watched reference's tree (parents before children).
     pub fn set_tree(&mut self, r: FormId, nodes: Vec<SceneNode>) {
         self.set_tree_for(r, ModelView::Reference, nodes);
@@ -477,11 +512,17 @@ impl SceneMirror {
         self.inserted.retain(|(ir, _, _), (_, state)| *ir != r || *state != RuntimeNodeState::Taken);
     }
 
+    /// One model of the reference is gone. The engine calls it every frame for each watched
+    /// reference it does not draw, so without a tree it does no more than one lookup: a
+    /// `Taken` entry is made only in a tree the mirror holds ([`SceneMirror::taken_out`]
+    /// after `tree_for` found the node) and is dropped with that tree here or in
+    /// [`SceneMirror::forget`], so a model with no tree has none to drop [design].
     pub fn forget_model(&mut self, r: FormId, view: ModelView) {
         let view = self.resolve_view(r, view);
-        if self.trees.remove(&(r, view)).is_some() {
-            self.code_mod_transition(r, false);
+        if self.trees.remove(&(r, view)).is_none() {
+            return;
         }
+        self.code_mod_transition(r, false);
         self.inserted.retain(|(ir, iv, _), (_, state)| *ir != r || *iv != view || *state != RuntimeNodeState::Taken);
     }
 
@@ -566,18 +607,24 @@ impl SceneMirror {
     /// two models both: shown in the mirror at once and queued for the engine. A model is
     /// given the node once ([`SceneMirror::inserted`]). Whether any drawn model has
     /// `target`.
+    ///
+    /// The models are looked up by key (the three views, in their declared order), not
+    /// by a scan of every tree, and nothing is allocated for a model that already shows
+    /// the node: `Game::insert_runtime_nodes` calls this each frame
+    /// for every drawn form with runtime nodes [design].
     pub(crate) fn insert_node(&mut self, r: FormId, target: &str, name: &str, as_parent: bool) -> bool {
         self.watched.insert(r);
-        let mut views: Vec<ModelView> = self.trees.keys().filter(|(t, _)| *t == r).map(|(_, v)| *v).collect();
-        views.sort_by_key(|v| *v as u8);
         let mut any = false;
-        for view in views {
-            let model = self.identified.get(&(r, view)).copied().flatten();
-            let key = (r, view, name.to_ascii_lowercase());
+        for view in [ModelView::Reference, ModelView::ThirdPerson, ModelView::FirstPerson] {
             let Some(t) = self.trees.get_mut(&(r, view)) else { continue };
             let Some(i) = find(t, target) else { continue };
             any = true;
-            if find(t, name).is_some() || self.inserted.get(&key).is_some_and(|&(m, state)| m == model && state != RuntimeNodeState::Shown) {
+            if find(t, name).is_some() {
+                continue;
+            }
+            let model = self.identified.get(&(r, view)).copied().flatten();
+            let key = (r, view, name.to_ascii_lowercase());
+            if self.inserted.get(&key).is_some_and(|&(m, state)| m == model && state != RuntimeNodeState::Shown) {
                 continue;
             }
             let node = SceneNode { name: name.to_string(), parent: if as_parent { t[i].parent } else { Some(i) }, translation: [0.0; 3], rotation: [0.0; 3], scale: 1.0, flags: 0, material: None, info: None };
@@ -803,7 +850,7 @@ fn model_key(model: &str) -> String {
 }
 
 /// AttachModel's `[*suffix*]path`: the suffix and the [`model_key`] of a `.nif` path.
-fn attach_spec(what: &str) -> Option<(String, String)> {
+pub(crate) fn attach_spec(what: &str) -> Option<(String, String)> {
     let (suffix, path) = match what.strip_prefix('*') {
         Some(rest) => rest.split_once('*')?,
         None => ("", what),

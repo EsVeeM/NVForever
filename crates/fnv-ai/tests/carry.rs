@@ -4653,6 +4653,100 @@ fn use_weapon_sends_the_actor_to_its_place_and_back_to_its_package_after() {
     assert!(ev.iter().any(|e| matches!(e, AiEvent::WeaponUseOver)), "{ev:?}");
 }
 
+/// #7057: an actor put somewhere by a script (MoveTo, `Ai::relocate`) while a
+/// UseWeapon is still walking it to its stand sets off for the stand again from where it
+/// was put and gets there, rather than standing where it was put, held by the use.
+#[test]
+fn use_weapon_walks_to_its_stand_again_after_a_relocate_on_the_way() {
+    use fnv_script::vm::{ArgValue, Value};
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    s.run(1.0);
+    let actor = FormId(R_LONER);
+    let opcode = s.game.data.table.by_name("UseWeapon").unwrap();
+    let ctx = fnv_game::functions::Ctx { unit: "test".into(), opcode, on: Some(actor), self_ref: Some(actor), action_ref: None, quest: None, inst: None, in_condition: false };
+    let r = |x: u32| ArgValue::Value(Value::Ref(x));
+    let n = |x: f64| ArgValue::Value(Value::Num(x));
+    s.game.call_function(&ctx, &[r(STAT), r(MARK_A), r(R_HERE), n(4.0), n(1.0), n(0.0), n(1.0)]);
+    s.run(1.0);
+    // On its way to MarkA, not there yet.
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    assert!(!s.game.weapon_use(actor).unwrap().in_place);
+    // MoveTo elsewhere in the cell, 300 units from MarkA.
+    s.game.set_actor_place(actor, Some(FormId(CELL_A)), [50.0, 350.0, 0.0], 0.0).unwrap();
+    s.ai.relocate(&mut s.game, actor);
+    s.run(10.0);
+    let ev = s.events(R_LONER);
+    let planned = ev.iter().filter(|e| matches!(e, AiEvent::WeaponUse { target, .. } if target.0 == R_HERE)).count();
+    assert_eq!(planned, 2, "the walk to the stand is planned again from where it was put: {ev:?}");
+    assert!(dist(s.feet(R_LONER), [350.0, 350.0, 0.0]) < 40.0, "{:?}", s.feet(R_LONER));
+    assert!(s.game.weapon_use(actor).unwrap().in_place, "in place at its stand, not stalled");
+    // Put elsewhere once in place, it is out of place until it has walked back.
+    s.game.set_actor_place(actor, Some(FormId(CELL_A)), [50.0, 350.0, 0.0], 0.0).unwrap();
+    s.ai.relocate(&mut s.game, actor);
+    s.run(1.0);
+    if let Some(w) = s.game.weapon_use(actor) {
+        assert!(!w.in_place, "walking back to its stand, it holds its shots");
+    }
+}
+
+/// #7057, the package-change path: an AI reset that keeps a script's UseWeapon
+/// (AddScriptPackage taking a finished package up again, an errand's reevaluation; not
+/// ResetAI, which ends the use) while it walks to its stand
+/// clears the walk; the walk to the stand is planned again and the actor gets there,
+/// rather than standing where the reset found it, held by the use.
+#[test]
+fn use_weapon_walks_to_its_stand_again_after_an_ai_reset_on_the_way() {
+    use fnv_script::vm::{ArgValue, Value};
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    s.run(1.0);
+    let actor = FormId(R_LONER);
+    let opcode = s.game.data.table.by_name("UseWeapon").unwrap();
+    let ctx = fnv_game::functions::Ctx { unit: "test".into(), opcode, on: Some(actor), self_ref: Some(actor), action_ref: None, quest: None, inst: None, in_condition: false };
+    let r = |x: u32| ArgValue::Value(Value::Ref(x));
+    let n = |x: f64| ArgValue::Value(Value::Num(x));
+    s.game.call_function(&ctx, &[r(STAT), r(MARK_A), r(R_HERE), n(4.0), n(1.0), n(0.0), n(1.0)]);
+    s.run(1.0);
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    assert!(!s.game.weapon_use(actor).unwrap().in_place);
+    // The reset with no package to take up: the walk is cleared, the use stays.
+    s.game.extra.entry(actor).or_default().ai_reset = true;
+    s.run(10.0);
+    let ev = s.events(R_LONER);
+    let planned = ev.iter().filter(|e| matches!(e, AiEvent::WeaponUse { target, .. } if target.0 == R_HERE)).count();
+    assert_eq!(planned, 2, "the walk to the stand is planned again after the reset: {ev:?}");
+    assert!(dist(s.feet(R_LONER), [350.0, 350.0, 0.0]) < 40.0, "{:?}", s.feet(R_LONER));
+    assert!(s.game.weapon_use(actor).unwrap().in_place, "in place at its stand, not stalled");
+}
+
+/// #7057, the package-change path: a new package chosen while a script's UseWeapon walks
+/// the actor to its stand does not take the stand's place. The actor walks to the stand,
+/// not to the package's place, and only there is the use in place.
+#[test]
+fn use_weapon_keeps_its_stand_when_the_package_changes_on_the_way() {
+    use fnv_script::vm::{ArgValue, Value};
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    s.run(1.0);
+    let actor = FormId(R_LONER);
+    let opcode = s.game.data.table.by_name("UseWeapon").unwrap();
+    let ctx = fnv_game::functions::Ctx { unit: "test".into(), opcode, on: Some(actor), self_ref: Some(actor), action_ref: None, quest: None, inst: None, in_condition: false };
+    let r = |x: u32| ArgValue::Value(Value::Ref(x));
+    let n = |x: f64| ArgValue::Value(Value::Num(x));
+    s.game.call_function(&ctx, &[r(STAT), r(MARK_A), r(R_HERE), n(4.0), n(1.0), n(0.0), n(1.0)]);
+    s.run(0.5);
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    // A package to the teacher's marker, (300, 200), off the way's end at MarkA.
+    s.game.extra.entry(actor).or_default().script_package = Some(FormId(P_TO_HEADING));
+    assert_eq!(s.game.evaluate_package(actor), Some(FormId(P_TO_HEADING)));
+    s.run(10.0);
+    let ev = s.events(R_LONER);
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::Package { package: Some(p) } if p.0 == P_TO_HEADING)), "{ev:?}");
+    assert!(dist(s.feet(R_LONER), [350.0, 350.0, 0.0]) < 40.0, "at its stand, not the package's place: {:?}", s.feet(R_LONER));
+    assert!(s.game.weapon_use(actor).unwrap().in_place);
+}
+
 /// A melee use of UseWeapon (docs/design/use-weapon.md §3.1): standing on its own
 /// reference, the actor closes in on its target within the reach the engine set, stops
 /// there, and gives the closing in up when the use is over.

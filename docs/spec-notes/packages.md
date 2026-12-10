@@ -598,6 +598,11 @@ normal package behavior"]:
     CMNY): it picks it up (the default activation); flora: it harvests it; furniture: it
     sits (or lies) on it; an actor, a container or anything else: it goes up to it (for a
     specific reference, within the target's distance);
+  - the player is looked for only by a package naming them (§10); one looking for NPCs or
+    "Actors: Any" (object types 14 / 28), or anything else, passes them over [hypothesis,
+    #7076: open. Whether the masters' four NPC and one Actors: Any Find packages mean the
+    player too is not recorded; an observer check settles it: run one with the player the
+    only living NPC in its search area and see whether the actor goes up to the player];
   - furniture another actor sits on, or is on its way to, is passed over, and the
     furniture it sets off to is kept for it, as for Use Item At (since 2026-11-08)
     [hypothesis, from an owner report: in Tale of Two Wastelands nobody looked to sit at

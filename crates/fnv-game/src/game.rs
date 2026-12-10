@@ -6016,6 +6016,7 @@ impl<'a> Game<'a> {
             });
         }
         self.jippp.nodes = s.jippp_nodes;
+        self.jippp.lists_replaced();
     }
 
     /// Entry point handlers may query the same perk-derived value again.
@@ -7702,6 +7703,22 @@ impl<'a> Game<'a> {
             self.say_to_unsaid.push((speaker, topic));
             return None;
         }
+        // A speaker the next frame would cut ([`Game::may_speak`]: disabled, deleted, or
+        // dead for any topic but Death) says nothing: no Say Once spent, no LineStarted, no
+        // result script run for a line that never plays. A SayTo still ends, as one that
+        // found no line [hypothesis, #7075]. The speaker is the talking actor a talking
+        // activator says its lines for ([`Game::talker`], which passes a dead one over),
+        // the place the activator. An actor's own OnDeath runs after it is dead
+        // (`Game::record_death`): its Say there of any topic but Death was cut before it
+        // was heard (by its death bark or the next frame), and is refused now; of the
+        // Death topic it is said as before.
+        let (actor, _) = self.talker(speaker);
+        if !self.may_speak(actor, speaker, topic, self.data.by_edid("Death")) {
+            if say_to {
+                self.say_to_unsaid.push((speaker, topic));
+            }
+            return None;
+        }
         // A line said through a talking activator is the activator's here ([`Game::say`]).
         if let Some(s) = self.speech.iter().find(|s| s.place() == speaker && s.topic == topic && s.said_by_script()) {
             return Some(s.info);
@@ -8052,12 +8069,12 @@ impl<'a> Game<'a> {
         // A Death line goes on after its speaker died (`crate::combat_lines`).
         let death = self.data.by_edid("Death");
         // The host's lines (co-op) end when the host says so (`Game::set_remote_speech`).
+        let mut lines = Vec::new();
         for s in self.speech.iter_mut().filter(|s| !s.remote && only.is_none_or(|o| o == s.speaker)) {
             s.remaining -= dt;
-            // Through a talking activator the activator must be there, the actor need not
-            // be (`crate::talking_activators`); the actor's death still cuts the line.
-            let place = s.place();
-            let here = self.world.peek(place).is_none_or(|w| !w.deleted()) && self.world.is_enabled(place).unwrap_or(false);
+            lines.push((s.speaker, s.info, s.place(), s.topic, s.remaining <= 1e-9, s.goodbye_at_player()));
+        }
+        for (speaker, info, place, topic, over, goodbye) in lines {
             // A Goodbye greeting at the player whose speaker is drawn into a fight
             // (`State::Combat`, #883) ends at once as if said to the end (`Game::cut_line`,
             // `Game::greets_player`) [owner statement 2026-10-27: "skip to the end of the
@@ -8066,11 +8083,11 @@ impl<'a> Game<'a> {
             // (`State::Alert` / `State::Lost`, #3663) do not end the line prematurely so a
             // Goodbye greeting started while searching is heard rather than discarded in
             // the same frame [hypothesis: a searching NPC can be talked to].
-            let fights = s.goodbye_at_player() && self.awareness.state(s.speaker) == crate::awareness::State::Combat;
-            if !here || (self.extra.get(&s.speaker).is_some_and(|e| e.dead) && Some(s.topic) != death) {
-                cut.push(s.speaker);
-            } else if s.remaining <= 1e-9 || fights {
-                ended.push((s.speaker, s.info));
+            let fights = goodbye && self.awareness.state(speaker) == crate::awareness::State::Combat;
+            if !self.may_speak(speaker, place, topic, death) {
+                cut.push(speaker);
+            } else if over || fights {
+                ended.push((speaker, info));
             }
         }
         for sp in cut {
@@ -8081,6 +8098,19 @@ impl<'a> Game<'a> {
                 self.end_line(k);
             }
         }
+    }
+
+    /// Whether `speaker` may say a line of `topic` heard at `place` (the talking activator
+    /// it says it through, else itself; `death` is the Death topic): `place` is enabled and
+    /// not deleted, and the speaker lives, save for a Death line, which goes on after its
+    /// speaker died (`crate::combat_lines`). Through a talking activator the activator
+    /// must be there, the actor need not be (`crate::talking_activators`); the actor's
+    /// death still counts. A line that fails this is cut ([`Game::update_speech_of`]), and
+    /// a script's Say or SayTo that would fail it is refused before a line is chosen
+    /// ([`Game::say_by_script`], #7075) [hypothesis].
+    pub(crate) fn may_speak(&self, speaker: FormId, place: FormId, topic: FormId, death: Option<FormId>) -> bool {
+        let here = self.world.peek(place).is_none_or(|w| !w.deleted()) && self.world.is_enabled(place).unwrap_or(false);
+        here && !(self.is_dead(speaker) && Some(topic) != death)
     }
 
     /// The line `self.speech[k]` is over, said to the end: its end result script runs on
@@ -9578,7 +9608,8 @@ impl<'a> Game<'a> {
                 RunOn::Subject => subject,
                 RunOn::Target => target,
                 RunOn::Reference(r) => r.map(FormId),
-                RunOn::LinkedReference => subject.and_then(|s| self.world.placed.get(s)).and_then(|p| p.linked),
+                // SetLinkedReference's link first, as GetLinkedRef reads it (#7058).
+                RunOn::LinkedReference => subject.and_then(|s| self.linked_ref(s)),
                 RunOn::CombatTarget => subject.and_then(|s| self.combat_target_of(s)),
                 RunOn::Other(_) => None,
             };

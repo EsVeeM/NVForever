@@ -436,8 +436,20 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   their own far side and the antique Mr Handy's saw blades do not cover their hubs [observed, captured 2026-11-25, the pictures private].
   That the original writes depth there is a [hypothesis]. The game's renderer draws a placed shape of that kind (blended, lit, ZBuffer_Write,
   nine tenths of its texture's texels solid, no environment map) a second time as its solid core, which
-  holds the depth [engineering choice; docs/design/volumetric-medium.md, "Solid cores of blended shapes"]. Other blended
-  shapes still write no depth (some have such a core while the light in the air is drawn).
+  holds the depth [engineering choice; docs/design/volumetric-medium.md, "Solid cores of blended shapes"].
+  The same kind of shape with a plain environment map (not a window's) writes its depth in the main pass
+  while it blends, as hair does, wherever it is drawn, an actor's hands and first person included, where no core is made
+  (`nif_spawn::blend_writes_depth`, #6174): fragments below alpha 0.05 are dropped (`BLEND_DEPTH_CUT`), the rest
+  are drawn as before and write depth [engineering choice]. The AER14 Prototype (`weapons\2handrifle\laserrifleUnique.nif`,
+  `LaserRifle:0`: flags 4333, ZBuffer_Write, `shinybright_e.dds` with a mask, `laserrifleUnique.dds` with about 0.7 % of its
+  texels below 224 of 255) drew see-through in first and third person without it [observed: player report R-SGWR8VH2;
+  fnvtool nif decode]. Of the 4,125 shapes the base game's models draw blended, the rule takes 29 in 19 models: the AER14
+  Prototype's two, the laser rifle's beam splitter and shifter optics, three shapes each of `multiplasrifle.nif` and `multiplasrifle02.nif`, the plasma
+  caster, the displacer glove, the alien blaster (`dlc05alienrifle.nif`), the Tesla cannon component, and among clutter a drinking
+  glass, a shot glass, the pressure cooker and the cooking stove's pot and pan [observed 2026-12-10, `cargo run --release -p
+  nvf-assets --example blend_opaque_survey -- <Data> schemas/nif` over `Fallout - Meshes`, `- Textures`, `- Textures2`, `- Misc`
+  and `Update`, which calls the rule's own code]. Other blended shapes still write no depth (some have a core while the
+  light in the air is drawn; observer check 6174-aer14-blend-writes-depth asks the original).
 
   One kind of shape is cut by alpha without a NiAlphaProperty: object LOD blocks, whose
   shader sets BSShaderFlags2 bit 2 "LOD_Building" [documented: nif.xml]. The renderers

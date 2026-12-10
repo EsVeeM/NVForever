@@ -115,6 +115,8 @@ const P_HUNT: u32 = 0x82A;
 const P_BUY: u32 = 0x82B;
 const P_USE_NAMED: u32 = 0x82C;
 const P_FIND_CHAIR: u32 = 0x82D;
+const P_FIND_NPCS: u32 = 0x82E;
+const P_FIND_ACTORS: u32 = 0x82F;
 // Bases.
 const N_LEADER: u32 = 0x840;
 const N_GUEST: u32 = 0x841;
@@ -132,6 +134,8 @@ const N_POACHER: u32 = 0x84C;
 const N_BUYER: u32 = 0x84D;
 const N_VENDOR: u32 = 0x84E;
 const N_SITTER_NAMED: u32 = 0x84F;
+const N_NPC_FINDER: u32 = 0x850;
+const N_ACTOR_FINDER: u32 = 0x851;
 // Cell and references.
 const CELL: u32 = 0x860;
 const MARK_FAR: u32 = 0x870;
@@ -145,6 +149,8 @@ const R_CHAIR_FINDER: u32 = 0x8E3;
 const N_CHAIR_FINDER: u32 = 0x8E4;
 const R_CHAIR_FINDER_2: u32 = 0x8E5;
 const CHAIR_2: u32 = 0x8E2;
+const R_NPC_FINDER: u32 = 0x8E6;
+const R_ACTOR_FINDER: u32 = 0x8E7;
 const R_BOTTLE: u32 = 0x875;
 const R_OWNED: u32 = 0x876;
 const R_LEADER: u32 = 0x880;
@@ -203,6 +209,9 @@ fn plugin_bytes() -> Vec<u8> {
         pack(P_HUNT, "HuntMeat", 0, FIND, type_flags::ALLOW_KILLING, Some((2, 0, 1500)), None, Some((1, MEAT, 1)), None),
         // Find two tonics with Allow Buying: only the vendor's stock holds any.
         pack(P_BUY, "BuyTonics", 0, FIND, type_flags::ALLOW_BUYING, Some((2, 0, 1500)), None, Some((1, TONIC, 2)), None),
+        // Find one NPC / one actor of any kind within 300 of where it stands (#7076).
+        pack(P_FIND_NPCS, "FindAnNpc", 0, FIND, 0, Some((2, 0, 300)), None, Some((2, 14, 1)), None),
+        pack(P_FIND_ACTORS, "FindAnActor", 0, FIND, 0, Some((2, 0, 300)), None, Some((2, 28, 1)), None),
     ]
     .concat();
     let npcs = [
@@ -222,6 +231,8 @@ fn plugin_bytes() -> Vec<u8> {
         npc(N_IDLE_FINDER, "IdleFinder", &[P_FIND_NONE]),
         npc(N_POACHER, "Poacher", &[P_HUNT]),
         npc(N_BUYER, "Buyer", &[P_BUY]),
+        npc(N_NPC_FINDER, "NpcFinder", &[P_FIND_NPCS]),
+        npc(N_ACTOR_FINDER, "ActorFinder", &[P_FIND_ACTORS]),
         // A vendor of Miscellaneous items (AIDT services, bit 10): the tonic is a MISC.
         record(b"NPC_", N_VENDOR, &[sub(b"EDID", z("Vendor")), sub(b"AIDT", [&[0u8; 8][..], &(1u32 << 10).to_le_bytes(), &[0u8; 8]].concat())]),
     ]
@@ -278,6 +289,9 @@ fn plugin_bytes() -> Vec<u8> {
         placed(b"ACRE", R_HUNTER, "HunterRef", N_HUNTER, [1100.0, 600.0, 0.0], None),
         placed(b"ACHR", R_POACHER, "PoacherRef", N_POACHER, [1100.0, 700.0, 0.0], None),
         placed(b"ACHR", R_BUYER, "BuyerRef", N_BUYER, [1600.0, 200.0, 0.0], None),
+        // Each alone in its corner: no other actor within 300 of it.
+        placed(b"ACHR", R_NPC_FINDER, "NpcFinderRef", N_NPC_FINDER, [1850.0, 1850.0, 0.0], None),
+        placed(b"ACHR", R_ACTOR_FINDER, "ActorFinderRef", N_ACTOR_FINDER, [1850.0, 1000.0, 0.0], None),
         vendor,
         placed(b"REFR", R_STOCK, "VendorStockRef", STOCK, [1900.0, 1900.0, -2000.0], None),
     ]
@@ -530,6 +544,26 @@ fn a_find_package_with_nothing_to_find_goes_to_its_location_and_stays() {
     assert!(ev.iter().any(|e| matches!(e, AiEvent::NothingFound { .. })), "{ev:?}");
     assert!(dist(s.feet(R_IDLE_FINDER), [150.0, 1850.0, 0.0]) < 70.0);
     assert!(s.goal_met(R_IDLE_FINDER));
+}
+
+/// A Find for NPCs or for "Actors: Any" (object types 14 / 28) passes over the player, the
+/// only actor of its area: it finds nothing, stays and does not talk. Only a package that
+/// names the player goes to them (#2473); whether the original's searches by type count
+/// the player is open (#7076, packages.md section 3.1) [hypothesis].
+#[test]
+fn a_find_package_for_npcs_or_any_actor_passes_over_the_player() {
+    let f = fixture();
+    for (finder, at) in [(R_NPC_FINDER, [1850.0, 1850.0, 0.0]), (R_ACTOR_FINDER, [1850.0, 1000.0, 0.0])] {
+        let mut s = sim(&f, &[finder]);
+        s.put(FormId::PLAYER_REF.0, [at[0] - 100.0, at[1], 0.0]);
+        s.run(10.0);
+        let ev = s.events(finder);
+        assert!(!ev.iter().any(|e| matches!(e, AiEvent::FindGoes { object, .. } | AiEvent::Found { object, .. } if *object == FormId::PLAYER_REF)), "{finder:#x}: {ev:?}");
+        assert!(!ev.iter().any(|e| matches!(e, AiEvent::Talk { .. } | AiEvent::TalkUnseen { .. })), "{finder:#x}: {ev:?}");
+        assert!(ev.iter().any(|e| matches!(e, AiEvent::NothingFound { found: 0, .. })), "{finder:#x}: {ev:?}");
+        assert!(dist(s.feet(finder), at) < 1.0, "{finder:#x} stays");
+        assert!(s.goal_met(finder));
+    }
 }
 
 #[test]

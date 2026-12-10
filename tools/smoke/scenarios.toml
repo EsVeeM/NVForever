@@ -42521,3 +42521,36 @@ expect = [
   { re = 'head tracking: 0010D8E[68] leans \d+° from upright: its head turns at most \d+° to the side', min = 1, label = "their lean narrows the head's turn to the side" },
 ]
 
+[[scenario]]
+name = "freeside-store-shadow"
+source = "issue #7153 (player report: a building in Freeside casts a wrong sun shadow on the street at 17:40), docs/design/graphics-enhanced.md §3.2 \"Both sides of every NIF shape in the sun's maps\", engine/nvf-assets/src/nif_material.rs shadow_both_sides: Freeside's store shells (architecture\\urban\\georgetown\\*.nif) turn no faces toward a sun behind them, so with back faces culled in the sun's maps they cast only two bars across the street; every NIF shape is now drawn from both sides there"
+note = "The report's spot and shadow rows (FreesideWorld -2946,-3606,1021, 17:42, NVUrbanClear, longer shadows, terrain shadows, physical lighting), looking east down the street away from the low sun (azimuth about 260). [observed 2026-12-10: before the fix the street was sunlit with two long straight bars on it; with --hide georgetown the bars went; with both sides drawn the street lies in the stores' shade]"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvf-assets/src/nif_material.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_LOOK = "12:80:-5", NVF_PLAY_TEST_SHOTS = "15:freeside_store_shadow_17h_east.png" }
+args = ["--play", "--world", "FreesideWorld", "--pos=-2946,-3606,1021", "--hour", "17.7", "--weather", "NVUrbanClear", "--no-actors", "--no-voice", "--no-messages", "--size", "1600x900", "--sun-shadows", "--graphics-only", "fine-shadows,terrain-shadows,physical-pbr"]
+run_seconds = 20
+manual = "freeside_store_shadow_17h_east.png: the street and the sidewalk in front of the player lie in the stores' shade as one even shadow; no long straight bars on a sunlit road"
+expect = [
+  { text = "graphics: longer shadows, light glow, terrain shadows, physical PBR lighting", label = "the report's shadow rows are on" },
+  { re = 'sun shadows: cascades far bounds \[700, 2000, 5000, 12000\]', label = "the sun casts its four cascades to 12,000" },
+  { re = 'test aid: screenshot .*freeside_store_shadow_17h_east\.png', label = "the frame is saved" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "aer14-blend-writes-depth"
+source = "#6174 (player report): the AER14 Prototype (WeapLaserRifleUnique, 001479B3) drew see-through in first and third person: its main shape LaserRifle:0 (weapons\\2handrifle\\laserrifleUnique.nif, NiAlphaProperty flags 4333, ZBuffer_Write, an environment map, a texture with about 0.7 % of its texels below 224 of 255) was blended and wrote no depth, so its far side drew over its near side"
+note = "nif_spawn::blend_writes_depth: a lit blended shape that asks for depth (ZBuffer_Write), has a plain environment map and a nearly all solid texture (texture::SolidTexels::Whole) writes its depth in the main pass above BLEND_DEPTH_CUT. The rifle is drawn in first person, then in third; the pictures (aer14_first.png, aer14_third.png) show it whole"
+areas = ["render", "player-body"]
+paths = ["engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/texture.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GIVE = "001479B3:1", NVF_PLAY_TEST_LOOK = "7:46:-4", NVF_PLAY_TEST_CONSOLE = "6:player.equipitem 001479B3;6.3:close;14:ToggleFirstPerson 0;14.3:close", NVF_PLAY_TEST_CONTROL = "8:weapon", NVF_PLAY_TEST_SHOTS = "12:aer14_first.png,20:aer14_third.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 22
+expect = [
+  { re = 'player First rig weapon 0x001479B3: now on ', label = "the AER14 Prototype drawn in first person" },
+  { re = 'player Third rig weapon 0x001479B3: now on ', label = "and in third person" },
+  { re = 'blended shape writes its depth \(#6174\): \S*laserrifleunique\.dds', label = "its blended main shape writes its depth" },
+]

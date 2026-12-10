@@ -315,14 +315,14 @@ actor.
 
 | Flag | What NVForever takes from the source | Where | Verdict |
 |---|---|---|---|
-| Traits | race, sex, class, karma, death item (`INAM`), combat style (`ZNAM`), voice type | `Game::traits_def` (appearance, GetIsSex, GetIsClass, GetIsVoiceType, death items, combat style, dialogue), crime alignment, `fnv_actor::resolve` | right in `fnv-game`. Voice files: `fnv_voice::VoiceIndex::voice_of` follows `TPLT` only to an actor and the engine passes the placed base, so a list-templated actor speaks with the record's own `VTCK` (#1051, fixed separately) |
+| Traits | race, sex, class, karma, disposition base, death item (`INAM`), combat style (`ZNAM`), voice type | `Game::traits_def` (appearance, GetIsSex, GetIsClass, GetIsVoiceType, GetDisposition and the speech challenge's disposition (read through Base Data until #7059), death items, combat style, dialogue), crime alignment, `fnv_actor::resolve` | right in `fnv-game`. Voice files: `fnv_voice::VoiceIndex::voice_of` follows `TPLT` only to an actor and the engine passes the placed base, so a list-templated actor speaks with the record's own `VTCK` (#1051, fixed separately) |
 | Stats | level, attributes, skills, health, speed mult, creature type, combat skill, base scale | `Game::stats_def`, `creature_pace`, `fnv_actor::resolve` | right |
 | Factions | `SNAM` list | `GameData::base_factions_at` | right; NVSE GetBaseNumFactions / GetBaseNthFaction / GetBaseNthRank / GetBaseFactions follow an NPC template chain whenever the flag is set (`GameData::base_template_source`, #1057) |
 | Actor Effect List | `SPLO` abilities | `abilities.rs`, `combat.rs` | right; NVSE GetBaseSpellListSpells follows an NPC template chain whenever the flag is set (#1057) |
 | AI Data | aggression, confidence, …, services, aggro radius | `def_following(template_ai)` | right; the combat style was read from here until #2138, but the GECK wiki puts it on the Traits tab (Traits Tab - NPC, Traits Tab - Creatures; AI Data Tab has none) [documented] |
 | AI Packages | `PKID` list | `GameData::base_package_list_at` | right; NVSE GetPackageCount / GetNthPackage / GetBasePackages follow an NPC template chain whenever the flag is set (`GameData::base_template_source`, #1057) |
 | Model/Animation | skeleton, head parts, FaceGen, creature models and animations, No Blood flags, movement flags, impact material, creature impact data set, creature sounds | `fnv_actor::resolve`, `GameData::no_blood`, `movement_def`, `GameData::model_base_at` | was wrong: impact material and impact data set read from the placed base (#1053), creature sounds took the picked creature's own list first (#1054); fixed |
-| Base Data | name, Essential, Respawn, No Low Level Processing, Invulnerable, Is Ghost, Not Pushable, head and limb flags, Can't Open Doors, Allow PC Dialogue | `base_data_def`, `display_base`, `minor_flags` | right; No VATS Melee is read from the record's own flags, as documented |
+| Base Data | name, Essential, Respawn, No Low Level Processing, Invulnerable, Is Ghost, Not Pushable, head and limb flags, Can't Open Doors, Allow PC Dialogue | `base_data_source`, `display_base`, `minor_flags` | right; No VATS Melee is read from the record's own flags, as documented |
 | Inventory | `CNTO` | `inventory_sources_at`, `fnv_actor::resolve` | right (the engine's start-up and restore used level 1, #1055; fixed) |
 | Script | `SCRI` | `Game::ref_script` | right (the `script` an `Activation` of a corpse reports is the placed base's; informational only) |
 
@@ -2559,6 +2559,11 @@ No NPC's own choice takes a weapon flagged Player Only or Not Used In Normal Com
   cleaver and 15 the war club instead of a tomahawk or poisoned throwing spear; Legion
   soldiers the machete (26), a gun (27) or another hand weapon instead of a throwing
   spear; one Old World Blues actor the Proton Inversal Axe instead of its thrown form.
+- **A broken weapon is never chosen** (issue #7054, `fnv_sim::World::equipment`): the
+  simulation's outfitting and AddItem review skip a weapon whose unit in use is at 0%
+  condition, as they skip broken armour (#4347), and take the best sound one [design: the
+  owner's rule of 2026-10-11 that NPCs never equip a broken weapon; what the original does
+  on review is not captured]. A weapon with no condition data counts as whole.
 - Type → prefix (`AnimType::prefix`). The ESM gives only the type (DNAM); no field names
   the clips, so the link is read from two kinds of evidence in the data [observed,
   2026-10-09]:

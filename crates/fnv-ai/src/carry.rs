@@ -1535,6 +1535,10 @@ impl Ai {
         a.search = None;
         a.following = None;
         a.errand = None;
+        // A script's weapon use is seen afresh too: `weapon_step` plans the way to its
+        // stand again from here, or has it shoot from here when it is there already (a use
+        // still on its way would otherwise hold the actor where it was put, #7057) [design].
+        a.weapon_order = None;
         self.release(actor);
     }
 
@@ -2016,6 +2020,11 @@ impl Ai {
             // open the conversation from afar (a package changed in the low process).
             a.walk_up = None;
             a.walk_pace = None;
+            // A script's weapon use is seen afresh, as after `Ai::relocate` (#7057):
+            // `weapon_step` plans the way to its stand again over the new package's walk.
+            // Kept, a use still on its way stood where the walk was cleared, and one with
+            // a new package took that package's place for its stand [design].
+            a.weapon_order = None;
             self.set_using(game, actor, None);
             self.release(actor);
             // What the old package had it use ends with it.
@@ -3544,6 +3553,9 @@ impl Ai {
                         a.activity = Activity::Travelling;
                         a.trip_started = game.time;
                         a.trip_from = a.walker.travelled;
+                        // One that was in place and was put elsewhere holds its shots
+                        // until it is back at its stand (#7057) [design].
+                        game.weapon_use_out_of_place(actor);
                         length
                     }
                     // There already, or no way there: it shoots from where it is [design].

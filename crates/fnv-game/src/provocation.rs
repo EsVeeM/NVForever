@@ -39,8 +39,10 @@
 //!   (`Game::holds_fire_for`).
 //! - **Yielding** [documented: GECK wiki Yielding]: the player yields by putting the weapon
 //!   away within fCombatYieldTime (10 s) of the fight's start. Only actors fighting
-//!   because the player attacked them (a grudge, not their records or StartCombat)
-//!   accept: they stop fighting, say AcceptYield, and forget the grudge. The owner's rule
+//!   because the player attacked them (an assault grudge or a helper's; not an aggro
+//!   radius or Ambush grudge, their records or StartCombat, #7065) accept: they stop
+//!   fighting, say AcceptYield, and forget the grudge. While a positive SetYieldTimer
+//!   runs, nobody accepts (#7066, `Game::yield_timer`). The owner's rule
 //!   (playtest list 2026-10-11): an actor that forgave the player within
 //!   fCombatYieldRetryTime (600 s) and was attacked again ignores the yield. The wiki's
 //!   timer is the player's (no one accepts a yield again until it runs out); ours is each
@@ -331,7 +333,8 @@ impl Game<'_> {
     }
 
     /// How `actor` stands to `other` for friendly fire and assistance: its faction combat
-    /// reaction, the player's teammates being allies of the player [hypothesis], and
+    /// reaction, the player's teammates being allies of the player and of each other
+    /// [hypothesis; #7068], and
     /// actors sharing a faction or a base form allies [engineering choice]. A Frenzied
     /// actor (`Aggression >= 3`) has no Friend or Ally relations [documented: GECK wiki
     /// AI Data Tab; observed: npc-behaviour-compare.md §16.7].
@@ -343,6 +346,12 @@ impl Game<'_> {
             return ALLY;
         }
         if !frenzied && actor == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.teammate) {
+            return ALLY;
+        }
+        // Two teammates are allies too: each stands "as if in the player faction"
+        // [documented: GECK wiki SetPlayerTeammate], and actors sharing a faction are
+        // allies (`Game::kin`) [hypothesis, #7068].
+        if !frenzied && self.is_teammate(actor) && self.is_teammate(other) {
             return ALLY;
         }
         let relation = faction_relation(self, actor, other);
@@ -529,10 +538,15 @@ impl Game<'_> {
     }
 
     /// The player put the weapon away: a yield (module notes). Returns how many actors
-    /// accepted it.
+    /// accepted it; the others keep their grudges and go on fighting.
     pub fn player_yields(&mut self) -> usize {
         let s = self.provocation_settings();
         let now = self.time;
+        // A positive SetYieldTimer still running holds every yield off; a negative one
+        // does not [documented: GECK wiki SetYieldTimer, "Positive values will prevent
+        // player from yielding ... until the specified time passes, or gets reset to 0"]
+        // (#7066).
+        let held_off = self.yield_timer() > 0.0;
         let fighting: Vec<(FormId, Grudge)> = self.provocations.grudges.iter().filter(|((_, o), _)| *o == FormId::PLAYER_REF).map(|((a, _), g)| (*a, *g)).collect();
         let mut accepted = 0;
         for (actor, g) in fighting {
@@ -541,6 +555,19 @@ impl Game<'_> {
                 continue;
             }
             let after = now - g.since;
+            // Only a fight the player started is yielded: an assault, or helping one
+            // assaulted (an Evil faction's area alert included) [hypothesis: the wiki's
+            // helpers]. An actor that attacked the player first, from its aggro radius or
+            // an Ambush package, goes on [documented: GECK wiki Yielding, "they are
+            // fighting only because the player attacked them"] (#7065).
+            if matches!(g.why, Why::Aggro | Why::Ambush) {
+                self.provocations.notes.push(Note::Refuses { actor, why: "it did not fight because the player attacked it", after });
+                continue;
+            }
+            if held_off {
+                self.provocations.notes.push(Note::Refuses { actor, why: "a script's yield timer is still running", after });
+                continue;
+            }
             if after > s.yield_time {
                 self.provocations.notes.push(Note::Refuses { actor, why: "the fight is past the time to yield", after });
                 continue;

@@ -534,7 +534,9 @@ pub struct ActorDef {
     pub speed_mult: i64,
     pub karma: f64,
     /// ACBS Disposition Base [documented: xEdit]: 35 on the Goodsprings people
-    /// [observed], the disposition GetDisposition starts from.
+    /// [observed], the disposition GetDisposition starts from. Read from the actor
+    /// supplying the traits (template flag "Traits") [documented: GECK wiki Traits Tab -
+    /// NPC, Traits Tab - Creatures, "Disposition Base"] (#7059).
     pub disposition_base: i64,
     /// AIDT Aggression, Confidence, Responsibility, Mood and Assistance as their codes
     /// [documented: xEdit enumerations; GECK wiki Confidence for that scale].
@@ -628,7 +630,7 @@ pub struct ActorDef {
     pub cant_open_doors: bool,
     /// ACBS flag "No Low Level Processing": the actor's AI is not updated outside the
     /// loaded area [documented: GECK wiki Category:NPC]. With the template flag "Base
-    /// Data" the template's counts, as for Essential and Invulnerable (`Game::base_data_def`).
+    /// Data" the template's counts, as for Essential and Invulnerable (`Game::base_data_source`).
     pub no_low_level: bool,
     /// The record has a DATA whose Base Health (NPC_) or Health (CREA) is 0: its placed
     /// actors start the game as corpses ([`crate::game::Game::starts_dead`]).

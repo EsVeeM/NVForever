@@ -4495,6 +4495,31 @@ fn fo3_speech_challenge_formula_matches_documented_terms() {
     approx(g.speech_challenge_chance(actor(), 1), 0.945);
 }
 
+/// #7059: the speech challenge's disposition starts from the Disposition Base of the
+/// actor supplying the traits (template flag "Traits"), not of the one supplying the base
+/// data.
+#[test]
+fn fo3_speech_challenge_disposition_base_follows_the_traits_template() {
+    use fnv_game::actor_values::{CHARISMA, KARMA, SPEECH};
+    // Talker (own base 0) templated on Chatter (base 35). Hard (0.30) at Speech 50,
+    // Charisma 5, Karma 0: disposition 35 -> 1.05 x 0.30, disposition 0 -> 0.70 x 0.30.
+    for (traits, base_data, want) in [(true, false, 1.05 * 0.30), (false, true, 0.70 * 0.30)] {
+        let mut f = fixture();
+        f.data.actors.get_mut(&FormId(NPC2)).unwrap().disposition_base = 35;
+        let npc = f.data.actors.get_mut(&FormId(NPC1)).unwrap();
+        npc.disposition_base = 0;
+        npc.template = Some(FormId(NPC2));
+        npc.template_traits = traits;
+        npc.template_base = base_data;
+        let mut g = game(&f);
+        fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, SPEECH, 50.0).unwrap();
+        fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, KARMA, 0.0).unwrap();
+        g.extra.entry(FormId::PLAYER_REF).or_default().actor_values.insert(CHARISMA, 5.0);
+        let chance = g.speech_challenge_chance(actor(), 4);
+        assert!((chance - want).abs() < 1e-6, "traits {traits}, base data {base_data}: got {chance}, expected {want}");
+    }
+}
+
 /// #3406: A Fallout 3 speech challenge (`SPEECH_CHALLENGE` flag + DNAM, even with no KNAM)
 /// attaches `Challenge::chance`, rolls on choose, speaks the topic-linked
 /// `SpeechChallengeFailure` line on failure without running the pass line's result scripts

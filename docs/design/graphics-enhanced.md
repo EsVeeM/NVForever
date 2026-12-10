@@ -711,6 +711,19 @@ setting for every directional light, so the first-person arms' shade light (`pla
 The phase is applied again when a new sun is spawned (a worldspace switch) and when
 something else puts cascades on the sun (`sky::set_shadows`, the settings page).
 
+**Both sides of every NIF shape in the sun's maps** (#7153, [design]): the sun's cascades
+(and the arms' shade light, the other orthographic shadow view) draw NIF shapes without
+face culling; the camera's passes and lamps' maps keep it (`nif_material.rs`
+`shadow_both_sides`). A building shell modelled only from the street has no faces turned
+toward a sun behind it, so with the back faces culled the whole store was missing from the
+maps and only a few ledges cast: at the player report's Freeside spot (FreesideWorld,
+-2946, -3606, 17:40, sun azimuth about 260°) the store
+`architecture\urban\georgetown\gtstorecornerc01.nif` (0x00113508) and its neighbours threw
+two straight bars across a sunlit street instead of shading it [observed 2026-12-10:
+hiding `georgetown` models took the bars away; with both sides drawn the street lies in
+the buildings' shade]. A closed shape casts as before, since its faces toward the sun lie
+nearer the sun than those away. Smoke `freeside-store-shadow` keeps the frame.
+
 ### 3.3 Bloom (`bloom`)
 
 On the tonemapped picture (linear values 0..1): the brightest channel over 0.82 with a soft knee

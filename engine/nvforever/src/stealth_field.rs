@@ -60,7 +60,7 @@ const BLEND_CUT: f32 = 0.5;
 #[derive(Resource, Default)]
 pub struct StealthField {
     pub on: bool,
-    originals: HashMap<Entity, Handle<NifMaterial>>,
+    originals: HashMap<Entity, (Handle<NifMaterial>, Handle<NifMaterial>)>,
 }
 
 pub struct StealthFieldPlugin;
@@ -77,19 +77,47 @@ impl Plugin for StealthFieldPlugin {
 }
 
 impl StealthField {
+    pub(crate) fn wrap(&mut self, e: Entity, handle: &mut Handle<NifMaterial>, materials: &mut Assets<NifMaterial>) -> bool {
+        let Some(copy) = materials.get(&*handle).map(see_through) else { return false };
+        let copy = materials.add(copy);
+        self.originals.insert(e, (std::mem::replace(handle, copy.clone()), copy));
+        true
+    }
+
     /// Give `e` its own material back and stop making it see-through: the material it
     /// had before the field, or `None` when the field had not touched it. The
     /// see-through copy is dropped.
     pub fn take_original(&mut self, e: Entity, current: &Handle<NifMaterial>, materials: &mut Assets<NifMaterial>) -> Option<Handle<NifMaterial>> {
-        let original = self.originals.remove(&e)?;
-        materials.remove(current);
-        Some(original)
+        let (original, copy) = self.originals.remove(&e)?;
+        materials.remove(&copy);
+        (copy == *current).then_some(original)
+    }
+
+    /// If the field wraps this projection, keep its restore target live when the
+    /// projection retires. A foreign swap is never treated as our field copy.
+    pub(crate) fn projection_wrapped(&self, e: Entity, current: &Handle<NifMaterial>, projected: &Handle<NifMaterial>) -> bool {
+        self.originals.get(&e).is_some_and(|(original, copy)| original == projected && copy == current)
+    }
+
+    pub(crate) fn underlying(&self, e: Entity, current: &Handle<NifMaterial>) -> Option<Handle<NifMaterial>> {
+        self.originals.get(&e).filter(|(_, copy)| copy == current).map(|(source, _)| source.clone())
+    }
+
+    pub(crate) fn replace_source(&mut self, e: Entity, expected: &Handle<NifMaterial>, source: &Handle<NifMaterial>, materials: &mut Assets<NifMaterial>) {
+        if let Some((original, copy)) = self.originals.get_mut(&e) {
+            if original == expected {
+                if let Some(replacement) = materials.get(source).map(see_through) {
+                    if let Some(mut field_copy) = materials.get_mut(&*copy) { *field_copy = replacement; }
+                }
+                *original = source.clone();
+            }
+        }
     }
 
     /// As the field does when it makes `e` see-through, for a test of what takes it back.
     #[cfg(test)]
-    pub(crate) fn keep_original(&mut self, e: Entity, original: Handle<NifMaterial>) {
-        self.originals.insert(e, original);
+    pub(crate) fn keep_original(&mut self, e: Entity, original: Handle<NifMaterial>, copy: Handle<NifMaterial>) {
+        self.originals.insert(e, (original, copy));
     }
 }
 
@@ -168,10 +196,7 @@ fn wear(
                     continue;
                 }
                 let Ok(mut handle) = meshes.get_mut(e) else { continue };
-                let Some(copy) = materials.get(&handle.0).map(see_through) else { continue };
-                let copy = materials.add(copy);
-                field.originals.insert(e, std::mem::replace(&mut handle.0, copy));
-                fresh += 1;
+                if field.wrap(e, &mut handle.0, &mut *materials) { fresh += 1; }
             }
         }
         if !field.on {
@@ -182,11 +207,11 @@ fn wear(
             info!("stealth field: {glows_back} Pip-Boy button glows drawn plain while the menus are up");
         }
     } else if field.on {
-        for (e, original) in field.originals.drain() {
+        for (e, (original, copy)) in field.originals.drain() {
             if let Ok(mut handle) = meshes.get_mut(e) {
-                materials.remove(&handle.0);
-                handle.0 = original;
+                if handle.0 == copy { handle.0 = original; }
             }
+            materials.remove(&copy);
         }
         field.on = false;
         info!("stealth field: off");

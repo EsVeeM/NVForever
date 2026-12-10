@@ -1756,7 +1756,8 @@ impl<'a> Game<'a> {
         let disp_plus_cha = if let Some(&override_disp) = self.extra.get(&actor).and_then(|e| e.dispositions.get(&FormId::PLAYER_REF)) {
             override_disp
         } else {
-            let base_disp = self.base_data_def(actor).map_or(0, |d| d.disposition_base) as f64;
+            // Disposition Base is on the Traits tab, so the Traits source supplies it (#7059).
+            let base_disp = self.traits_def(actor).map_or(0, |d| d.disposition_base) as f64;
             let cha = crate::actor_values::capped(
                 crate::actor_values::CHARISMA,
                 crate::functions::actor::actor_value(self, FormId::PLAYER_REF, crate::actor_values::CHARISMA).unwrap_or(5.0),
