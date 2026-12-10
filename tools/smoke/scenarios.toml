@@ -14875,6 +14875,23 @@ expect = [
 order = [["its mods' model", "player weapon: mods 2 on"]]
 
 [[scenario]]
+name = "modded-flamer-tank-on-back"
+source = "#6040 (player report R-2LM4MCHE): the Flamer with Expanded Fuel Tanks (WeapFlamer 0000432D, mod 1) held its MWD1 flamerExpandedTanksGO.nif, a ground object with the tank fused to the gun, so in third person the tank floated beside the player. A combination model that is a ground object is held as the file without GO (flamerExpandedTanks.nif, the model of the record's own WNM1 form), whose Backpack node hangs the tank from Bip01 Spine2 (fnv_actor::records::held_mod_model; weapon-mods.md §3)"
+note = "Goodsprings, the player given the Flamer at 6 s, equips it at 6.3 s, mod 1 put on by NVSE SetEquippedWeaponModFlags 1 at 8 s, turned round at 8.5 s (the wall behind the start pulls the third-person camera into the head), third person at 9 s, drawn at 10 s; shot third_modded_flamer.png at 13 s shows the red expanded tank on the back and the gun in the hands"
+areas = ["combat", "player-body"]
+paths = ["crates/fnv-actor/src/records.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "6:call:player:AddItem:WeapFlamer:1,6.3:call:player:EquipItem:WeapFlamer,8:call:player:SetEquippedWeaponModFlags:1", NVF_PLAY_TEST_CONTROL = "9:view,10:weapon", NVF_PLAY_TEST_LOOK = "8.5:180:-10", NVF_PLAY_TEST_SHOTS = "13:third_modded_flamer.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 14
+expect = [
+  { re = '(?i)weapon \S+: its mods. model weapons\W+2handhandle\W+flamerExpandedTanksGO\.nif is a ground object; held as weapons\W+2handhandle\W+flamerExpandedTanks\.nif', min = 1, label = "the Expanded Fuel Tanks ground object is held as the file without GO" },
+  { re = '(?i)player weapon: mods 1 on, models Some\("weapons\W+2handhandle\W+flamerExpandedTanks\.nif"\)', label = "with the mod on, third person holds flamerExpandedTanks.nif" },
+  { re = '(?i)player weapon model \(Third person\): meshes\W+weapons\W+2handhandle\W+flamerexpandedtanks\.nif: shape\(s\) hung from bones of their own: 3 on Bip01 Spine2', label = "its three tank shapes hang from the spine" },
+  { re = '(?i)player weapon model \(Third person\): \S*flamerexpandedtanksgo\.nif', count = 0, label = "the ground object is not held (before #6040: the tank floated beside the player)" },
+  { re = 'player weapon .*: model not loaded', count = 0, label = "no weapon model fails to load" },
+]
+
+[[scenario]]
 name = "pipboy-item-mod"
 source = "outstanding.md §2 Interface (2026-10-20; docs/spec-notes/weapon-mods.md §4-§5): the weapon mod menu: an equipped 10mm Pistol (Weap10mmPistol, first in the Weapons tab by name) and a 10mm Pistol Extended Mags (ModNV10mmPistolExtMags, its slot 1, Increase Clip Capacity 4); the ITEMS page's Mod X) bright, X lists the mod, MenuMode 1061 while open, attaching it uses it up and sets flag 1; the menu stays open, so Enter again removes it (flag 0, the mod back) and a third time puts it back on (owner's rule 2026-10-27); the pistol in hand then has a 16-round clip; frame pipboy_item_mod.png in the working folder"
 areas = ["pipboy", "combat"]
@@ -38358,6 +38375,39 @@ expect = [
 ]
 
 [[scenario]]
+name = "fp-sights-reinforced-leather-pads"
+source = "#5839 (player report): with Leather Armor, Reinforced worn, aiming the 9mm Pistol down its sights showed a brown leather piece filling the bottom of the view. Its model mark2leather.nif keeps the right sleeve as partition 5 of Armor:0, beside both shoulder pads (5000, 3000) and torso (0); the arms rig drew none of Armor:0 (no right sleeve) and the third-person body kept all of it, sleeve and pads, in front of the eye with the body in first person on (first_person::limb_in_other_shape: the arms now draw that shape's partition 5 alone). The log says whether the body in first person is on"
+note = "the player wears Leather Armor, Reinforced (0x001264FE) in Goodsprings with the 9mm Pistol (0x000E3778, the report's gun) down its sights from 6 s; frames at 9 and 10 s: the rear sight and, under it across the bottom middle, the two leather-gloved hands on the grip (LeatherArmorGloveR/L), no shoulder pad. The same frame with plain Leather Armor shows the same gloves the same way (2026-12-10): the brown piece of the report is most likely the gloves (observer check 5839-reinforced-leather-first-person-sleeve)"
+areas = ["actors", "player-body"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_EQUIP = "001264FE,000E3778", NVF_PLAY_TEST_CONTROL = "3:weapon,6:aim", NVF_PLAY_TEST_SHOTS = "9:fp_sights_reinforced_leather.png,10:fp_sights_reinforced_leather_b.png" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm"]
+run_seconds = 11
+expect = [
+  { text = "first-person body: off", label = "the log says the body in first person is off" },
+  { re = 'player body: armour drawn \[[^\]]*"ArmorLeatherReinforced"', label = "the reinforced leather armour is worn" },
+  { re = '(?i)player First rig part \S+ \S*mark2leather\.nif: Armor:0 keeps a sleeve beside other pieces: its arm partition\(s\) \[5\] alone are drawn', label = "of Armor:0 the arms draw the right sleeve (partition 5) alone, not the pads" },
+  { re = '(?i)player First rig part armor \S+ \S*mark2leather\.nif: shapes \[[^\]]*"Armor:0"', label = "the right sleeve is among the arms rig's shapes" },
+  { text = "true iron sights: the sights are on the eye", label = "the pistol is down its sights for the frames" },
+]
+
+[[scenario]]
+name = "fp-sights-reinforced-leather-pads-body"
+source = "#5839 (player report), as fp-sights-reinforced-leather-pads with the body in first person on (--first-person-body): the third-person body keeps Armor:0's shoulder pads and torso, its right sleeve (partition 5) goes to the arms rig, so no sleeve of the body's own aiming arm comes up in front of the eye"
+note = "the player wears Leather Armor, Reinforced (0x001264FE) in Goodsprings with the 9mm Pistol (0x000E3778) down its sights from 6 s, the body in first person on; frames at 9 and 10 s: the same as with the body off, the gloved hands under the rear sight and nothing of the body's shoulders or arms"
+areas = ["actors", "player-body"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_EQUIP = "001264FE,000E3778", NVF_PLAY_TEST_CONTROL = "3:weapon,6:aim", NVF_PLAY_TEST_SHOTS = "9:fp_sights_reinforced_leather_body.png,10:fp_sights_reinforced_leather_body_b.png" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "--first-person-body"]
+run_seconds = 11
+expect = [
+  { text = "first-person body: on", label = "the log says the body in first person is on" },
+  { re = 'player body: armour drawn \[[^\]]*"ArmorLeatherReinforced"', label = "the reinforced leather armour is worn" },
+  { re = '(?i)player First rig part \S+ \S*mark2leather\.nif: Armor:0 keeps a sleeve beside other pieces: its arm partition\(s\) \[5\] alone are drawn', label = "of Armor:0 the arms draw the right sleeve alone" },
+  { text = "true iron sights: the sights are on the eye", label = "the pistol is down its sights for the frames" },
+]
+
+[[scenario]]
 name = "pipboy-sleeve-trooper-pimpboy"
 source = "#2457 (docs/spec-notes/actors.md §1.2): with the NCR Trooper Fatigues and the Pimp-Boy 3 Billion worn the raised Pip-Boy showed no sleeve on the arm: the fatigues' model has no `Arms…` shape, its sleeves are arm partitions (3/3000, 5/5000) of `hest:0`, `objdefault01:0` and `objdefault02:0`, and the arms rig drew only `Arms…` and `PipBoyOn…` shapes"
 note = "the player wears OutfitTrooperFatigues (0x0010D2CD) and the Pimp-Boy (PimpBoy 0x0011BACB) in Goodsprings; the Pip-Boy comes up at 4 s, a frame at 7 s: an olive sleeve from the elbow to the device and a cuff at the wrist, the street not seen through the arm"
@@ -42552,6 +42602,78 @@ expect = [
   { text = "graphics: longer shadows, light glow, terrain shadows, physical PBR lighting", label = "the report's shadow rows are on" },
   { re = 'sun shadows: cascades far bounds \[700, 2000, 5000, 12000\]', label = "the sun casts its four cascades to 12,000" },
   { re = 'test aid: screenshot .*freeside_store_shadow_17h_east\.png', label = "the frame is saved" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "aer14-blend-writes-depth"
+source = "#6174 (player report): the AER14 Prototype (WeapLaserRifleUnique, 001479B3) drew see-through in first and third person: its main shape LaserRifle:0 (weapons\\2handrifle\\laserrifleUnique.nif, NiAlphaProperty flags 4333, ZBuffer_Write, an environment map, a texture with about 0.7 % of its texels below 224 of 255) was blended and wrote no depth, so its far side drew over its near side"
+note = "nif_spawn::blend_writes_depth: a lit blended shape that asks for depth (ZBuffer_Write), has a plain environment map and a nearly all solid texture (texture::SolidTexels::Whole) writes its depth in the main pass above BLEND_DEPTH_CUT. The rifle is drawn in first person, then in third; the pictures (aer14_first.png, aer14_third.png) show it whole"
+areas = ["render", "player-body"]
+paths = ["engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/texture.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GIVE = "001479B3:1", NVF_PLAY_TEST_LOOK = "7:46:-4", NVF_PLAY_TEST_CONSOLE = "6:player.equipitem 001479B3;6.3:close;14:ToggleFirstPerson 0;14.3:close", NVF_PLAY_TEST_CONTROL = "8:weapon", NVF_PLAY_TEST_SHOTS = "12:aer14_first.png,20:aer14_third.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 22
+expect = [
+  { re = 'player First rig weapon 0x001479B3: now on ', label = "the AER14 Prototype drawn in first person" },
+  { re = 'player Third rig weapon 0x001479B3: now on ', label = "and in third person" },
+  { re = 'blended shape writes its depth \(#6174\): \S*laserrifleunique\.dds', label = "its blended main shape writes its depth" },
+]
+
+[[scenario]]
+name = "benny-suite-kill-blackout-lifts"
+source = "issue #7220 (player report): after seducing Benny in the Tops suite and killing him in his sleep the screen stayed black for good. The scene (FalloutNV.esm): INFO 0x001671F1's end script fades to black and starts vBennySexTimer; 1 s on, its script (SCPT 0x001672AF) applies MQ08AllBlackedOutISFX and has Benny start VDialogueBennyBennySexScene; the choice VDialogueBennyBennyTopic020 says INFO 0x0014785A, whose begin script is BennyREF.KillActor and whose end script alone sets bSexSceneDone, upon which the timer takes the blackout off, fades in and gives the controls back. The conversation used to end the moment Benny died (actor_gone) without that end script, so the blackout stayed; a line whose speaker dies is now said to its end and its end script runs (fnv_game dialogue.rs update_dialogue). Then a save made after it loads into a new run with nothing black on the screen"
+note = "2ETopsBennysFloor, where the report's player stood; the console gives the player Black Widow (HasPerk BlackWidow is the scene line's condition), moves Benny beside the player and runs INFO 0x001671F1's end script by hand (DisablePlayerControls, FadeToBlack2sISFX, StartQuest vBennySexTimer, fTimer 0, bRunTimer 1); the talk aid answers the conversation the timer starts with Topic020. The 'screen black' lines (imagespace.rs black_text) name what holds a black screen. The save and load at 75 s and 77 s come well after the scene (its first line's four responses take about 27 s without voice)"
+areas = ["dialogue", "quests", "imagespace", "save"]
+paths = ["crates/fnv-game/src/dialogue.rs", "engine/nvforever/src/imagespace.rs"]
+env = { NVFOREVER_HOME = "benny-kill-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_CONSOLE = "10:player.addperk BlackWidow;10.3:BennyREF.moveto player 0 120 0;10.6:DisablePlayerControls;10.9:ApplyImageSpaceModifier FadeToBlack2sISFX;11.2:StartQuest vBennySexTimer;11.5:set vBennySexTimer.fTimer to 0;11.8:set vBennySexTimer.bRunTimer to 1;12.1:close;75:save w7220-benny-kill;77:load w7220-benny-kill", NVF_PLAY_TEST_TALK = "12:*=VDialogueBennyBennyTopic020", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+args = ["--cell", "2ETopsBennysFloor", "--play", "--pos=739,1014,7240", "--heading", "90", "--hour", "22", "--no-voice", "--no-messages"]
+run_seconds = 150
+ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
+order = [[
+  { re = 'dialogue: conversation with .*Benny.* started \(topic VDialogueBennyBennySexScene\)', label = "the timer has Benny start the scene's conversation" },
+  { re = 'image space modifiers on the screen: .*MQ08AllBlackedOutISFX', label = "and blacks the screen out" },
+  { re = 'dialogue: choice \d+ made: .*\[VDialogueBennyBennyTopic020\]', label = "the player kills him in his sleep" },
+  { re = 'dialogue: conversation with .*Benny.* ended \(goodbye, ', label = "the line is said to its end (not cut off as actor_gone)" },
+  { re = 'player controls: all enabled', label = "the controls come back after the scene" },
+  { re = 'image space modifiers on the screen: FadeInFromBlack2sISFX$', label = "the blackout is taken off and the fade in plays" },
+  { text = "screen black: no longer", label = "the screen is no longer black" },
+  { re = 'save: wrote .*w7220-benny-kill\.nvfsave', label = "the save is written" },
+  { re = 'load: restored .*w7220-benny-kill\.nvfsave', label = "the new run restores it" },
+  { text = "the new run took over and its world is in; ending it", label = "the new run's world comes in" },
+]]
+expect = [
+  { re = 'screen black: held by .*MQ08AllBlackedOutISFX', label = "the black screen names the blackout that holds it" },
+  { re = 'dialogue: conversation with .*Benny.* ended \(actor_gone', count = 0, label = "the conversation is not cut off by Benny's death" },
+  { re = 'screen black: held by', count = 0, after = 'load: restored', label = "nothing holds the loaded game's screen black" },
+  { re = 'image space modifiers on the screen: (?!none)', count = 0, after = 'load: restored', label = "and no modifier is on it" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "benny-suite-flee-blackout-lifts"
+source = "issue #7220: the scene's other outcome, Benny fleeing (VDialogueBennyBennyTopic027, INFO 0x0014782E: bSexSceneDone 1, VStoryEventBennyFled 1, eight hours on), also takes the MQ08AllBlackedOutISFX blackout off, fades in and gives the controls back; then the timer's quest script disables Benny"
+note = "as benny-suite-kill-blackout-lifts, answering the scene's conversation with Topic027"
+areas = ["dialogue", "quests", "imagespace"]
+paths = ["crates/fnv-game/src/dialogue.rs", "engine/nvforever/src/imagespace.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_CONSOLE = "10:player.addperk BlackWidow;10.3:BennyREF.moveto player 0 120 0;10.6:DisablePlayerControls;10.9:ApplyImageSpaceModifier FadeToBlack2sISFX;11.2:StartQuest vBennySexTimer;11.5:set vBennySexTimer.fTimer to 0;11.8:set vBennySexTimer.bRunTimer to 1;12.1:close;70:GetGlobalValue VStoryEventBennyFled;70.3:BennyREF.GetDisabled;70.6:close", NVF_PLAY_TEST_TALK = "12:*=VDialogueBennyBennyTopic027" }
+args = ["--cell", "2ETopsBennysFloor", "--play", "--pos=739,1014,7240", "--heading", "90", "--hour", "14", "--no-voice", "--no-messages"]
+run_seconds = 75
+order = [[
+  { re = 'image space modifiers on the screen: .*MQ08AllBlackedOutISFX', label = "the timer blacks the screen out" },
+  { re = 'dialogue: choice \d+ made: .*\[VDialogueBennyBennyTopic027\]', label = "Benny is let go" },
+  { re = 'dialogue: conversation with .*Benny.* ended \(goodbye, ', label = "the line is said to its end" },
+  { re = 'player controls: all enabled', label = "the controls come back" },
+  { re = 'image space modifiers on the screen: FadeInFromBlack2sISFX$', label = "after he left, the blackout is taken off and the fade in plays" },
+  { text = "screen black: no longer", label = "the screen is no longer black once he left" },
+]]
+expect = [
+  { re = 'console: GetGlobalValue >> 1\.0', label = "Benny fled (VStoryEventBennyFled 1)" },
+  { re = 'console: GetDisabled on BennyREF >> 1\.0', label = "and the timer's quest script disabled him" },
 ]
 forbid = [
   { text = "panicked", label = "a panic" },

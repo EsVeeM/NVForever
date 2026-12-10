@@ -389,6 +389,25 @@ impl<'a> Game<'a> {
                 .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, acbs::NO_COMBAT_IN_WATER, |d| d.no_combat_in_water))
     }
 
+    /// Whether `r` is a creature flagged "Flies" (an Animation tab flag [documented: GECK
+    /// wiki Animation Tab]), from the definition giving it its movement flags
+    /// (`movement_source`, as [`Game::keeps_out_of_water`]): a leveled list's pick, a
+    /// template's with "Use Model/Animation" [hypothesis: the tab goes with the model]
+    /// (#7069).
+    pub fn flies(&self, r: FormId) -> bool {
+        r != FormId::PLAYER_REF && self.movement_source(r).is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, acbs::FLIES, |d| d.flies))
+    }
+
+    /// Whether `r` is a creature flagged "Immobile", "prevents movement" [documented: GECK
+    /// wiki Animation Tab], from the definition supplying its base data, a leveled list's
+    /// pick included, as [`Game::is_fixture`] reads it [hypothesis: the flag goes with
+    /// "Use Base Data"; `can_knock_down` reads the actor's own record and GetIsImmobile
+    /// the spawned base, and those are left as they are] (#7069).
+    pub fn is_immobile(&self, r: FormId) -> bool {
+        r != FormId::PLAYER_REF
+            && self.base_data_source(r).is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, acbs::IMMOBILE, |d| d.immobile))
+    }
+
     /// The current value of an actor value as the formulas read it: within its range, 0
     /// when it cannot be read.
     fn formula_input(&self, r: FormId, code: u16) -> f64 {

@@ -4,36 +4,61 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// A folder sitting in `mods/` that is part of a mod, not a mod itself.
+/// A folder at the top of the mods folder that is not a mod: an asset or installer folder, a
+/// folder the game writes, a separator's (`fnv_install::plugins::not_a_mod_folder`).
 pub fn is_tool_dir(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "meshes" | "textures" | "meta" | "fomod" | "optional" | "docs" | "source" | "__macosx"
-    )
+    fnv_install::plugins::not_a_mod_folder(name)
 }
 
-/// Higher number is lower in the list, and that mod wins a loose-file overwrite.
-pub fn priority(index: usize, len: usize) -> usize {
-    len.saturating_sub(index)
+/// A mod's priority as the Priority column shows it: 0 at the top, one more per mod down the
+/// list. A higher number sits lower and wins a loose-file overwrite (the page's rows are lowest
+/// priority first). [design] To read the same as MO2's column, where the top mod is 0 and the
+/// number grows downward [hypothesis: as MO2's public guides show it; to confirm on a running
+/// MO2].
+pub fn priority(index: usize) -> usize {
+    index
 }
 
-/// What a folder holds, for the line under its name.
+/// Where a new mod goes in a list of `rows` rows: under the row `below`, or at the bottom (the
+/// highest priority) when `below` is `None` or past the end.
+pub fn new_mod_position(rows: usize, below: Option<usize>) -> usize {
+    below.map_or(rows, |i| i.saturating_add(1).min(rows))
+}
+
+/// The folders a mod puts below `Data` whose files the game (or a script extender) reads loose
+/// [design: the installer's list, used for "does this hold game files" and "where is the mod's
+/// root"]. It is wider than the engine's file-system list: `config`, `uio` and `plugins` are
+/// taken to hold files the extenders read [hypothesis].
+pub const DATA_FOLDERS: &[&str] = &[
+    "meshes", "textures", "sound", "music", "video", "menus", "interface", "scripts", "facegen", "shaders", "lodsettings", "trees", "materials", "distantlod", "lsdata", "nvse", "config", "uio", "plugins",
+];
+
+/// `name` is one of [`DATA_FOLDERS`], without regard to case.
+pub fn is_data_folder(name: &str) -> bool {
+    DATA_FOLDERS.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// A plugin or an archive: a file the game loads from the top of `Data`.
+pub fn is_plugin_or_archive(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.ends_with(".esm") || l.ends_with(".esp") || l.ends_with(".bsa") || l.ends_with(".ba2")
+}
+
+/// What a folder holds, for the line under its name. `files` are Data-relative keys
+/// (`mod_file_keys`). A folder holds game files when it has a plugin or an archive, or a file
+/// below one of [`DATA_FOLDERS`]; a sound-only, interface-only or NVSE-only mod is not "no game
+/// files".
 pub fn folder_kind(files: &[String]) -> &'static str {
     if files.is_empty() {
         return "empty";
     }
-    let plugin = files.iter().any(|f| {
-        let n = f.rsplit(['/', '\\']).next().unwrap_or(f);
-        let n = n.to_ascii_lowercase();
-        n.ends_with(".esm") || n.ends_with(".esp")
+    let game = files.iter().any(|f| {
+        let mut parts = f.split(['/', '\\']);
+        let first = parts.next().unwrap_or(f);
+        let last = f.rsplit(['/', '\\']).next().unwrap_or(f);
+        is_plugin_or_archive(last) || (parts.next().is_some() && is_data_folder(first))
     });
-    let mesh = files.iter().any(|f| f.to_ascii_lowercase().contains("meshes/"));
-    let texture = files.iter().any(|f| f.to_ascii_lowercase().contains("textures/"));
-    if !plugin && !mesh && !texture {
-        "no game files"
-    } else {
-        ""
-    }
+    if game { "" } else { "no game files" }
 }
 
 /// What a mod's folder holds for the game: `data` for files the game reads below `Data`,
@@ -389,6 +414,52 @@ pub fn append_log(path: &Path, line: &str) -> Result<(), String> {
     writeln!(file, "{line}").map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Each plugin's mod index, in list order: its place among the plugins that load (on, and not
+/// `left_out`: missing, unreadable or left out for its masters), counted from 0, which is the first byte of the form IDs it adds.
+/// `None` for a plugin that does not load, and for one past the 255th: 0xFE is the last index a
+/// plugin can get, since IDs starting FF are the forms made at run time (the mod index is a
+/// loaded form ID's top byte: docs/spec-notes/esm.md "FormIDs and load order",
+/// ext-forms.md §3; loading more than 255 plugins is #1758). `active` and `left_out` are the
+/// same length as the list.
+pub fn load_indices(active: &[bool], left_out: &[bool]) -> Vec<Option<u8>> {
+    let mut next: usize = 0;
+    active
+        .iter()
+        .enumerate()
+        .map(|(i, &on)| {
+            if !on || left_out.get(i).copied().unwrap_or(false) {
+                return None;
+            }
+            let here = next;
+            next += 1;
+            u8::try_from(here).ok().filter(|&b| b <= 0xFE)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod load_index_tests {
+    use super::load_indices;
+
+    #[test]
+    fn only_plugins_that_load_take_an_index() {
+        let active = [true, false, true, true];
+        let left_out = [false, false, true, false];
+        // The off plugin and the one left out for its masters have none; the others count on.
+        assert_eq!(load_indices(&active, &left_out), [Some(0), None, None, Some(1)]);
+    }
+
+    #[test]
+    fn past_the_last_index_there_is_none() {
+        let active = vec![true; 257];
+        let left_out = vec![false; 257];
+        let got = load_indices(&active, &left_out);
+        assert_eq!(got[254], Some(0xFE));
+        assert_eq!(got[255], None);
+        assert_eq!(got[256], None);
+    }
+}
+
 #[cfg(test)]
 mod master_check_tests {
     use super::{check_masters, plugins_left_out, MasterCheck, MasterProblem};
@@ -468,12 +539,30 @@ mod tests {
         assert!(is_tool_dir("fomod"));
         assert!(is_tool_dir("meta"));
         assert!(!is_tool_dir("A World of Pain"));
+        // Folders the game writes at the top of the mods folder, and a separator's folder.
+        assert!(is_tool_dir("Config"));
+        assert!(is_tool_dir("GameRoot"));
+        assert!(is_tool_dir("NVSE"));
+        assert!(is_tool_dir("Weapons_separator"));
     }
 
     #[test]
     fn the_bottom_mod_has_the_higher_priority() {
-        assert_eq!(priority(0, 3), 3);
-        assert_eq!(priority(2, 3), 1);
+        // The rows are lowest priority first, so the top one (index 0) shows 0 and the bottom
+        // one, which wins, shows the highest number. This test asserted the reverse before
+        // (priority(0, 3) == 3), which put the highest number on the row that loses.
+        assert_eq!(priority(0), 0);
+        assert_eq!(priority(2), 2);
+        assert!(priority(2) > priority(0));
+    }
+
+    #[test]
+    fn a_new_mod_goes_under_its_row_or_to_the_bottom() {
+        assert_eq!(new_mod_position(3, None), 3);
+        assert_eq!(new_mod_position(3, Some(0)), 1);
+        assert_eq!(new_mod_position(3, Some(2)), 3);
+        assert_eq!(new_mod_position(3, Some(9)), 3);
+        assert_eq!(new_mod_position(0, None), 0);
     }
 
     #[test]
@@ -481,6 +570,14 @@ mod tests {
         assert_eq!(folder_kind(&[]), "empty");
         assert_eq!(folder_kind(&["readme.txt".into()]), "no game files");
         assert_eq!(folder_kind(&["meshes/a.nif".into()]), "");
+        // Mods with no plugin, mesh or texture still hold game files.
+        assert_eq!(folder_kind(&["sound/fx/gun.wav".into()]), "");
+        assert_eq!(folder_kind(&["menus/prefabs/a.xml".into()]), "");
+        assert_eq!(folder_kind(&["nvse/plugins/thing.dll".into()]), "");
+        assert_eq!(folder_kind(&["Archive - Main.bsa".into()]), "");
+        // A readme in a folder named like one, or a loose file with such a name, does not.
+        assert_eq!(folder_kind(&["docs/readme.txt".into(), "sound".into()]), "no game files");
+        assert_eq!(folder_kind(&["fomod/moduleconfig.xml".into()]), "no game files");
     }
 
     #[test]

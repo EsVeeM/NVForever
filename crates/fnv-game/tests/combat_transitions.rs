@@ -331,6 +331,27 @@ fn a_death_line_cut_after_one_cry_ends_early_and_brings_its_answer_forward() {
 }
 
 #[test]
+fn a_dead_actors_scripted_say_is_refused_but_for_the_death_topic() {
+    // #7075: an actor is dead when its OnDeath runs, so a Say there on itself goes through
+    // `Game::say_by_script` with the actor dead. A Death line goes on after its speaker
+    // died, and is said; any other topic's line would be cut the next frame, and is
+    // refused up front.
+    let f = fixture();
+    let mut g = game(&f);
+    let raider = FormId(RAIDER_REF);
+    assert!(g.kill(raider, Some(FormId::PLAYER_REF)));
+    g.speech.clear();
+    let topic = |edid: &str| FormId(TOPICS.iter().find(|t| t.1 == edid).expect("a test topic").0);
+    let from = g.events.len();
+    assert_eq!(g.say_by_script(raider, None, topic("Wake"), false), None);
+    assert!(!g.events[from..].iter().any(|e| matches!(e.kind, fnv_game::trace::EventKind::LineStarted { .. })), "no line starts");
+    let death = line_of(&f, "Death");
+    assert_eq!(g.say_by_script(raider, None, topic("Death"), false), Some(death));
+    g.tick();
+    assert!(g.speech.iter().any(|s| s.speaker == raider && s.info == death), "the Death line goes on");
+}
+
+#[test]
 fn death_responses_wait_for_each_other() {
     // #2156 (owner's playtest 2026-11-11): a DeathResponse was said after every death.
     // One is said, then none for DEATH_RESPONSE_SECONDS, whoever would say it.

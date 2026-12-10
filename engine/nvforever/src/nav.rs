@@ -736,6 +736,22 @@ mod tests {
         assert!(super::step_motion(bevy::math::Vec2::new(0.0, 1400.0 * 0.2), 0.0, 0.0, 1.0, 0.2, true, false, false).is_some());
     }
 
+    /// A fleeing actor runs away from its attacker (a step towards -y, the attacker at +y).
+    /// Drawn facing the attacker and strafing (the lock a flight to cover kept before), its
+    /// step reads as backward in its own axes: the backward clip. Not locked
+    /// (`npc_combat::runs_off`), it is drawn at its walker's heading, along its way, not
+    /// strafing: forward [observed: the original's fleeing actors run forward along their
+    /// path, 2026-12-10].
+    #[test]
+    fn a_fleeing_step_away_is_forward_unless_it_strafes() {
+        let dt = 1.0 / 60.0;
+        let away = bevy::math::Vec2::new(0.0, -300.0 * dt);
+        let (v, _) = super::step_motion(away, 0.0, 0.0, 1.0, dt, true, true, false).unwrap();
+        assert!(v[1] < -299.0 && v[0].abs() < 0.01, "facing the attacker it backs away: {v:?}");
+        let (v, _) = super::step_motion(away, 0.0, std::f32::consts::PI, 1.0, dt, true, false, false).unwrap();
+        assert!((v[1] - 300.0).abs() < 0.01 && v[0].abs() < 0.01, "facing its way it runs forward: {v:?}");
+    }
+
     use super::*;
 
     #[test]

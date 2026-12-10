@@ -77,6 +77,29 @@ A folder in the mods folder whose name starts with a dot is not a mod and not a 
   whose mod is missing puts the old folder back from recycle; one it cannot put right stays and
   is shown. Dead copies are removed at the next start.
 
+Folders with these names at the top of the mods folder are not mods either, in the launcher's
+mod rows and in the folders it passes as `--mod-layer` [design: `not_a_mod_folder` in
+`crates/fnv-install/src/plugins.rs`, used by `mod_content_layers` and the launcher's
+`is_tool_dir`]:
+
+- an installer's or archive's leftovers: `fomod`, `meta`, `optional`, `docs`, `source`,
+  `__macosx`;
+- the names of folders inside `Data` (`meshes`, `textures`, `sound`, `music`, `video`, `menus`,
+  `interface`, `scripts`, `facegen`, `shaders`, `lodsettings`, `trees`, `materials`,
+  `distantlod`, `lsdata`, `nvse`): the engine's file system reads them there as loose
+  files, not as a mod (`is_asset_dir`, `crates/fnv-vfs/src/lib.rs`), and the game writes the
+  files it makes there at their `Data` path. `Data` itself stays a mod: the game never writes
+  `mods/Data`, and a Data-rooted archive unpacked into the mods folder makes one;
+- `config` and `gameroot`, the other two folders the game writes there (the `Data\Config` INIs,
+  and files beside the game program: `crates/fnv-game/src/mod_files.rs`);
+- an MO2 separator's folder, `<name>_separator`: a line of the list, not a mod.
+
+A line in `mod-order.txt` naming one of them is left out of the list, and the launcher's log
+(`logs/mods.log`) says so. The plugin scan's own list (`skip_plugin_dir`) and the file
+system's are not changed by this, nor is `mod_folder_layers`, the engine's own list when
+it starts without `--mod-layer` (a change to what the engine reads, left for later). A mod
+cannot be renamed to one of these names.
+
 ## Archives in mods
 
 A `.bsa` at a mod's root is visible in the merged `Data` under usvfs, and the game loads the
