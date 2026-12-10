@@ -200,8 +200,9 @@ hand and unpack it into its own folder.
 
 ## 8. Player reports
 
-Nightlies are official builds and are the most useful reports the project can get
-**[decide: nightlies send reports when the player said yes, as stable does]**.
+Nightlies are official builds, and their reports are the most useful the project can get.
+They send reports when the player said yes to reports, the same as stable; a player who
+said no sends nothing from either channel [design: owner 2026-12-10, #7279].
 
 - The `build` section gains `channel` and `build_id`; `X-NVF-Build` sends the full
   `describe()` string.
@@ -253,5 +254,6 @@ Nightlies are official builds and are the most useful reports the project can ge
    on a click, as on stable (§7).
 4. Keep one previous nightly for Roll back, or none (smallest disk use).
 5. Nightly releases kept on GitHub: 7 or 14.
-6. Reports from nightlies: on (recommended), split by channel.
+6. ~~Reports from nightlies: on, split by channel.~~ Decided 2026-12-10: on, for players
+   who said yes, split by channel on the dashboard (§8).
 7. Should the website's download page link the nightly repository, or only the launcher?
