@@ -6,7 +6,8 @@ waiting for the next release or building from source. A switch in the launcher m
 changes: not the release workflow, not `Cargo.toml`'s version, not `tools/release/notes/`,
 and not what a stable launcher shows or offers.
 
-Status: proposal, 2026-12-10. Owner decisions are marked **[decide]**.
+Status: agreed, 2026-12-10; nothing built yet. The owner's decisions are marked
+[design: owner 2026-12-10, #7279] and listed in §12.
 
 ## 1. Goals and limits
 
@@ -164,8 +165,9 @@ mods, logs. A nightly may write data a stable build cannot read yet.
 ## 7. The launcher
 
 The switch ships in the **next stable launcher** (0.9.3 or 0.10.0); v0.9.2 and older have no
-switch. Until then players can still download a nightly zip from the nightly repository by
-hand and unpack it into its own folder.
+switch. Nightlies are reached through the launcher only: the website does not link the
+nightly repository [design: owner 2026-12-10, #7279]. The repository is public, so a player
+who finds it can still download a nightly zip by hand and unpack it into its own folder.
 
 - **The switch.** Game folder page, Version card: **Build: Stable / Nightly (experimental)**,
   a two-choice list (settings-page rule: few values = list). Stored as `[Launcher] Channel`.
@@ -247,7 +249,7 @@ said no sends nothing from either channel [design: owner 2026-12-10, #7279].
 4. **Optional:** reusable `build.yml` shared by both workflows; signed checksums (minisign) for
    both channels, as the launcher design's "Not yet" already asks.
 
-## 12. Open questions for the owner
+## 12. Owner decisions (all answered 2026-12-10)
 
 1. ~~Repository name for nightlies.~~ Decided 2026-12-10: `LootJunkieAzza/NVForever-Nightly`
    (§2).
@@ -260,4 +262,5 @@ said no sends nothing from either channel [design: owner 2026-12-10, #7279].
 5. ~~Nightly releases kept on GitHub: 7 or 14.~~ Decided 2026-12-10: the newest 7 (§4).
 6. ~~Reports from nightlies: on, split by channel.~~ Decided 2026-12-10: on, for players
    who said yes, split by channel on the dashboard (§8).
-7. Should the website's download page link the nightly repository, or only the launcher?
+7. ~~Should the website's download page link the nightly repository, or only the
+   launcher?~~ Decided 2026-12-10: the launcher only (§7).
