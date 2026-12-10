@@ -93,6 +93,15 @@ and `SDL_GameControllerDB/gamecontrollerdb.txt`:
   (including CRC16-tagged or version-wildcard entries) always beat lower-precedence exact
   entries across all 3 lookup tiers.
 
+Fourth change (#6487), in `src/mapping/mod.rs` (`z_axes_as_triggers`, marked `NVForever
+patch`): on Linux, `Mapping::default` maps `ABS_Z`/`ABS_RZ` to `Button::LeftTrigger2`/
+`RightTrigger2` when the pad has no trigger of its own (`BTN_TL2`/`BTN_TR2`, `ABS_HAT2*`)
+and its right stick is on `ABS_RX`/`ABS_RY` (a joystick-style pad's right stick on
+`ABS_Z`/`ABS_RZ` stays an axis).
+`xpad`, `xone` and `xpadneo` give the analog triggers only on `ABS_Z`/`ABS_RZ`
+([documented: Linux `Documentation/input/gamepad.rst`]), which upstream left as the
+`LeftZ`/`RightZ` axes, so a pad missing from the database had no triggers.
+
 The crate ships no licence files of its own; its `Cargo.toml` names Apache-2.0/MIT. The
 bundled `SDL_GameControllerDB` keeps its LICENSE. `Cargo.lock` and `Cargo.toml.orig` from
 the archive are left out.
@@ -1038,6 +1047,16 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Unified group 2 mesh bind-group layouts ([design, #5820 / #5927]):
+`src/render/mesh_bindings.rs` (`MeshLayouts::unified_layouts_enabled`,
+`from_limits`) and `src/render/mesh.rs` (`UnifiedBindGroupCache`) unify group 2
+mesh bind-group layouts on qualifying storage-buffer devices so compatible mesh
+draws avoid unnecessary bind-group layout churn, while keeping morph-target draws
+off the unified model bind-group fast path (selected from the mesh morph key and
+skipped while their morph groups are unavailable). Devices that do not meet the
+storage-buffer limits fall back to upstream's separate layouts unchanged.
+Note: morph `Skip` replaces upstream's `Failure` in `mesh.rs` when morph bind groups are unavailable.
+
 Per-view bind-group caches and cluster buffer reuse ([design, #5873 / #5969]):
 `src/render/mesh_view_bindings.rs` adds `MeshViewBindGroupCache` with a 4-slot
 `SmallLru4` per-view cache (`MESH_VIEW_BG_MAX_IDLE_FRAMES = 4`) and invalidation on
@@ -1172,6 +1191,11 @@ From #6214's proposal, in landing order; #6125 and #6128 have landed (their numb
 the tables above), and #6204 carries only #6125's numbers, so it takes none of its own. The
 "today" column is what each pull request's diff uses; the next column is what it would take
 when it lands. These are proposals for those pull requests, not edits to them.
+
+The table is kept true by hand: the `slot_table` test catches a number used twice, not a
+row left behind. So a pull request that lands with a slot from this section, in the same
+change, moves its row's numbers into the tables above, takes its row out of this one and
+updates the "next free" numbers.
 
 | Pull request | What | Today | Takes | `FULLEST_VIEW_TEXTURES` after (plus the cube) |
 |---|---|---|---|---|
@@ -1580,6 +1604,15 @@ Review fixes (2026-11-09, h9x000/NVForever#6), marked `NVForever (2026-11-09)`:
 
 Upstream Bevy has no way for a thread other than the render thread to present a window.
 
+Surface copies for a presenter thread (2026-12-03, the deferred presenter,
+docs/spec-notes/deferred-present.md), in `create_surfaces`, marked
+`NVForever (2026-12-03)`: the window's surface is configured with `COPY_DST` beside
+`RENDER_ATTACHMENT` where its capabilities offer it, so a thread of its own can copy the
+finished stand-in into the window's image (`copy_texture_to_texture`, same size and format,
+no sampling, alpha kept) instead of blitting. Where the surface does not offer `COPY_DST`
+the deferred presenter falls back to the 1:1 nearest-sampled blit through sRGB views
+(`frame_gen::Blit`), which needs no extra surface usage but costs a colour-space round trip.
+
 Window changes held for one frame (2026-11-13, the DLSS Frame Generation spike, #2317), in
 `src/view/window/mod.rs`, each part marked `NVForever (2026-11-13)`:
 
@@ -1687,8 +1720,9 @@ each part marked by a comment starting `NVForever`:
   the frame's 50 ms after the game's own), for at most `NVF_LIST_SCREEN_BUDGET` (3 s,
   `[design]`) of its time a screen, the rest under later screens; `nvf_list_screen_time_left`
   tells nvforever's `pipeline_gate` whether the screen still waits for it. `PipelineManifest`
-  gains `ready_to_build` and `inline_ms`. Before this the list was never built on macOS and
-  every pipeline first asked after a screen compiled during play: on a 9-travel Vegas route
+  gains `left_to_try` (the entries left to try, an upper bound on those ready; its doc says
+  what bounds the overcount) and `inline_ms`. Before this the list was never built on macOS
+  and every pipeline first asked after a screen compiled during play: on a 9-travel Vegas route
   with a cold Metal cache, 5.4 s of creates after the travel screens (one 2.7 s frame), none
   with the capped list [observed 2026-12-07/08, M5 Pro].
 
@@ -1739,6 +1773,14 @@ Per-frame render-phase and view-target map reuse ([design, #5873 / #5969]):
 `src/render_phase/mod.rs` iterates `&self.unbatchable_meshes` directly instead of cloning
 and rehashing each `(batch_set_key, bin_key)` key, and `src/view/mod.rs` reuses a `Local`
 `textures` map in `prepare_view_targets` (cleared at start and end of the system).
+
+Weak `GpuImage` sampler deduplication ([design, #5819 / #5926]):
+`src/render_resource/texture.rs` adds `WeakSampler` (`Sampler::downgrade`,
+`WeakSampler::upgrade`, `is_live`), and `src/texture/gpu_image.rs` adds
+`GpuImageSamplerCache` keyed by `SamplerCacheKey` (all wgpu sampler descriptor
+fields except `label`) so textures with identical sampler settings share one GPU
+sampler per device without retaining handles after the last owning `GpuImage`
+unloads, pruning dead entries on cache misses (covered by noop-renderer unit tests).
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

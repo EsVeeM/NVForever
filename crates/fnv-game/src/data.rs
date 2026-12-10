@@ -91,6 +91,44 @@ impl Compiled {
         self.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE).any(|b| rec(&b.body))
     }
 
+    /// Whether a GameMode block of the script finishes a panel's work by activating the
+    /// reference it is linked to, with the player as the activator: a call of `Activate`
+    /// on a local reference variable, naming the player, in a script that reads its
+    /// `GetLinkedRef` (`<link>.Activate player`, Vault 3's control pad: its OnActivate
+    /// starts the animation, its GameMode then opens the door). Read from the program,
+    /// never from a name (`crate::coop_services`).
+    pub fn game_mode_activates_link_with_player(&self) -> bool {
+        use fnv_script::ir::{Arg, Stmt};
+        use fnv_script::unit::RefSlot;
+        const ACTIVATE: u16 = 0x100D;
+        const GET_LINKED_REF: u16 = 0x116B;
+        let mut calls = std::collections::BTreeMap::new();
+        crate::intro::calls(&self.program, &mut calls);
+        if !calls.contains_key(&GET_LINKED_REF) {
+            return false;
+        }
+        let player = fnv_sim::FormId::PLAYER_REF.0;
+        let hit = |st: &Stmt| match st {
+            Stmt::Call { call } if call.opcode == ACTIVATE => {
+                let on_local = call.on.is_some_and(|r| matches!(self.unit.slot(r), Some(RefSlot::Local(_))));
+                let names_player = matches!(call.args.first(), Some(Arg::Ref(r)) if self.unit.slot(*r) == Some(RefSlot::Form(player)));
+                on_local && names_player
+            }
+            _ => false,
+        };
+        fn rec(body: &[Stmt], hit: &dyn Fn(&Stmt) -> bool) -> bool {
+            body.iter().any(|st| {
+                hit(st)
+                    || match st {
+                        Stmt::If { arms, otherwise } => arms.iter().any(|a| rec(&a.body, hit)) || otherwise.as_deref().is_some_and(|o| rec(o, hit)),
+                        Stmt::While { body, .. } | Stmt::ForEach { body, .. } => rec(body, hit),
+                        _ => false,
+                    }
+            })
+        }
+        self.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE).any(|b| rec(&b.body, &hit))
+    }
+
     /// Declared type of a local variable.
     pub fn var_type(&self, index: u16) -> Option<&VarType> {
         self.unit.var(index as u32).map(|v| &v.ty)
@@ -1179,6 +1217,9 @@ pub struct GameData {
     /// WEAP DNAM animation type (the record's own numbering, 0 Hand to Hand … 13
     /// Thrown) [documented: xEdit wbWeaponAnimTypeEnum, schemas/fnv/objects.json].
     pub weapon_anim_types: HashMap<FormId, i64>,
+    /// WEAP CRDT critical effect (SPEL FormID), populated only when non-zero
+    /// [documented: xEdit wbDefinitionsFNV.pas WEAP CRDT, schemas/fnv/objects.json].
+    pub weapon_crit_effects: HashMap<FormId, FormId>,
     /// FURN marker flags (MNAM as a little-endian number; 0 when absent): bit 30
     /// furniture to sit on, bit 31 to sleep on [observed: docs/spec-notes/furniture.md
     /// §1].
@@ -1259,6 +1300,8 @@ pub struct GameData {
     nif_block_scripts: OnceLock<bool>,
     /// [`GameData::story_reads`], found the first time it is asked.
     story_reads: OnceLock<crate::coop::StoryReads>,
+    /// [`GameData::camera_path_tree`], built once on first use.
+    camera_path_tree: OnceLock<crate::camera_paths::CameraPathTree>,
     /// [`GameData::attached_models`], found the first time it is asked.
     attached_models: OnceLock<Vec<String>>,
 }
@@ -1647,6 +1690,7 @@ struct Read {
     destruction: Option<DestructionDef>,
     weapon_skill: Option<i64>,
     weapon_anim_type: Option<i64>,
+    weapon_crit_effect: Option<FormId>,
     furniture: Option<u32>,
     idle_marker: Option<crate::package::IdleCollection>,
     idle: Option<IdleDef>,
@@ -2195,6 +2239,7 @@ impl GameData {
             destructibles: HashMap::new(),
             weapon_skills: HashMap::new(),
             weapon_anim_types: HashMap::new(),
+            weapon_crit_effects: HashMap::new(),
             furniture: HashMap::new(),
             idle_markers: HashMap::new(),
             idles: HashMap::new(),
@@ -2226,6 +2271,7 @@ impl GameData {
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
             story_reads: OnceLock::new(),
+            camera_path_tree: OnceLock::new(),
             attached_models: OnceLock::new(),
         };
         // Decode every unit once.
@@ -2468,6 +2514,9 @@ impl GameData {
                 if let Some(v) = r.weapon_anim_type {
                     d.weapon_anim_types.insert(id, v);
                 }
+                if let Some(v) = r.weapon_crit_effect {
+                    d.weapon_crit_effects.insert(id, v);
+                }
                 if let Some(v) = r.furniture {
                     d.furniture.insert(id, v);
                 }
@@ -2655,6 +2704,13 @@ impl GameData {
     /// first time it is asked.
     pub fn story_reads(&self) -> &crate::coop::StoryReads {
         self.story_reads.get_or_init(|| crate::coop::story_reads(self))
+    }
+
+    /// The camera path tree (`crate::camera_paths::CameraPathTree`), built once the first
+    /// time it is asked. Callers must not mutate `self.camera_paths` after the first call,
+    /// or the cached tree will be stale.
+    pub fn camera_path_tree(&self) -> &crate::camera_paths::CameraPathTree {
+        self.camera_path_tree.get_or_init(|| crate::camera_paths::CameraPathTree::build(&self.camera_paths))
     }
 
     /// The model files the load order's scripts attach with AttachModel by a literal
@@ -4147,6 +4203,8 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
             let code = |field: &str| dnam?.get(field).and_then(|t| field_code(schema, &sig, b"DNAM", Some(field), t));
             out.weapon_skill = code("skill");
             out.weapon_anim_type = code("animation_type");
+            let crdt = decoded.iter().find(|(s, _)| *s == b"CRDT").and_then(|(_, v)| v.as_ref());
+            out.weapon_crit_effect = crdt.and_then(|v| v.get("effect")).and_then(hexid).filter(|&l| l != 0).and_then(map).map(FormId);
         }
         _ => {}
     }

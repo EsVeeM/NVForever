@@ -197,7 +197,7 @@ const DELAY: f32 = 0.1;
 /// After a leash trip, the next waits this long (the trip's loading screen comes first).
 const LEASH_EVERY: f32 = 5.0;
 /// The puppets' references: plugin index FE, which no FNV load order uses.
-const PUPPET_REF: u32 = 0xFE00_C000;
+const PUPPET_REF: u32 = nvf_play::coop_downed::PUPPET_BASE;
 /// The record a player is drawn from: the player's own, as this game draws its own body
 /// (`player_body.rs`).
 const PLAYER_BASE: u32 = FormId::PLAYER_BASE.0;
@@ -623,7 +623,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, scene::slide_spot.in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
             .add_systems(Update, scene::end_own_held_idle)
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
-            .add_systems(Last, leave::host_ends)
+            .add_systems(Last, (leave::host_ends, leave::guest_exit_hold))
             .init_resource::<LitPuppets>()
             .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
             .add_systems(Update, (progress::progress, story::share_story).chain().after(take_events));
@@ -1196,6 +1196,9 @@ fn host_progress_rules(mut coop: ResMut<Coop>) {
     }
 }
 
+/// The lobby screen's view of the player's progress: the shared story, the script runtime and the solo save base.
+type LobbyProgressParams<'a> = (Option<Res<'a, nvf_play::coop_progress::CoopProgress>>, Option<Res<'a, nvf_play::script::ScriptState>>, Option<Res<'a, nvf_play::save::SoloBase>>);
+
 /// The lobby screens' asks, and what they show.
 #[allow(clippy::too_many_arguments)]
 fn lobby(
@@ -1203,12 +1206,12 @@ fn lobby(
     mut coop: ResMut<Coop>,
     mut asks: MessageReader<LobbyRequest>,
     mut state: ResMut<LobbyState>,
-    switch: Res<CoopSwitch>,
-    split: Option<Res<nvf_play::split_screen::SplitScreen>>,
-    (progress, script): (Option<Res<nvf_play::coop_progress::CoopProgress>>, Option<Res<nvf_play::script::ScriptState>>),
+    (switch, split): (Res<CoopSwitch>, Option<Res<nvf_play::split_screen::SplitScreen>>),
+    (progress, script, solo): LobbyProgressParams,
     (main_menu, mut loads): (Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<nvf_play::save::LoadRequest>),
 ) {
     let now = time.elapsed_secs();
+    let real_now = time.elapsed_secs_f64();
     let coop = &mut *coop;
     for ask in asks.read() {
         match ask {
@@ -1255,6 +1258,14 @@ fn lobby(
                 info!("co-op: lobby closed");
             }
             LobbyRequest::Close => {}
+            // A guest in the host's world autosaves its own game first and goes back to it
+            // (`leave::guest_leaves`): what it earned beside the host is in that save.
+            LobbyRequest::Leave if coop.is_guest() && solo.as_deref().is_some_and(|s| s.0.is_some()) => {
+                if matches!(coop.leaving, leave::Leaving::No) {
+                    info!("co-op: leaving the lobby: autosaving this player's own game first");
+                    coop.leaving = leave::Leaving::Left { since: real_now, asked: false };
+                }
+            }
             LobbyRequest::Leave if coop.is_guest() => {
                 coop.stop_joining();
                 info!("co-op: left the lobby");
@@ -1606,6 +1617,54 @@ impl Peer {
     }
 }
 
+impl Peer {
+    /// Where the guest's feet are at `now` for the host's hits and collisions, apart from
+    /// where its puppet is drawn (`pose`, [`DELAY`] behind): its newest state carried on by
+    /// its velocity (from the two newest states, level only) for the time since the state
+    /// came, at most [`HIT_LEAD_MAX`]. The drawn puppet is smoothed behind the guest, and a
+    /// hit volume left there met a runner 35 to 60 units behind where it was.
+    fn hit_feet(&self, now: f32, place: Place) -> Option<[f32; 3]> {
+        let &(tn, newest) = self.samples.back()?;
+        // The newest state may already be in the next place while the stand-in is still in the
+        // delayed one: then it is left where it is drawn.
+        if newest.place != place {
+            return None;
+        }
+        // The latest earlier state at least a gap before the newest.
+        let before = self.samples.iter().rev().skip(1).find(|(t, _)| tn - *t >= MIN_GAP);
+        let Some(&(tp, prev)) = before else { return Some(newest.feet) };
+        let gap = tn - tp;
+        let step = (0..3).map(|k| (newest.feet[k] - prev.feet[k]).powi(2)).sum::<f32>().sqrt();
+        if prev.place != newest.place || gap > HIT_LEAD_GAP_MAX || step > HIT_LEAD_TELEPORT || newest.has(flag::DOWN) || self.lost {
+            return Some(newest.feet);
+        }
+        let mut vel = [(newest.feet[0] - prev.feet[0]) / gap, (newest.feet[1] - prev.feet[1]) / gap];
+        let speed = vel[0].hypot(vel[1]);
+        if speed > HIT_LEAD_SPEED_MAX {
+            vel = vel.map(|v| v * HIT_LEAD_SPEED_MAX / speed);
+        }
+        let ahead = (now - tn).clamp(0.0, HIT_LEAD_MAX);
+        Some([newest.feet[0] + vel[0] * ahead, newest.feet[1] + vel[1] * ahead, newest.feet[2]])
+    }
+}
+
+/// The most the host carries a guest's hit position on from its newest state (seconds)
+/// [design: the drawn puppet is [`DELAY`] behind, a state is up to a send interval old and
+/// the state took a one-way trip; a longer guess overshoots a stop].
+const HIT_LEAD_MAX: f32 = 0.15;
+
+/// The fastest the carried-on position moves (units a second) [design: above a sprint, so a
+/// glitched pair of states cannot throw the hit position across the cell].
+const HIT_LEAD_SPEED_MAX: f32 = 450.0;
+
+/// A step between the two states longer than this (units) in one place is a teleport, not
+/// a run: nothing is carried on from it [design: a sprint over the longest gap, 0.5 s, is
+/// 225 units].
+const HIT_LEAD_TELEPORT: f32 = 300.0;
+
+/// States further apart than this (seconds) give no velocity [design: a stall, not a run].
+const HIT_LEAD_GAP_MAX: f32 = 0.5;
+
 /// The speed (units a second) from which a player between two states counts as moving.
 const MOVING_SPEED: f32 = 45.0;
 
@@ -1949,10 +2008,26 @@ fn space_of(place: Place) -> u32 {
     }
 }
 
+/// The host's log line for a guest's hit it refused: who, what it was said to hit and with
+/// what, the damage and why, and that the guest's own game has already shown the hit (the
+/// wire has no reply to tell it, so nothing on the guest says it did not count).
+fn refused_hit_line(id: u8, hit: &net::HitView, why: &str) -> String {
+    format!("co-op: HIT REFUSED: player {}'s hit on {:08X} (weapon {:08X}, {:.1} damage) was not applied: {why}; the guest saw it land", id + 1, hit.target, hit.weapon, hit.dealt)
+}
+
 /// A guest's message the host's checks refused (module notes of [`checks`]): counted,
 /// and logged at most once a second per reason.
 fn refused(coop: &mut Coop, id: u8, why: &'static str, now: f32) {
     refused_by(&mut coop.checks, id, why, now);
+}
+
+/// A guest's hit the host refused: counted as [`refused`] does, and logged as a HIT REFUSED
+/// warning through the same once-a-second gate per reason (in place of the general line).
+fn refused_hit(coop: &mut Coop, id: u8, hit: &net::HitView, why: &'static str, now: f32) {
+    coop.checks.bad.push(id);
+    if coop.checks.refuse(why, now) {
+        warn!("{} ({} refused in all)", refused_hit_line(id, hit, why), coop.checks.total());
+    }
 }
 
 /// [`refused`] with only the checks' record at hand (`replication`). The guest is marked
@@ -2219,8 +2294,7 @@ fn take_events(
                     _ => Err(nvf_coop::world::why::NO_STATE),
                 };
                 if let Err(why) = verdict {
-                    info!("co-op: player {}'s hit on {} for {:.1} refused: {why}", id + 1, h.target, h.dealt);
-                    refused(coop, id, why, now);
+                    refused_hit(coop, id, &hit_view(&h), why, now);
                     continue;
                 }
                 if let Some(sim) = sim.as_deref() {
@@ -2619,11 +2693,24 @@ fn stand_ins(
     actor_world: Option<Res<ActorWorld>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut hit_poses: Option<ResMut<nvf_play::hitvol::CoopHitPoses>>,
     (mut stats, main_menu, mut peer_actors, mut meltdown): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<ResMut<nvf_play::coop_downed::CoopPeerActors>>, Option<ResMut<nvf_play::coop_downed::CoopMeltdown>>),
+    mut seat: Option<ResMut<nvf_play::coop_downed::CoopSeat>>,
 ) {
-    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let coop = &mut *coop;
     let host = coop.link.as_ref().is_some_and(|l| l.is_host());
+    // This game's seat, for what only the host's world makes (`nvf_play::combat`'s death drops).
+    if let Some(seat) = seat.as_deref_mut() {
+        let want = nvf_play::coop_downed::CoopSeat { host, guest: coop.link.as_ref().is_some_and(|l| !l.is_host()) };
+        if *seat != want {
+            *seat = want;
+        }
+    }
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    // Made again below, for the stand-ins that are in this world this frame.
+    if let Some(h) = hit_poses.as_deref_mut().filter(|h| !h.0.is_empty()) {
+        h.0.clear();
+    }
     let kept: HashSet<FormId> = if host { coop.peers.values().filter_map(|p| p.actor).collect() } else { HashSet::new() };
     for r in rt.game.coop_actors.keys().copied().collect::<Vec<_>>() {
         if !kept.contains(&r) {
@@ -2718,12 +2805,19 @@ fn stand_ins(
             // Outdoors: the grid cell under its feet (far away in the host's worldspace too).
             Place::Exterior(w) => sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&fnv_world::cell_of(feet[0], feet[1]))).copied().or(if place == here { cell } else { None }),
         };
+        // The place it is met and hit at is the guest's own, carried on from its newest
+        // state, not the smoothed place its puppet is drawn at (`Peer::hit_feet`).
+        let hit_feet = p.hit_feet(now, place).unwrap_or(feet);
         if let Ok(s) = sim.world.get(r) {
-            s.pos = feet;
+            s.pos = hit_feet;
             s.rot = [0.0, 0.0, yaw];
             s.cell = own_cell.or(cell);
         }
-        let _ = sim.world.set_enabled(r, (place == here || own_cell.is_some()) && !p.lost && !newest.has(flag::DOWN));
+        let live = (place == here || own_cell.is_some()) && !p.lost && !newest.has(flag::DOWN);
+        let _ = sim.world.set_enabled(r, live);
+        if let Some(h) = hit_poses.as_deref_mut().filter(|_| live && host) {
+            h.0.insert(r.0, nvf_play::hitvol::CoopHitPose { feet: hit_feet, crouched: newest.has(flag::SNEAKING) });
+        }
         if let Some(n) = rt.game.coop_actors.get_mut(&r).filter(|n| **n != p.name && !p.name.is_empty()) {
             n.clone_from(&p.name);
         }
@@ -4710,6 +4804,85 @@ mod tests {
         lost.samples.push_back((0.1, at(40.0)));
         lost.lost = true;
         assert!(!lost.pose(0.05).unwrap().3, "a player the link lost does not run on");
+    }
+
+    /// A runner's hit position is where the guest is, not where its smoothed puppet is
+    /// drawn: the drawn pose ([`DELAY`] behind) trails by tens of units at a run.
+    #[test]
+    fn a_runners_hit_position_leads_its_drawn_pose() {
+        let at = |x: f32| PlayerState::at(Place::Exterior(0xA001), [x, 0.0, 0.0], 0.0);
+        let mut p = Peer::default();
+        // 400 units a second, a state every 50 ms; the newest came at 1.0 s.
+        for i in 0..=20 {
+            p.samples.push_back((i as f32 * 0.05, at(i as f32 * 20.0)));
+        }
+        let now = 1.04;
+        let drawn = p.pose(now - DELAY).unwrap().1[0];
+        let hit = p.hit_feet(now, Place::Exterior(0xA001)).unwrap()[0];
+        // The guest, by its own velocity, is at 400 * 1.04.
+        assert!((hit - 416.0).abs() < 1.0, "hit {hit}");
+        assert!(hit - drawn > 35.0, "the drawn pose trails the hit position by {} units", hit - drawn);
+        // A guest that stopped: the newest two states agree, so nothing is carried on.
+        p.samples.push_back((1.05, at(400.0)));
+        assert!((p.hit_feet(1.1, Place::Exterior(0xA001)).unwrap()[0] - 400.0).abs() < 1e-3);
+    }
+
+    /// The lead is capped, never thrown across places, never past a down or a lost link.
+    #[test]
+    fn the_hit_position_lead_is_capped_and_stops_at_a_place_change_or_down() {
+        let at = |x: f32| PlayerState::at(Place::Exterior(0xA001), [x, 0.0, 0.0], 0.0);
+        let mut p = Peer::default();
+        p.samples.push_back((0.0, at(0.0)));
+        p.samples.push_back((0.05, at(20.0)));
+        // A second later and no state: no more than HIT_LEAD_MAX of 400 units a second.
+        let x = p.hit_feet(1.05, Place::Exterior(0xA001)).unwrap()[0];
+        assert!((x - (20.0 + 400.0 * HIT_LEAD_MAX)).abs() < 1e-2, "{x}");
+        // A glitched pair is held to the top speed.
+        let mut jump = Peer::default();
+        jump.samples.push_back((0.0, at(0.0)));
+        jump.samples.push_back((0.05, at(5000.0)));
+        assert_eq!(jump.hit_feet(0.2, Place::Exterior(0xA001)).unwrap()[0], 5000.0, "a teleport is not carried on");
+        let mut moved = Peer::default();
+        moved.samples.push_back((0.0, at(0.0)));
+        moved.samples.push_back((0.05, PlayerState::at(Place::Interior(7), [20.0, 0.0, 0.0], 0.0)));
+        // The delayed place is still the old one: left where it is drawn.
+        assert_eq!(moved.hit_feet(0.2, Place::Exterior(0xA001)), None);
+        // Once the stand-in is in the new place, the newest state's feet, no lead across it.
+        assert_eq!(moved.hit_feet(0.2, Place::Interior(7)).unwrap()[0], 20.0);
+        let mut down = Peer::default();
+        down.samples.push_back((0.0, at(0.0)));
+        down.samples.push_back((0.05, PlayerState { flags: flag::DOWN, ..at(20.0) }));
+        assert_eq!(down.hit_feet(0.2, Place::Exterior(0xA001)).unwrap()[0], 20.0);
+        let mut lost = Peer::default();
+        lost.samples.push_back((0.0, at(0.0)));
+        lost.samples.push_back((0.05, at(20.0)));
+        lost.lost = true;
+        assert_eq!(lost.hit_feet(0.2, Place::Exterior(0xA001)).unwrap()[0], 20.0);
+    }
+
+    /// A refused hit is logged with who, what, how much and why.
+    #[test]
+    fn a_refused_hit_says_who_what_and_why() {
+        let hit = net::HitView { target: 0x00AB_C104, dealt: 12.5, weapon: 0x0E37, location: 1, critical: false, limb: None };
+        let line = refused_hit_line(1, &hit, "out of reach");
+        for part in ["HIT REFUSED", "player 2", "00ABC104", "00000E37", "12.5", "out of reach", "not applied"] {
+            assert!(line.contains(part), "{part} in {line}");
+        }
+    }
+
+    /// A refused hit is logged once a second per reason, as every refusal is, and still counted.
+    #[test]
+    fn refused_hits_are_counted_and_their_log_is_gated_per_reason() {
+        let mut coop = Coop::new("Host".into());
+        let hit = net::HitView { target: 1, dealt: 1.0, weapon: 2, location: 1, critical: false, limb: None };
+        for i in 0..5 {
+            refused_hit(&mut coop, 1, &hit, "out of reach", i as f32 * 0.1);
+        }
+        assert_eq!(coop.checks.total(), 5);
+        assert_eq!(coop.checks.bad.len(), 5);
+        // Past a second the same reason logs again.
+        assert!(coop.checks.refuse("out of reach", 1.6));
+        assert!(!coop.checks.refuse("out of reach", 1.7));
     }
 
     /// The puppets whose players have their Pip-Boy up are the ones whose arms are raised:

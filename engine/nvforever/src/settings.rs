@@ -26,6 +26,7 @@ use crate::head_look::HeadLookSettings;
 use crate::lips::LipState;
 use crate::lod::LodState;
 use crate::nav::NavState;
+use crate::npc_diagonal::NpcDiagonalSettings;
 use crate::perf_overlay::{FpsCounter, Low};
 use crate::player_body::PlayerBody;
 use crate::sky::SkyState;
@@ -69,6 +70,7 @@ pub fn register(app: &mut App) {
     let has_lips = app.world().contains_resource::<LipState>();
     let has_heads = app.world().contains_resource::<HeadLookSettings>();
     let has_feet = app.world().contains_resource::<FootIkSettings>();
+    let has_npc_diagonal = app.world().contains_resource::<NpcDiagonalSettings>();
     let has_nav = app.world().contains_resource::<NavState>();
     let has_body = app.world().contains_resource::<PlayerBody>();
     if has_lips {
@@ -112,6 +114,21 @@ pub fn register(app: &mut App) {
                 switches: "--no-foot-ik",
                 get: |w| w.resource::<FootIkSettings>().enabled,
                 set: |w, on| w.resource_mut::<FootIkSettings>().enabled = on,
+                slider: None,
+            },
+        );
+    }
+    if has_npc_diagonal {
+        add_setting(
+            app,
+            Setting {
+                key: "npc-diagonal-movement",
+                group: GROUP_WORLD,
+                label: "NPC diagonal movement",
+                note: "On: NPCs going at an angle while facing a target turn their legs toward where they go; the upper body stays on the target. Off: their feet slide.",
+                switches: "--npc-diagonal-movement --no-npc-diagonal-movement",
+                get: |w| w.resource::<NpcDiagonalSettings>().on,
+                set: |w, on| w.resource_mut::<NpcDiagonalSettings>().on = on,
                 slider: None,
             },
         );
@@ -407,7 +424,8 @@ fn register_picture_rows(app: &mut App) {
 /// the sliders, in NVF Features › Visual Only after Camera Motion; every row but the main
 /// switch greyed while it is off (`nvf_settings_layout::NEEDS`) [design: owner 2026-12-07, #6536:
 /// that place, the main switch off by default]. A strength slider's part 0..1 is 0-200%
-/// (100% the default); Lower camera indoors' is 0-16 units.
+/// (100% the default); Lower camera indoors' is 0-16 units. Then the Detached camera's lean
+/// into starts, stops and turns, which the motion draws but which sits with that camera.
 fn register_third_motion(app: &mut App) {
     use crate::third_motion::{HeadLook, ThirdMotionSettings};
     fn motion(w: &World) -> &ThirdMotionSettings {
@@ -438,7 +456,7 @@ fn register_third_motion(app: &mut App) {
             key: "third-person-motion",
             group: GROUP_PICTURE,
             label: "Third-person body motion",
-            note: "On: in third person your body leans into a run, trails its movement, turns into diagonals and sways on quick turns, and the camera follows softly. Off by default. Visual only.",
+            note: "On: in third person your body leans into a run, trails its movement, turns into diagonals and sways on quick turns; the camera follows softly.",
             switches: "--third-person-motion --no-third-person-motion",
             get: |w| motion(w).on,
             set: |w, on| motion_mut(w).third_motion.on = on,
@@ -522,6 +540,23 @@ fn register_third_motion(app: &mut App) {
     ] {
         add_setting(app, Setting::slider(key, GROUP_PICTURE, label, note, slider));
     }
+    // The Detached camera's lean into starts, stops and turns: in Gameplay › Camera after
+    // `detached-camera-idles`, greyed while `detached-camera` is off
+    // (`nvf_settings_layout::NEEDS`), on by default; kept with the body motion it is drawn
+    // with, but needing none of its rows [design: owner 2026-12-08, #6536].
+    add_setting(
+        app,
+        Setting {
+            key: "detached-camera-lean",
+            group: GROUP_MENUS,
+            label: "Lean into starts, stops and turns",
+            note: "On: with 360-degree movement your body leans forward as you set off at a run, back as you stop, and into your turns, with your weapon away.",
+            switches: "",
+            get: |w| motion(w).accel_lean,
+            set: |w, on| motion_mut(w).third_motion.accel_lean = on,
+            slider: None,
+        },
+    );
 }
 
 /// The group the flashlight's rows register with (Tweaks › Quality of Life › Flashlight,
@@ -975,7 +1010,7 @@ fn register_counter_rows(app: &mut App) {
         row(
             "fps-counter-gpu",
             "Counter: GPU use",
-            "GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells; on macOS the whole GPU's.",
+            "GPU use, once a second. Windows: busiest engine of all programs. Linux: whole device, or the game alone if the driver tells. macOS: whole GPU.",
             |w| w.resource::<FpsCounter>().rows.gpu,
             |w, on| w.resource_mut::<FpsCounter>().rows.gpu = on,
         ),
@@ -1060,6 +1095,7 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("quality", "it reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI"),
     ("head-tracking", "actors' animation, not the picture"),
     ("foot-ik", "actors' animation, not the picture"),
+    ("npc-diagonal-movement", "actors' animation, not the picture"),
     ("sky-clock", "a benchmark's clock stands still"),
     ("monitor", "the window is the benchmark's own (--size)"),
     ("resolution", "the window is the benchmark's own (--size)"),
@@ -1666,6 +1702,24 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         },
     );
     nvf_play::settings::set_disabled_status(app, "latency-reduction", |w| (!crate::anti_lag::available(w)).then_some("Not on this GPU"));
+    // Deferred present (deferred_present.rs, Neon plan item 5), off by default [design: the
+    // owner, 2026-12-06: an experimental row, so the frame of input delay is the player's
+    // choice]; greyed while frame generation or latency reduction owns the present
+    // (nvf-settings-layout `NEEDS_CHOICE`/`NEEDS`), and off for those whatever the row says.
+    #[cfg(not(target_os = "android"))]
+    add_setting(
+        app,
+        Setting {
+            key: DEFERRED_PRESENT_KEY,
+            group: GROUP_GRAPHICS,
+            label: "Deferred present (experimental)",
+            note: DEFERRED_PRESENT_NOTE,
+            switches: "",
+            get: |w| w.get_resource::<crate::deferred_present::DeferredPresent>().is_some_and(|present| present.on),
+            set: |w, on| w.get_resource_or_init::<crate::deferred_present::DeferredPresent>().on = on,
+            slider: None,
+        },
+    );
     // Ambient occlusion: a list of its three choices like Sun shadows' [design, #3075:
     // \"AO's row to match ALC shadows' Off/Performance/Quality"]; the INI's older
     // on/off (1/0, true/false, on/off, yes/no) still loads, as Quality and Off.
@@ -2714,6 +2768,15 @@ pub(crate) const FRAME_GENERATION_NOTE: &str = "Frames made between the real one
 /// The Frame generation row's command-line switch: a test run that gives it keeps the row at
 /// the command line's choice over the INI.
 pub(crate) const FRAME_GENERATION_SWITCHES: &str = "--frame-generation";
+
+/// The Deferred present row (`deferred_present.rs`), off by default [design: the owner,
+/// 2026-12-06: an experimental row, so the frame of input delay is the player's choice]: a
+/// thread of its own hands the finished frame to the window. Desktop only (the Android loading
+/// screen presents the window itself and would not draw while it is deferred).
+#[cfg(not(target_os = "android"))]
+pub(crate) const DEFERRED_PRESENT_KEY: &str = "deferred-present";
+#[cfg(not(target_os = "android"))]
+pub(crate) const DEFERRED_PRESENT_NOTE: &str = "On: a thread of its own hands each finished frame to the window, so the renderer does not wait for a free image. Up to one frame of delay.";
 
 /// The Generated frames row (#2317): DLSS Frame Generation's frames per real frame
 /// (`frame_gen::DlssgFrames`), dimmed unless DLSS is the Frame generation choice; 3x and 4x only
@@ -3938,6 +4001,26 @@ dlss-model=Preset K
             let s = settings.list()[settings.index(row).unwrap()];
             assert!(nvf_play::settings::note_switches(s.switches).contains(&"--graphics-only"), "{name} sets {row}, whose switches ({:?}) do not name --graphics-only", s.switches);
         }
+    }
+
+    /// The Deferred present row: off at the start [design: the owner, 2026-12-06: an
+    /// experimental row, so the frame of input delay is the player's choice], a switch of its
+    /// resource, and its note within the page's limit.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn deferred_present_is_off_by_default_and_switches_its_resource() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let mut app = rows_app();
+        let i = row(&app, DEFERRED_PRESENT_KEY);
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.switches), (GROUP_GRAPHICS, "Deferred present (experimental)", ""));
+        assert!(DEFERRED_PRESENT_NOTE.chars().count() <= 200);
+        assert!(!(s.get)(app.world()), "off at the start");
+        (s.set)(app.world_mut(), true);
+        assert!(app.world().resource::<crate::deferred_present::DeferredPresent>().on);
+        assert!((s.get)(app.world()));
+        (s.set)(app.world_mut(), false);
+        assert!(!(s.get)(app.world()));
     }
 
     /// #3032 stage 3: the Volumetric light switch is off in a vanilla start and switches

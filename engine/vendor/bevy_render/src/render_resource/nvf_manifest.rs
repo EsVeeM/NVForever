@@ -498,10 +498,16 @@ impl PipelineManifest {
         self.inline_us.fetch_add(d.as_micros() as u64, Relaxed);
     }
 
-    /// The list's entries whose shaders were loaded when last looked at, left to build: what
-    /// a loading screen waits for on Metal (entries waiting for a shader this run never loads
-    /// are not counted, so they cannot hold a screen).
-    pub fn ready_to_build(&self) -> usize {
+    /// The list's entries left to try: what a loading screen waits for on Metal. Entries
+    /// `next` found waiting for a shader are not counted until the loaded shaders
+    /// change, so one this run never loads cannot hold a screen for good. The count is an upper
+    /// bound: it also holds entries `next` has not looked at yet (their shaders may not be
+    /// loaded), entries moved back from waiting when the shaders changed, and entries the game
+    /// has built meanwhile; each leaves it when `next` reaches it. The overcount is bounded: the
+    /// screen waits for this only while the list has time left under it
+    /// (`NVF_LIST_SCREEN_BUDGET`, 3 s of the render thread's time), and nvf_play's
+    /// `PIPELINE_CAP_SECS` ends a wait on pipelines that stops making progress.
+    pub fn left_to_try(&self) -> usize {
         if !self.loaded() {
             return 0;
         }
