@@ -89,7 +89,9 @@ pub(crate) const SCENE_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_SCENE";
 /// distance) to the same two textures in the same formats; `inline` the real kernel with its lamp
 /// loop replaced by one ray to slot 0's lamp, declared in the entry point and taking every
 /// candidate as solid, the probe's way; `norebuild` the real kernel without the top level built again
-/// in the frame's encoder (nor the timestamps around that build): the structure as first built.
+/// in the frame's encoder (nor the timestamps around that build): the structure as first built;
+/// `notimestamps` that build without the timestamps; `timestampsonly` the timestamps, back to back,
+/// without the build.
 /// Unset (or in a build without the aids): the pass as it is.
 pub(crate) const PASS_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_PASS";
 
@@ -102,6 +104,8 @@ pub(crate) enum PassAid {
     Stub,
     Inline,
     NoRebuild,
+    NoTimestamps,
+    TimestampsOnly,
 }
 
 impl PassAid {
@@ -113,6 +117,8 @@ impl PassAid {
             PassAid::Stub => "the stub kernel, no ray query (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=stub)",
             PassAid::Inline => "one inline ray to slot 0 (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=inline)",
             PassAid::NoRebuild => "the real kernel, no top level built again (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=norebuild)",
+            PassAid::NoTimestamps => "the real kernel, the top level built again without timestamps (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=notimestamps)",
+            PassAid::TimestampsOnly => "the real kernel, the timestamps without the build (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=timestampsonly)",
         }
     }
 }
@@ -125,7 +131,9 @@ pub(crate) fn pass_aid_of(text: Option<&str>) -> Result<PassAid, String> {
         Some("stub") => Ok(PassAid::Stub),
         Some("inline") => Ok(PassAid::Inline),
         Some("norebuild") => Ok(PassAid::NoRebuild),
-        Some(other) => Err(format!("{PASS_AID}={other:?} is none of create, stub, inline, norebuild")),
+        Some("notimestamps") => Ok(PassAid::NoTimestamps),
+        Some("timestampsonly") => Ok(PassAid::TimestampsOnly),
+        Some(other) => Err(format!("{PASS_AID}={other:?} is none of create, stub, inline, norebuild, notimestamps, timestampsonly")),
     }
 }
 

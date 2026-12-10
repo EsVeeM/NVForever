@@ -297,7 +297,10 @@ worker (`rt_shadows/split.rs`).
   lamp loop replaced by one `RAY_FLAG_TERMINATE_ON_FIRST_HIT` ray to slot 0's lamp, its query declared
   in the entry point and every candidate taken as solid (as the probe takes them); `=norebuild` the
   real kernel without the top level built again in the frame's encoder, nor the timestamps around that
-  build. In every build two lines say how far the pass got: `rt shadows: the visibility pass's
+  build; `=notimestamps` that build without the timestamps; `=timestampsonly` the timestamps, back to
+  back, without the build. Once, before the first such build is recorded: `rt shadows: the structure
+  built again in the frame's encoder for the first time (build yes|no, timestamps yes|no; <kernel>)`
+  (none under `NVF_PLAY_DEBUG_RT_SHADOWS_SCENE=room`, which has no structure of its own to build). In every build two lines say how far the pass got: `rt shadows: the visibility pass's
   pipeline made (<single-sampled|multisampled> prepass depth, <r32float|rg32float> distances, <kernel>)`
   and, once, `rt shadows: the visibility pass's first dispatch recorded: <w>x<h> half res, ...`
   (under `create`: `rt shadows: the visibility pass's group made, no dispatch (...)`).

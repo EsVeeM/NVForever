@@ -825,17 +825,20 @@ impl Scene {
 
     /// The top level structure built again into `encoder` where an instance changed (or always, the
     /// measuring aid's): its CPU time (with the writes since the last) taken, and its GPU time where
-    /// timestamps are free.
-    pub(crate) fn rebuild(&mut self, encoder: &mut wgpu::CommandEncoder, always: bool) {
-        if !(self.dirty || always) {
+    /// timestamps are free. The pass's aid (rt_shadows.rs `PASS_AID`) may leave out the build (`build`
+    /// false: the timestamps back to back) or the timestamps (`stamps` false).
+    pub(crate) fn rebuild(&mut self, encoder: &mut wgpu::CommandEncoder, always: bool, build: bool, stamps: bool) {
+        if self.rebuild_due(always, stamps).is_none() {
             return;
         }
         let start = std::time::Instant::now();
-        let timed = self.timer.as_ref().is_some_and(GpuTimer::idle);
+        let timed = stamps && self.timer.as_ref().is_some_and(GpuTimer::idle);
         if let (true, Some(t)) = (timed, self.timer.as_ref()) {
             encoder.write_timestamp(&t.set, 0);
         }
-        encoder.build_acceleration_structures(std::iter::empty::<&wgpu::BlasBuildEntry>(), [&self.tlas]);
+        if build {
+            encoder.build_acceleration_structures(std::iter::empty::<&wgpu::BlasBuildEntry>(), [&self.tlas]);
+        }
         if let (true, Some(t)) = (timed, self.timer.as_mut()) {
             encoder.write_timestamp(&t.set, 1);
             encoder.resolve_query_set(&t.set, 0..2, &t.resolve, 0);
@@ -845,6 +848,11 @@ impl Scene {
         self.rebuilds.add(start.elapsed().as_secs_f64() * 1e3 + self.pending_ms);
         self.pending_ms = 0.0;
         self.dirty = false;
+    }
+
+    /// Whether [`Self::rebuild`] would record anything now, and if so whether with timestamps.
+    pub(crate) fn rebuild_due(&self, always: bool, stamps: bool) -> Option<bool> {
+        (self.dirty || always).then(|| stamps && self.timer.as_ref().is_some_and(GpuTimer::idle))
     }
 
     /// Cleanup: the GPU timer's answer, where one came.

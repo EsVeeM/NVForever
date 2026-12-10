@@ -221,8 +221,10 @@ struct ShadowPass {
     mapping: Option<(Sample, Arc<Mutex<Option<bool>>>)>,
     sampled: Option<(Place, UVec2)>,
     rate: Option<(f64, f64)>,
-    /// Whether the first dispatch (or, under the pass's aid `create`, the first group made) was said.
+    /// Whether the first dispatch (or, under the pass's aid `create`, the first group made) was said;
+    /// whether the first build of the top level in the frame's encoder was said.
     first_said: bool,
+    rebuild_said: bool,
 }
 
 impl ShadowPass {
@@ -248,6 +250,7 @@ impl ShadowPass {
             sampled: None,
             rate: None,
             first_said: false,
+            rebuild_said: false,
         }
     }
 
@@ -1597,9 +1600,15 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
     // its mask by the same rule), built again first where an instance changed; else the room's own.
     let mut scene = state.scene.as_mut().filter(|(p, _)| *p == place).and_then(|(_, r)| r.as_mut().ok());
     let encoder = ctx.command_encoder();
-    // The pass's aid `norebuild`: the structure traced as first built (no build, no timestamps here).
+    // The pass's aid `norebuild`: the structure traced as first built (no build, no timestamps here);
+    // `notimestamps` the build without them, `timestampsonly` them without the build.
     if let Some(s) = scene.as_deref_mut().filter(|_| aid != super::PassAid::NoRebuild) {
-        s.rebuild(encoder, every);
+        let (build, stamps) = (aid != super::PassAid::TimestampsOnly, aid != super::PassAid::NoTimestamps);
+        if let (Some(timed), false) = (s.rebuild_due(every, stamps), pass.rebuild_said) {
+            pass.rebuild_said = true;
+            info!("rt shadows: the structure built again in the frame's encoder for the first time (build {}, timestamps {}; {})", if build { "yes" } else { "no" }, if timed { "yes" } else { "no" }, aid.word());
+        }
+        s.rebuild(encoder, every, build, stamps);
     }
     let (tlas, firsts, housings): (&wgpu::Tlas, &wgpu::Buffer, &wgpu::Buffer) = match scene.as_deref() {
         Some(s) => (s.tlas(), &s.firsts, &s.housing_table),

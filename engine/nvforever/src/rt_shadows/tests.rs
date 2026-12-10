@@ -608,12 +608,12 @@ mod hard {
         use wgpu::naga;
         assert_eq!(pass_aid_of(None), Ok(PassAid::Real));
         assert_eq!(pass_aid_of(Some(" ")), Ok(PassAid::Real));
-        for (text, aid) in [("create", PassAid::Create), ("stub", PassAid::Stub), ("inline", PassAid::Inline), ("norebuild", PassAid::NoRebuild)] {
+        for (text, aid) in [("create", PassAid::Create), ("stub", PassAid::Stub), ("inline", PassAid::Inline), ("norebuild", PassAid::NoRebuild), ("notimestamps", PassAid::NoTimestamps), ("timestampsonly", PassAid::TimestampsOnly)] {
             assert_eq!(pass_aid_of(Some(text)), Ok(aid));
         }
         assert!(pass_aid_of(Some("hard")).is_err());
         for multisampled in [true, false] {
-            for aid in [PassAid::Real, PassAid::Create, PassAid::NoRebuild] {
+            for aid in [PassAid::Real, PassAid::Create, PassAid::NoRebuild, PassAid::NoTimestamps, PassAid::TimestampsOnly] {
                 assert_eq!(kernel_text(multisampled, false, aid), shader_text(multisampled), "{aid:?}");
                 assert_eq!(kernel_text(multisampled, true, aid), half_shader_text(multisampled), "{aid:?}");
             }
