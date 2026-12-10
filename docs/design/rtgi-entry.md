@@ -99,7 +99,13 @@ lifted at the hold or come down first, the view keeps its bindings ([Why the emp
 first](#late-admission)): a volume published in time and not yet drawn as the screen came down gives
 way to an empty texture (revision 3, visit.rs `GAVE_UP`), so its texture and its charge go with no
 change of key bits; the warm empty texture stays where it was asked for (share 0, the stock light),
-and nothing is added where none was. [hypothesis] Before this, that case took the request away with
+and nothing is added where none was. A removal decided with the screen up (a refusal, the hold
+passing, the render world ending the light, in entry.rs `entry`, which runs before the screen looks in
+the frame) waits for that look (entry.rs `Entry::removal`, run by the `uncovered` system after
+`LoadingFinish`, its commands applied in `Last` before the render world extracts): the screen still
+up, the request goes; come down in that very frame (its timeout; a settle takes at least three
+frames), the view keeps its bindings as above. A removal is only for the visit it was left for,
+and leaving the visit drops it. [hypothesis] Before this, that case took the request away with
 the screen down, so the view lost its bindings in play and the room's pipelines were specialised
 again in front of the player; not measured (a log of the pipelines asked after such a screen would
 show it). A travel that

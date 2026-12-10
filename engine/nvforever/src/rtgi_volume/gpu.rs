@@ -227,7 +227,11 @@ fn tell(state: &mut RtgiGpu, request: Option<&RtgiRequest>, plan: Plan) {
             match (why, refusal) {
                 (Why::Hook, _) => error!("rtgi: the hook is not in the lighting; the stock light"),
                 (Why::Refused, Some(refusal)) => warn!("rtgi: {refusal}; the stock light"),
-                _ => info!("rtgi: cell {:08X}: asked for with no screen up that waits for its pipelines; the stock light", r.place.cell),
+                // Also a request asked for under the screen and kept in play unbound (the entry's
+                // warm texture where the hook or the admission was still waited for as the screen
+                // came down: entry/visit.rs `Visit::stocked`); the words keep their start, which the
+                // smoke scenarios forbid.
+                _ => info!("rtgi: cell {:08X}: asked for with no screen up that waits for its pipelines, or not bound while one was; the stock light", r.place.cell),
             }
         }
         _ => {}

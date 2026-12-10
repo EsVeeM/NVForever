@@ -33,7 +33,7 @@ use nvf_rtgi::{FitOutcome, SceneLimits, MOST_THREADS};
 use nvf_rtgi_live::{enter_and_fit, Budget, EntryConfig, Poll, Tables, Timings, Waves, WgpuWaves};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use visit::{Admitted, Do, Frame, Stocked, Visits, Wait, GAVE_UP, SOLVED, WARM};
+use visit::{Admitted, Do, Frame, Phase, Stocked, Visits, Wait, GAVE_UP, SOLVED, WARM};
 
 mod device;
 mod live;
@@ -176,7 +176,7 @@ pub(crate) fn add(app: &mut App) {
     if again {
         info!("rtgi entry: test aid {AGAIN_AID}: the first travel's visit is travelled into again while its room is solved");
     }
-    app.insert_resource(Entry { visits, worker: Worker::default(), link: link.clone(), budget, taken: None, again: again.then_some(None), travelled: None, mode: Mode::default(), fading: None })
+    app.insert_resource(Entry { visits, worker: Worker::default(), link: link.clone(), budget, taken: None, again: again.then_some(None), travelled: None, mode: Mode::default(), fading: None, remove: None })
         .add_systems(Last, (entry.before(nvf_play::loading::LoadingFinish), uncovered.after(nvf_play::loading::LoadingFinish)));
     // F8 and the debug line, a developer's: only in a build with the aids.
     if crate::dev_aids::ON {
@@ -211,6 +211,10 @@ struct Entry {
     mode: Mode,
     /// A late volume fading in: its visit and the frames so far, for the line at its end.
     fading: Option<(Place, u32)>,
+    /// A stock light decided with the screen up in `entry`, before the screen looks in the frame:
+    /// its visit, whose request goes in [`uncovered`] once the screen has looked, where it is known
+    /// whether the screen came down in this very frame (its timeout) ([`Entry::removal`]).
+    remove: Option<Place>,
 }
 
 impl Entry {
@@ -340,7 +344,7 @@ fn entry(
                     info!("rtgi entry: {:08X} visit {}: left before it was done (a travel, a load or the exit); its work dropped, nothing of it bound", v.place.cell, v.place.travels);
                 }
                 commands.remove_resource::<RtgiRequest>();
-                (e.taken, e.fading) = (None, None);
+                (e.taken, e.fading, e.remove) = (None, None, None);
             }
             Do::Warm(place) => commands.insert_resource(RtgiRequest::empty(place, WARM)),
             Do::Take(place, deadline) => {
@@ -373,14 +377,17 @@ fn entry(
     tell(&e.visits, loading.as_deref_mut());
 }
 
-/// After the loading screen looked: one that came down in this frame before the visit was done
+/// After the loading screen looked: first the removal a stock light under the screen left in this
+/// frame ([`Entry::removal`]); then a screen that came down in this frame before the visit was done
 /// leaves it the stock light in the same frame, before anything of a published volume is drawn
 /// uncovered; with the screen down the view keeps its bindings (visit.rs `Visit::stocked`).
 fn uncovered(mut commands: Commands, mut entry: ResMut<Entry>, mut loading: Option<ResMut<nvf_play::loading::Loading>>) {
-    if loading.as_deref().is_some_and(|l| l.starting() || l.travelling()) {
+    let screen = loading.as_deref().is_some_and(|l| l.starting() || l.travelling());
+    let e = &mut *entry;
+    e.removal(screen, &mut commands);
+    if screen {
         return;
     }
-    let e = &mut *entry;
     if let Some(d) = e.visits.uncovered(Instant::now()) {
         e.conclude(&d, false, &mut commands);
     }
@@ -534,8 +541,9 @@ impl Entry {
     }
 
     /// The visit's one line. The stock light under the screen drops the request (its allowance goes
-    /// with the texture); with the screen down it keeps the view's bindings (visit.rs
-    /// `Visit::stocked`; `screen`: a start's or a travel's screen up).
+    /// with the texture) once the screen has looked in this frame ([`Entry::removal`]); with the
+    /// screen down it keeps the view's bindings (visit.rs `Visit::stocked`; `screen`: a start's or a
+    /// travel's screen up).
     fn conclude(&mut self, step: &Do, screen: bool, commands: &mut Commands) {
         let Some(v) = self.visits.visit().copied() else { return };
         let at = format!("rtgi entry: {:08X} visit {}", v.place.cell, v.place.travels);
@@ -576,9 +584,10 @@ impl Entry {
                 // empty texture stays (the stock light, share 0), or, where a volume was already
                 // published (in time with the screen down before its draw, a late one's draw not come
                 // in time, or the render world ended a late visit: visit.rs `GAVE_UP`), another empty
-                // one replaces it. Under the screen the request goes.
+                // one replaces it. Under the screen the request goes, but only once the screen has
+                // looked in this frame: it may come down in this very frame (its timeout).
                 match v.stocked(screen) {
-                    Stocked::Removed => commands.remove_resource::<RtgiRequest>(),
+                    Stocked::Removed => self.remove = Some(v.place),
                     Stocked::Emptied => commands.insert_resource(RtgiRequest::empty(v.place, GAVE_UP)),
                     Stocked::Kept => {}
                 }
@@ -587,6 +596,23 @@ impl Entry {
             }
             Do::Lifted(_, why) => self.lifted_line(why),
             _ => {}
+        }
+    }
+
+    /// [design] The removal [`Entry::conclude`] left for after the screen looked in this frame
+    /// (`screen`: a start's or a travel's screen up now): decided again on the screen as it is
+    /// now, so that a screen that came down in this very frame (its timeout; a settle takes at least
+    /// three frames) keeps the view's bindings as any stock light in play does (visit.rs
+    /// `Visit::stocked`), and one still up takes the request away. Only for the visit it was left
+    /// for, stocked; a visit left meanwhile (`Do::Forget`) took its request and the removal with it.
+    /// The commands are applied in `Last`, before the render world extracts this frame.
+    fn removal(&mut self, screen: bool, commands: &mut Commands) {
+        let Some(place) = self.remove.take() else { return };
+        let Some(v) = self.visits.visit().filter(|v| v.place == place && v.phase == Phase::Stock) else { return };
+        match v.stocked(screen) {
+            Stocked::Removed => commands.remove_resource::<RtgiRequest>(),
+            Stocked::Emptied => commands.insert_resource(RtgiRequest::empty(place, GAVE_UP)),
+            Stocked::Kept => {}
         }
     }
 
