@@ -1134,3 +1134,13 @@ Not a gameplay decision, and not needed before phase M5. The script host (an aut
 route with no compiler) runs either Lua or GECK/xNVSE-style script compiled by
 NVForever's own compiler. Hooks for ESP scripts are a third option.
 [code-mods](design/code-mods.md) §12.1, §17 item 8.
+
+## Launcher: the mod list on the game's command line (2026-12-10)
+
+Not a gameplay decision. The launcher gives the game its mod list as one `--mod-layer
+<folder>` per enabled mod. Windows caps a command line at 32,767 characters, which a list of
+roughly 300 to 400 mods under a usual path fills [hypothesis: estimated, not measured]. The launcher
+now refuses such a start with a message (#7248). The lasting fix is an engine change: a
+launch option that names a file holding the list (say `--mod-layers-file <path>`), written by
+the launcher before each start. Yes, or keep the refusal and the per-mod arguments?
+[launcher-mods](design/launcher-mods.md), umbrella #7235.
