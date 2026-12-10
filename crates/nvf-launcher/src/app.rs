@@ -6767,8 +6767,29 @@ impl App {
             }
         };
         let Some(home) = self.home.clone() else { return };
+        // Windows does not rename a folder whose files are open [hypothesis: the game holds
+        // mod files open while it runs]; refusing keeps a rename all-or-nothing.
+        if self.running() {
+            self.message = Some(("The game is running: rename the mod after it closes.".into(), true));
+            return;
+        }
         match Self::rename_mod_dir(&home.mods(), &from, &to) {
             Ok(()) => {
+                // Its note, install source and installer choices follow it. If they cannot,
+                // the folder gets its old name back, so nothing is split between two names.
+                let recycle = home.root.join("recycle");
+                if let Err(e) = crate::modlist::move_mod_meta(&home.root.join("mod-meta"), &recycle, &from, &to) {
+                    let back = Self::rename_mod_dir(&home.mods(), &to, &from);
+                    self.message = Some((
+                        match back {
+                            Ok(()) => format!("{from} was not renamed: its notes and install record could not move ({e})."),
+                            Err(b) => format!("{from} was renamed to {to}, but its notes and install record could not move ({e}), and the old name could not be put back ({b})."),
+                        },
+                        true,
+                    ));
+                    return;
+                }
+                let not_rewritten = self.rename_in_saved_lists(&home, &from, &to);
                 self.mod_rows[index].name = to.clone();
                 if self.plugin_only_folder.as_deref() == Some(from.as_str()) {
                     self.plugin_only_folder = Some(to.clone());
@@ -6785,13 +6806,49 @@ impl App {
                 let tags = if had_tags { self.write_mod_tags() } else { Ok(()) };
                 self.refresh_plugin_notes();
                 self.log_mod(&format!("renamed {from} to {to}"));
+                let lists = if not_rewritten.is_empty() { String::new() } else { format!(" These lists could not be fully updated and may still name {from} (fix them by hand or rename back): {}.", not_rewritten.join(", ")) };
                 match tags {
-                    Ok(()) => self.message = Some((format!("Renamed {from} to {to}."), false)),
-                    Err(e) => self.message = Some((format!("Renamed {from} to {to}, but its tags were not saved: {e}"), true)),
+                    Ok(()) if not_rewritten.is_empty() => self.message = Some((format!("Renamed {from} to {to}."), false)),
+                    Ok(()) => self.message = Some((format!("Renamed {from} to {to}.{lists}"), true)),
+                    Err(e) => self.message = Some((format!("Renamed {from} to {to}, but its tags were not saved: {e}.{lists}"), true)),
                 }
             }
             Err(e) => self.message = Some((e, true)),
         }
+    }
+
+    /// Writes the new name into every list kept on disk that names the old one: the home's
+    /// `mod-order.txt` and `mod-locks.txt`, and each launcher profile's `modlist.txt` and
+    /// `locks.txt` (an MO2 instance's profiles and the dated backups are left as they are).
+    /// Otherwise a list opened later would find no folder by the old name and drop the mod.
+    /// Returns the lists that could not be written. A list and its side file are two writes:
+    /// when one of them fails the pair is reported, whichever it was, and nothing is undone
+    /// (the folder and its `mod-meta` already carry the new name) [design].
+    fn rename_in_saved_lists(&self, home: &EngineHome, from: &str, to: &str) -> Vec<String> {
+        let mut failed = Vec::new();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let mut write_pair = |list: PathBuf, locks: PathBuf, rows: Vec<fnv_install::mod_order::ModLine>| {
+            if let Some((list_text, locks_text)) = crate::modlist::rename_in_list(rows, &read(&locks), from, to) {
+                let lock_write = if locks_text.is_empty() && !locks.exists() { Ok(()) } else { std::fs::write(&locks, locks_text) };
+                if std::fs::write(&list, list_text).is_err() || lock_write.is_err() {
+                    failed.push(list.display().to_string());
+                }
+            }
+        };
+        let order = home.root.join("mod-order.txt");
+        if order.is_file() {
+            write_pair(order.clone(), home.root.join(HOME_LOCKS), fnv_install::mod_order::read_mod_order(&read(&order)));
+        }
+        let profiles = home.root.join("profiles");
+        for entry in std::fs::read_dir(&profiles).into_iter().flatten().flatten() {
+            let dir = entry.path();
+            let list = dir.join("modlist.txt");
+            if !dir.is_dir() || !list.is_file() || !self.profile_owned(&dir) {
+                continue;
+            }
+            write_pair(list.clone(), dir.join(PROFILE_LOCKS), fnv_install::mod_order::read_modlist(&read(&list)));
+        }
+        failed
     }
 
     fn recycle_mod_at(&mut self, index: usize) {
@@ -9130,6 +9187,19 @@ fn preview(body: &str, open: bool) -> (&str, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_that_changes_only_the_case_is_refused() {
+        let t = std::env::temp_dir().join(format!("nvf-app-rename-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("Some Mod")).unwrap();
+        assert!(App::rename_mod_dir(&t, "Some Mod", "some mod").is_err());
+        assert!(t.join("Some Mod").is_dir());
+        // A real rename moves the folder.
+        App::rename_mod_dir(&t, "Some Mod", "Other Mod").unwrap();
+        assert!(t.join("Other Mod").is_dir() && !t.join("Some Mod").exists());
+        std::fs::remove_dir_all(&t).ok();
+    }
 
     #[test]
     fn a_dot_folder_in_the_mods_folder_is_not_searched_for_mods() {
