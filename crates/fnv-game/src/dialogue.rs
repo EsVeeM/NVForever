@@ -1225,16 +1225,31 @@ impl<'a> Game<'a> {
         if !self.coop_game {
             return false;
         }
-        // The speaker is in a combat state, or something fights the player.
-        let me = FormId::PLAYER_REF;
-        let fight = self.awareness.state(actor).in_combat()
-            || self.awareness.actors.iter().any(|(r, a)| a.state == crate::awareness::State::Combat && self.combat_target_of(*r) == Some(me));
-        if !fight {
-            return false;
-        }
+        let Some(by) = self.talk_fight(actor) else { return false };
         let after = self.last_line_said.unwrap_or(FormId(0));
-        tracing::info!("co-op: dialogue interrupted after {after} by combat");
+        tracing::info!("co-op: dialogue interrupted after {after} by combat: a fight with {by}");
         self.end_dialogue_as(ended::COMBAT)
+    }
+
+    /// The fight that breaks off a co-op conversation with `actor`
+    /// ([`Game::break_off_for_combat`]), named by the actor in it: the speaker itself in a
+    /// combat state, or an actor in Combat with the player that stands in the player's own
+    /// cells. An actor left in Combat in a cell that is not loaded, or loaded only around a
+    /// guest (the host's [`Game::coop_cells`]), cannot reach the talk: before, one such
+    /// fight hours old ended every conversation the host began on its first frame (#6143)
+    /// [design].
+    pub fn talk_fight(&self, actor: FormId) -> Option<FormId> {
+        if self.awareness.state(actor).in_combat() {
+            return Some(actor);
+        }
+        let me = FormId::PLAYER_REF;
+        let own = if self.own_cells.is_empty() { &self.loaded_cells } else { &self.own_cells };
+        self.awareness
+            .actors
+            .iter()
+            .filter(|(r, a)| a.state == crate::awareness::State::Combat && self.combat_target_of(**r) == Some(me))
+            .map(|(r, _)| *r)
+            .find(|&r| self.cell_of(r).is_some_and(|c| own.contains(&c)) && self.present(r) && !self.is_dead(r))
     }
 
     /// The follow-up of `def` the actor says next in the player's conversation: the first
