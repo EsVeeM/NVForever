@@ -298,7 +298,16 @@ worker (`rt_shadows/split.rs`).
   in the entry point and every candidate taken as solid (as the probe takes them); `=norebuild` the
   real kernel without the top level built again in the frame's encoder, nor the timestamps around that
   build; `=notimestamps` that build without the timestamps; `=timestampsonly` the timestamps, back to
-  back, without the build. Once, before the first such build is recorded: `rt shadows: the structure
+  back, without the build. Each of the next takes one thing away from the real kernel that `=inline`
+  (which runs on the 780M) does not have, and keeps the rest: `=oneslot` the lamp loop's body for slot 0
+  alone, straight-line (no loop, no `continue`); `=nomask` every lamp ray under the cull mask 0xff;
+  `=nocandidates` every candidate confirmed and none read; `=candidatekind` each candidate read, its
+  kind alone looked at; `=candidatefields` each candidate's custom data, geometry, primitive and
+  barycentrics read and kept, but no table read and no alpha test; `=noterminate` `RAY_FLAG_NONE` for
+  `RAY_FLAG_TERMINATE_ON_FIRST_HIT`; `=loopinline` `=inline`'s query (mask 0xff, every candidate
+  confirmed) inside the real loop over the four lamps with its `continue`s; `=untracked` the real
+  kernel made without naga's ray query initialization tracking (wgpu `ShaderRuntimeChecks`), which
+  otherwise wraps every query call in checks. Once, before the first such build is recorded: `rt shadows: the structure
   built again in the frame's encoder for the first time (build yes|no, timestamps yes|no; <kernel>)`
   (none under `NVF_PLAY_DEBUG_RT_SHADOWS_SCENE=room`, which has no structure of its own to build). In every build two lines say how far the pass got: `rt shadows: the visibility pass's
   pipeline made (<single-sampled|multisampled> prepass depth, <r32float|rg32float> distances, <kernel>)`

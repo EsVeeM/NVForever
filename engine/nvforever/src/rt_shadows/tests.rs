@@ -604,16 +604,17 @@ mod hard {
     #[test]
     fn the_pass_aid_parses_and_its_kernels_validate() {
         use super::super::pass::{inline_shader_text, kernel_text};
+        const LOOP: &str = "for (var k = 0u; k < K; k = k + 1u) {";
         use super::super::{pass_aid_of, PassAid};
         use wgpu::naga;
         assert_eq!(pass_aid_of(None), Ok(PassAid::Real));
         assert_eq!(pass_aid_of(Some(" ")), Ok(PassAid::Real));
-        for (text, aid) in [("create", PassAid::Create), ("stub", PassAid::Stub), ("inline", PassAid::Inline), ("norebuild", PassAid::NoRebuild), ("notimestamps", PassAid::NoTimestamps), ("timestampsonly", PassAid::TimestampsOnly)] {
+        for (text, aid) in [("create", PassAid::Create), ("stub", PassAid::Stub), ("inline", PassAid::Inline), ("norebuild", PassAid::NoRebuild), ("notimestamps", PassAid::NoTimestamps), ("timestampsonly", PassAid::TimestampsOnly), ("oneslot", PassAid::OneSlot), ("nomask", PassAid::NoMask), ("nocandidates", PassAid::NoCandidates), ("candidatekind", PassAid::CandidateKind), ("candidatefields", PassAid::CandidateFields), ("noterminate", PassAid::NoTerminate), ("loopinline", PassAid::LoopInline), ("untracked", PassAid::Untracked)] {
             assert_eq!(pass_aid_of(Some(text)), Ok(aid));
         }
         assert!(pass_aid_of(Some("hard")).is_err());
         for multisampled in [true, false] {
-            for aid in [PassAid::Real, PassAid::Create, PassAid::NoRebuild, PassAid::NoTimestamps, PassAid::TimestampsOnly] {
+            for aid in [PassAid::Real, PassAid::Create, PassAid::NoRebuild, PassAid::NoTimestamps, PassAid::TimestampsOnly, PassAid::Untracked] {
                 assert_eq!(kernel_text(multisampled, false, aid), shader_text(multisampled), "{aid:?}");
                 assert_eq!(kernel_text(multisampled, true, aid), half_shader_text(multisampled), "{aid:?}");
             }
@@ -632,6 +633,39 @@ mod hard {
                     assert_eq!(source.contains("ray_query"), aid == PassAid::Inline, "{aid:?}: the stub has no ray query");
                 }
             }
+            // The aids that take one thing from the real kernel: each valid, each another text, each
+            // what it says (the direct kernel's text counted; the contact's own query is beside it).
+            let real = shader_text(multisampled);
+            let count = |t: &str, what: &str| t.matches(what).count();
+            for aid in [PassAid::OneSlot, PassAid::NoMask, PassAid::NoCandidates, PassAid::CandidateKind, PassAid::CandidateFields, PassAid::NoTerminate, PassAid::LoopInline] {
+                for half in [false, true] {
+                    let source = kernel_text(multisampled, half, aid);
+                    let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{aid:?} {half}: {}", e.emit_to_string(&source)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default() | naga::valid::Capabilities::RAY_QUERY)
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("{aid:?} {half}: {}", e.emit_to_string(&source)));
+                    assert_ne!(source, if half { half_shader_text(multisampled) } else { real.clone() }, "{aid:?} {half}: another text");
+                    assert_eq!(half, source.contains("fn half_contact("), "{aid:?} {half}: the contact kept where it is");
+                }
+                let t = kernel_text(multisampled, false, aid);
+                let has_loop = t.contains(LOOP);
+                let mask = t.contains("params.origin.z | (MASK_SLOT << k)");
+                let terminate = t.contains("RAY_FLAG_TERMINATE_ON_FIRST_HIT");
+                let fetched = count(&t, "rayQueryGetCandidateIntersection");
+                let alpha = t.contains("solid(tri, c.barycentrics)");
+                let expected = match aid {
+                    PassAid::OneSlot => (false, true, true, 1, true),
+                    PassAid::NoMask => (true, false, true, 1, true),
+                    PassAid::NoCandidates => (true, true, true, 0, false),
+                    PassAid::CandidateKind | PassAid::CandidateFields => (true, true, true, 1, false),
+                    PassAid::NoTerminate => (true, true, false, 1, true),
+                    _ => (true, false, true, 0, false),
+                };
+                assert_eq!((has_loop, mask, terminate, fetched, alpha), expected, "{aid:?}: (loop, slot mask, terminate flag, candidate reads, alpha test)");
+                assert_eq!(count(&t, "continue;"), if has_loop { 4 } else { 0 }, "{aid:?}");
+                assert_eq!(count(&t, "rayQueryInitialize"), 1, "{aid:?}");
+            }
+            assert_eq!((count(&real, LOOP), count(&real, "rayQueryGetCandidateIntersection"), count(&real, "continue;")), (1, 1, 4), "the real kernel's anchors");
         }
     }
 
