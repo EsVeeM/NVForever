@@ -2107,8 +2107,13 @@ mod tests {
         };
         assert!((cutoff - 70.5 / 255.0).abs() < 1e-6);
         let shader = include_str!("nif_material.wesl");
-        let drop = "if sample_mask(edge_share(pbr_input.material.base_color.a, pbr_input.material.alpha_cutoff), in.position.xy) == 0u";
+        let drop = "if sample_mask(edge_share(prepass_alpha, pbr_input.material.alpha_cutoff), in.position.xy) == 0u";
         assert!(shader.contains(drop), "the main pass tests the prepass's samples");
+        // On the alpha before the view-angle falloff, which the prepass leaves out
+        // (nif_prepass.wesl), so the two agree on the samples.
+        let before = shader.find("let prepass_alpha = pbr_input.material.base_color.a;").expect("the alpha is kept before the falloff");
+        let falloff = shader.find("pbr_input.material.base_color.a *= falloff;").expect("the falloff");
+        assert!(before < falloff, "the alpha the drop tests is taken before the falloff");
         for count in [2u32, 4, 8] {
             for frag in [(0, 0), (3, 1), (640, 400)] {
                 for width in [0.0, 0.01, 0.1] {

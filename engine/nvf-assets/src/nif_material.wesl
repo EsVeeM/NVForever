@@ -1276,6 +1276,10 @@ fn nif_fragment(
     let cos_angle = abs(dot(normalize(pbr_input.world_normal), pbr_input.V));
     @if(PREPASS_PIPELINE) let falloff = falloff_opacity(cos_angle, surface.falloff);
     @if(!PREPASS_PIPELINE) let falloff = falloff_opacity(cos_angle, surface.falloff) * soft_fade(in.position, pbr_input.world_position.xyz, surface.soft.x);
+    // The alpha before the falloff, as the depth prepass tests it (nif_prepass.wesl leaves
+    // the view-angle falloff out): the PREPASS_COVERAGE drop below must agree with the
+    // samples the prepass wrote.
+    @if(PREPASS_COVERAGE) let prepass_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color.a *= falloff;
     if pbr_input.material.base_color.a < surface.alpha_cut {
         discard;
@@ -1294,8 +1298,9 @@ fn nif_fragment(
     // equality with it. A fragment the prepass covered no sample of is dropped all the
     // same: where another surface lies in the shape's plane, its depth in the prepass is
     // the shape's own, and the equality would let the shape's clear texels through
-    // (#5823: the Tops' grime drips as a black panel over the wall under them).
-    @if(PREPASS_COVERAGE) if sample_mask(edge_share(pbr_input.material.base_color.a, pbr_input.material.alpha_cutoff), in.position.xy) == 0u {
+    // (#5823: the Tops' grime drips as a black panel over the wall under them). The alpha
+    // tested is the one before the falloff, as in the prepass.
+    @if(PREPASS_COVERAGE) if sample_mask(edge_share(prepass_alpha, pbr_input.material.alpha_cutoff), in.position.xy) == 0u {
         discard;
     }
     @if(PREPASS_COVERAGE) pbr_input.material.base_color.a = 1.0;
