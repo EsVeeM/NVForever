@@ -141,14 +141,14 @@ C:\Games\NVForever\                 ← Stable install (unchanged, updater as to
 The home (`Documents\My Games\NVForever`) holds saves, `NVForever.ini`, `plugins.txt`,
 mods, logs. A nightly may write data a stable build cannot read yet.
 
-- **Saves: separate by default** **[decide]**. The nightly reads and writes
+- **Saves: kept apart** [design: owner 2026-12-10, #7279]. The nightly reads and writes
   `Saves\Nightly\`, so a nightly can never damage a stable save. On the first switch the
   launcher offers **"Copy my saves to Nightly"** (one-way copy; the originals are not
   moved). Stable's Load menu does not list nightly saves; a nightly save copied back by hand
   is loaded with a warning ("made by Nightly 10 Dec 2026; it may not load in 0.9.2") taken from
   the new header `build` field.
-  Alternative: one shared save folder plus the warning only. Simpler for players, but one
-  bad nightly can break a save the player then loads in Stable.
+  Not chosen: one shared save folder with only the warning. It is simpler for players, but
+  one bad nightly could break a save the player then loads in Stable.
 - **Settings (`NVForever.ini`), `plugins.txt`, mods: shared.** A nightly may add INI keys; a
   stable build must keep unknown keys and ignore them (to check: the INI writer keeps lines
   it does not know). A row whose value a stable build does not know falls back to its default.
@@ -247,7 +247,8 @@ Nightlies are official builds and are the most useful reports the project can ge
 ## 12. Open questions for the owner
 
 1. Repository name for nightlies (`NVForever-Nightly`?).
-2. Saves: separate with a copy offer (recommended) or shared with a warning.
+2. ~~Saves: separate with a copy offer, or shared with a warning.~~ Decided 2026-12-10:
+   kept apart, with the copy offer (§6).
 3. Nightly updates: automatic at launcher start, or on a click.
 4. Keep one previous nightly for Roll back, or none (smallest disk use).
 5. Nightly releases kept on GitHub: 7 or 14.
