@@ -1,7 +1,7 @@
 //! The RT effects' pure parts (rt_shadows.rs): the aid, the slots, their resolution, the admission's
 //! counts, the state lines, the view's uniform, the spike's check, and the vendored keys.
 
-use super::admit::{admit, fullest, rt_bindings, view_key, Refusal, RtCounts};
+use super::admit::{admit, fullest, rt_bindings, untrusted_driver, view_key, Refusal, RtCounts};
 use super::choose::{choose, resolve, score, Slots, K, KEEP, NONE};
 use super::render::{bytes_of, floats_of, frame_sizes, pick_room, slots_due, state_line, uniform_words, view_target, Pick, ViewState, SPIKE_TRIANGLE};
 use super::spike::{classify, hit_square, passes, square_in_picture, Counts, SQUARE};
@@ -27,6 +27,8 @@ fn the_aid_has_three_arms_and_refuses_anything_else() {
     assert_eq!(refuse_of(Some("rays")), Some(Refuse::Rays));
     assert_eq!(refuse_of(Some("limit")), Some(Refuse::Limit));
     assert_eq!(refuse_of(Some("room")), Some(Refuse::Room));
+    assert_eq!(refuse_of(Some("driver")), Some(Refuse::Driver));
+    assert_eq!(refuse_of(Some(" trustdriver ")), Some(Refuse::TrustDriver));
     assert_eq!(refuse_of(Some("x")), None);
     assert_eq!(refuse_of(None), None);
 }
@@ -195,6 +197,21 @@ fn the_admission_needs_ray_queries_and_every_limit() {
     assert!(Refusal::NoRayQueries.text().contains("no ray queries"));
     assert!(Refusal::Room("x".into()).text().contains("room was refused"));
     assert!(Refusal::Limit("y".into()).text().contains("limit is short"));
+    assert_eq!(Refusal::Driver("z".into()).text(), "the graphics driver is not trusted with the effects' pass: z");
+}
+
+/// AMD's own driver under Vulkan is not trusted with the effects' pass (a native crash seen in it
+/// on a 780M); Mesa's RADV (Linux, the Steam Deck), another vendor or another backend is.
+#[test]
+fn amds_own_vulkan_driver_is_not_trusted_with_the_pass() {
+    use wgpu::Backend::{Dx12, Vulkan};
+    let why = untrusted_driver(0x1002, Vulkan, "AMD proprietary driver", "26.8.1 (LLPC)").expect("refused");
+    assert_eq!(why, "AMD proprietary driver 26.8.1 (LLPC): a native crash was seen in the pass on it");
+    assert_eq!(untrusted_driver(0x1002, Vulkan, "AMD proprietary driver", "").as_deref(), Some("AMD proprietary driver: a native crash was seen in the pass on it"), "no version: the name alone");
+    assert_eq!(untrusted_driver(0x1002, Vulkan, "radv", "Mesa 24.3.0"), None, "RADV (the Steam Deck)");
+    assert_eq!(untrusted_driver(0x1002, Vulkan, "AMD open-source driver", "2024.Q4.1"), None, "AMDVLK, not the one seen");
+    assert_eq!(untrusted_driver(0x10DE, Vulkan, "AMD proprietary driver", "x"), None, "another vendor");
+    assert_eq!(untrusted_driver(0x1002, Dx12, "AMD proprietary driver", "x"), None, "another backend");
 }
 
 #[test]

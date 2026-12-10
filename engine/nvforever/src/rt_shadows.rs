@@ -69,8 +69,11 @@ pub(crate) use render::{set_hook_state as set_shadows_hook_state, HookState as S
 /// pipeline-cache spike; `hard` the hard shadows of slice S1b. The plumbing and the shadows need the
 /// bounce light's room (`NVF_PLAY_DEBUG_RTGI_ENTRY=1`, live updates on); the spike does not.
 pub(crate) const AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS";
-/// Test aid: `rays`, `limit` or `room`: the capability refused as if the device had no ray
-/// queries, a limit were short, or the room were refused, for the fallback's reason lines.
+/// Test aid: `rays`, `limit`, `room` or `driver`: the capability refused as if the device had no
+/// ray queries, a limit were short, the room were refused, or the graphics driver were not
+/// trusted with the effects' pass, for the fallback's reason lines. `trustdriver` does the
+/// opposite of `driver`: the pass trusted on a driver it is refused on (admit.rs
+/// `untrusted_driver`), for hunting that driver's crash.
 pub(crate) const REFUSE_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE";
 
 /// Slice S2's aids (the hard arm's): `NVF_PLAY_DEBUG_RT_SHADOWS_SCENE=room` traces the bounce
@@ -207,6 +210,9 @@ pub(crate) enum Refuse {
     Rays,
     Limit,
     Room,
+    Driver,
+    /// Not a refusal: the driver's refusal skipped.
+    TrustDriver,
 }
 
 pub(crate) fn refuse_of(text: Option<&str>) -> Option<Refuse> {
@@ -214,6 +220,8 @@ pub(crate) fn refuse_of(text: Option<&str>) -> Option<Refuse> {
         Some("rays") => Some(Refuse::Rays),
         Some("limit") => Some(Refuse::Limit),
         Some("room") => Some(Refuse::Room),
+        Some("driver") => Some(Refuse::Driver),
+        Some("trustdriver") => Some(Refuse::TrustDriver),
         _ => None,
     }
 }
@@ -457,7 +465,11 @@ pub(crate) fn add(app: &mut App) {
         return warn!("rt shadows: off: the plumbing traces the bounce light's room, kept only with the bounce light on (its row, or NVF_PLAY_DEBUG_RTGI_ENTRY=1) and live updates on");
     }
     let refuse = refuse_of(crate::dev_aids::var(REFUSE_AID).as_deref());
-    let refused = refuse.map_or(String::new(), |r| format!("; test aid {REFUSE_AID}: refused as {r:?}"));
+    let refused = match refuse {
+        None => String::new(),
+        Some(Refuse::TrustDriver) => format!("; test aid {REFUSE_AID}: the graphics driver trusted with the effects' pass"),
+        Some(r) => format!("; test aid {REFUSE_AID}: refused as {r:?}"),
+    };
     let start = start_mode();
     // The developer key (F6) only in a build with the aids.
     let keys = if crate::dev_aids::ON { "; F6 cycles hard, the slots' debug view and off" } else { "" };

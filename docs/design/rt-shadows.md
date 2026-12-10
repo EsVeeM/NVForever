@@ -34,8 +34,10 @@ Nothing traces a lamp yet. The aid's arms:
   pixels (green) and <m> miss pixels (magenta) in their squares, <w> in the other's, of <n>
   judged (...): PASS` where each colour in its own squares is at least 2 % of the pixels judged
   and at most 5 % of the coloured ones sit in the other's (asked up to three times, then `FAIL`).
-- `NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE=rays|limit|room` (test aid): the capability refused as if the
-  device had no ray queries, a limit were short, or the room were refused.
+- `NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE=rays|limit|room|driver` (test aid): the capability refused as
+  if the device had no ray queries, a limit were short, the room were refused, or the graphics
+  driver were not trusted with the effects' pass. `trustdriver` does the opposite of `driver`: the
+  pass trusted on a driver it is refused on (below), for hunting that driver's crash.
 
 Without the aid nothing of this exists: no system, resource, binding, def, recipe, pass or buffer
 (`rt_shadows::add` returns at once), and the NIF shader composes to the text it composed to before
@@ -90,6 +92,20 @@ the stock light): the view gets no bindings and one line a change says why,
 `rt shadows: off for the world view: <why>; the ALC shadows and the reflection cube act as chosen`;
 `rt shadows: on for the world view: ...` when it has them. The device's answer is said once:
 `rt shadows: the device admits the RT bindings: ...` or `... refuses ...`.
+
+**A driver not trusted with the pass.** A device that has ray queries and every limit is still
+refused on AMD's own driver under Vulkan (vendor 0x1002, driver name `AMD proprietary driver`;
+admit.rs `untrusted_driver`): `rt shadows: the device refuses the RT bindings: the graphics driver
+is not trusted with the effects' pass: AMD proprietary driver <version>: a native crash was seen in
+the pass on it`, and the lamp shadows row greys with its own reason ("Off: crashes this graphics
+driver"). Mesa's RADV (Linux, the Steam Deck) gives another driver name and is not refused.
+[observed] On a Radeon 780M (Windows, driver 26.8.1 (LLPC), file 32.0.31041.1004) the game crashed
+natively in amdvlk64.dll when the visibility pass ran (the lamp shadows; a look's contact rays,
+plain bounce light unaffected); in 24 runs of variant kernels it crashed with no candidate read,
+cull mask 0xff, no terminate flag and wgpu's ray-query tracking off, and ran 3 of 3 with the loop
+over the four lamp slots replaced by slot 0's body alone. [hypothesis] the driver's shader compiler
+(LLPC) miscompiles the lamp loop's shape. The cause is not pinned; the refusal comes out once the
+pass runs on that driver.
 
 **Persisted pipeline recipes.** A recipe with an acceleration structure in a layout, or a stage def
 beginning `NVF_RT_` (bevy_render `RAY_QUERY_DEF_PREFIX`), needs ray queries
@@ -406,7 +422,8 @@ Doc's house and the Saloon (counted in the structure's line).
 ## What the main session measures (S1a, S1b)
 
 - Smoke: `rt-shadows-off`, `rt-shadows-plumb`, `rt-shadows-spike`, `rt-shadows-refused-rays`,
-  `rt-shadows-refused-limit`, `rt-shadows-refused-room`, `rt-shadows-travel` (tools/smoke/scenarios.toml).
+  `rt-shadows-refused-limit`, `rt-shadows-refused-driver`, `rt-shadows-refused-room`,
+  `rt-shadows-travel` (tools/smoke/scenarios.toml).
 - Warm restart with the pipeline list on (`NVF_PIPELINE_MANIFEST=1`): a spike run, then a spike
   run again (the complete summary of its RT recipes after the admission: at least one replayed,
   none failed or given up; no failure in the list; no validation error), then a run without the aid (the `held back` line, no
@@ -450,7 +467,7 @@ is set (`rt_shadows.rs` `arm`), so every scenario with it runs as before. Withou
 - F6 (and F7, F8, the debug line) exist only in a build with the aids.
 
 The device's refusal of the RT bindings greys the lamp shadows row for the run (no ray queries,
-or a limit short); the look's row greys only with the bounce light's refusal (its fit still acts
+a limit short, or a driver not trusted with the pass); the look's row greys only with the bounce light's refusal (its fit still acts
 without the contact rays). A refusal greys a row only while it is off (a look: Faithful,
 `rt_settings::refused_status`): a greyed row takes no edit, so a row stored on would stay on,
 refused at every start, with no way to turn it off in the game. While on it stays live and its

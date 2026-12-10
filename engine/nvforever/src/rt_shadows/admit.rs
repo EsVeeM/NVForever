@@ -61,6 +61,8 @@ pub(crate) enum Refusal {
     Limit(String),
     /// The room was refused (the bounce light's live updates took none for the visit).
     Room(String),
+    /// The graphics driver is not trusted with the effects' pass ([`untrusted_driver`] says why).
+    Driver(String),
 }
 
 impl Refusal {
@@ -69,8 +71,30 @@ impl Refusal {
             Refusal::NoRayQueries => "the device has no ray queries".into(),
             Refusal::Limit(why) => format!("a limit is short: {why}"),
             Refusal::Room(why) => format!("the room was refused: {why}"),
+            Refusal::Driver(why) => format!("the graphics driver is not trusted with the effects' pass: {why}"),
         }
     }
+}
+
+/// AMD's PCI vendor id, as wgpu's adapter info gives it.
+const AMD: u32 = 0x1002;
+/// The driver name AMD's own Windows driver gives under Vulkan (Mesa's RADV, on Linux and the
+/// Steam Deck, gives another).
+const AMD_PROPRIETARY: &str = "AMD proprietary driver";
+
+/// Why the effects' pass is not run on this driver, if it is not: AMD's own driver under Vulkan
+/// (`vendor`, `driver` and `backend` of wgpu's adapter info; `driver_info` its version, named).
+/// [observed] On a Radeon 780M (Windows, driver 26.8.1 (LLPC), file 32.0.31041.1004) the game
+/// crashed natively in amdvlk64.dll when the visibility pass ran (lamp shadows, a look's contact
+/// rays); with the loop over the four lamp slots replaced by slot 0's body alone it ran 3 of 3.
+/// [hypothesis] the driver's shader compiler (LLPC) miscompiles the lamp loop's shape. Taken
+/// out once the pass runs on that driver.
+pub(crate) fn untrusted_driver(vendor: u32, backend: wgpu::Backend, driver: &str, driver_info: &str) -> Option<String> {
+    if vendor != AMD || backend != wgpu::Backend::Vulkan || driver != AMD_PROPRIETARY {
+        return None;
+    }
+    let named = if driver_info.trim().is_empty() { driver.to_string() } else { format!("{driver} {}", driver_info.trim()) };
+    Some(format!("{named}: a native crash was seen in the pass on it"))
 }
 
 /// The device's answer, from its features and limits and each pipeline that can be drawn in a view
