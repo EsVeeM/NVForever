@@ -24,7 +24,8 @@ Status: proposal, 2026-12-10. Owner decisions are marked **[decide]**.
 ## 2. Where nightlies are published: a separate repository
 
 Nightlies go out as releases of a separate, code-free repository,
-`LootJunkieAzza/NVForever-Nightly` **[decide: name]**, not of `NVForever` itself.
+`LootJunkieAzza/NVForever-Nightly` [design: owner 2026-12-10, #7279], not of `NVForever`
+itself. The owner creates the repository and the publishing token when phase 2 starts.
 
 Why not in the main repository:
 
@@ -248,7 +249,8 @@ said no sends nothing from either channel [design: owner 2026-12-10, #7279].
 
 ## 12. Open questions for the owner
 
-1. Repository name for nightlies (`NVForever-Nightly`?).
+1. ~~Repository name for nightlies.~~ Decided 2026-12-10: `LootJunkieAzza/NVForever-Nightly`
+   (§2).
 2. ~~Saves: separate with a copy offer, or shared with a warning.~~ Decided 2026-12-10:
    kept apart, with the copy offer (§6).
 3. ~~Nightly updates: automatic at launcher start, or on a click.~~ Decided 2026-12-10:
