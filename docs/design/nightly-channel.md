@@ -93,6 +93,13 @@ A new file. It does not call, change or share state with `release.yml`.
 - **Gate:** publish only when `main`'s CI (`ci.yml`) passed on that exact commit (read with
   `gh api repos/.../commits/<sha>/check-runs`); otherwise skip and say why in the run summary.
   No game data in CI, so the smoke tests cannot gate it: a nightly is "CI green", nothing more.
+  **A docs-only head:** `ci.yml` does not run on a push to `main` that changes only paths its
+  `push.paths` filter leaves out (`docs/**`, `**/*.md` other than `tools/**/*.md`), so such a
+  head has no `ci` run. The gate then walks back from the head through commits whose changes
+  are all in those paths, to the first commit that does change built paths, and publishes the
+  head if `ci` passed on that commit (the head's build is the same code). It skips when that
+  commit's `ci` failed or is still running, or when no such commit is found within the last
+  50 commits, and says which commit it judged in the run summary [design].
 - **Build:** the same steps and the same package layout as `release.yml`, with `NVF_OFFICIAL_BUILD=1`,
   `NVF_CHANNEL=nightly`, `NVF_BUILD_ID`, `NVF_GIT_COMMIT`. To keep the two in step without
   touching `release.yml` now, phase 1 copies the build job; phase 3 (optional) moves both to
