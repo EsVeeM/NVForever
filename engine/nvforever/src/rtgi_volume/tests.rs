@@ -478,8 +478,9 @@ fn a_missing_or_doubled_line_leaves_the_source_alone() {
 }
 
 /// The flat ambient of a view whose environment map has no cube of its own (lights/display_shader.rs
-/// `PHYSICAL_EDITS`, `nvf_env_fallback_lin`): the hook leaves it as it is, and the reflection gate
-/// takes it out under Physical lighting (#5131).
+/// `PHYSICAL_EDITS`, `nvf_env_fallback_lin`): the hook leaves it as it is, and so does the
+/// reflection pairing, which edits only the specular block (no reflection gate goes into the
+/// physical light loop since #5367).
 const CUBELESS_LINE: &str = "                indirect_light += diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);\n";
 
 /// `pbr_functions` as lights.rs has it under Physical lighting before the physical hook (the
@@ -501,7 +502,7 @@ fn physically_hooked() -> (String, String) {
 /// occlusion's physical hook (whose names it does not use), each line it adds is there once, the cube's diffuse line and the flat
 /// ambient's are kept word for word without the def and replaced with it, the flat ambient of a
 /// view whose environment map has no cube is left alone (the cube's line runs before it there),
-/// F8's views come at the end, and the reflection gate still applies after it.
+/// F8's views come at the end, and the reflection pairing (#5367) still applies after it.
 #[test]
 fn the_physical_hook_applies_and_each_variant_resolves() {
     let (input, hooked) = physically_hooked();

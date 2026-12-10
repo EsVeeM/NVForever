@@ -122,8 +122,9 @@ pub fn hook_patched(source: &str) -> Option<String> {
 /// ambient where the fragment has no environment map (the first frames before the cube is on
 /// the GPU). The two never run in one fragment (`@if(ENVIRONMENT_MAP)`, `@if(!ENVIRONMENT_MAP)`).
 /// The flat ambient of a view whose environment map has no cube (`nvf_env_fallback_lin`) is
-/// not taken here: without the gate the cube's line runs in the same fragment before it (reading
-/// nothing there), and the volume's bounce would be added twice. F8's views take the same line
+/// not taken here: there is no gate in the physical loop (the pairing, where made, edits only
+/// the specular), so the cube's line runs in the same fragment before it (reading nothing
+/// there), and the volume's bounce would be added twice. F8's views take the same line
 /// as [`HOOK_EDITS`]. Every statement it adds is under `@if(NVF_RTGI_VOLUME)`, and each line it
 /// replaces is kept word for word under `@if(!NVF_RTGI_VOLUME)`. The environment map's specular
 /// line is not touched: the reflection pairing anchors on it (lights/reflection_gate.rs
