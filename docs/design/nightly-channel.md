@@ -181,9 +181,9 @@ hand and unpack it into its own folder.
 - **Updates on Nightly.** The nightly launcher reads
   `api.github.com/repos/LootJunkieAzza/NVForever-Nightly/releases/latest` (one request, with
   the news fetch, the same 60-an-hour budget) and offers "Update to Nightly 11 Dec" when its
-  build id is newer. It compares build ids, not versions. **[decide: automatic install at
-  launcher start, or a click as for stable]** — the self-overwriting folder makes automatic
-  safe; a click matches stable.
+  build id is newer. It compares build ids, not versions. A new nightly installs only when
+  the player clicks Update now, as on stable; nothing installs by itself at the launcher's
+  start [design: owner 2026-12-10, #7279].
 - **News on Nightly.** The same stable news (the main repository's release list and the
   site), plus a short "What changed since your nightly" list from the nightly's notes (§9).
 - **Stable is untouched.** On Stable the launcher reads only the main repository, as today.
@@ -249,7 +249,8 @@ Nightlies are official builds and are the most useful reports the project can ge
 1. Repository name for nightlies (`NVForever-Nightly`?).
 2. ~~Saves: separate with a copy offer, or shared with a warning.~~ Decided 2026-12-10:
    kept apart, with the copy offer (§6).
-3. Nightly updates: automatic at launcher start, or on a click.
+3. ~~Nightly updates: automatic at launcher start, or on a click.~~ Decided 2026-12-10:
+   on a click, as on stable (§7).
 4. Keep one previous nightly for Roll back, or none (smallest disk use).
 5. Nightly releases kept on GitHub: 7 or 14.
 6. Reports from nightlies: on (recommended), split by channel.
