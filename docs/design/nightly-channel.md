@@ -1,0 +1,255 @@
+# Nightly channel (draft spec)
+
+Players can choose an **experimental nightly build**, made from `main` once a day, instead of
+waiting for the next release or building from source. A switch in the launcher moves between
+**Stable** (the current release, v0.9.2 today) and **Nightly**. Nothing about stable releases
+changes: not the release workflow, not `Cargo.toml`'s version, not `tools/release/notes/`,
+and not what a stable launcher shows or offers.
+
+Status: proposal, 2026-12-10. Owner decisions are marked **[decide]**.
+
+## 1. Goals and limits
+
+- A nightly is a full official build of `main` (game, launcher, viewer, fnvtool) for Windows
+  and Linux, published automatically, at most once a day and only when `main` changed.
+- The release pipeline stays as it is: `release.yml`, version bumps, the notes in
+  `tools/release/notes/vX.md`, the GitHub releases page and the release list that shipped
+  launchers read.
+- A player on Stable never sees, downloads or is offered a nightly.
+- Each nightly update **replaces the last one**: one nightly folder on disk, no daily
+  copies piling up (owner, 2026-12-10).
+- Switching back to Stable is always possible and never needs a download or a repair. The
+  Stable install is never touched by anything the nightly does.
+
+## 2. Where nightlies are published: a separate repository
+
+Nightlies go out as releases of a separate, code-free repository,
+`LootJunkieAzza/NVForever-Nightly` **[decide: name]**, not of `NVForever` itself.
+
+Why not in the main repository:
+
+- Shipped launchers (v0.8.0 to v0.9.2) read
+  `api.github.com/repos/LootJunkieAzza/NVForever/releases?per_page=10`
+  (`crates/nvf-launcher/src/news.rs`). Each release there becomes a **news post**, and the
+  highest version becomes the **"Update to vX" offer** (`news::newest`, `cmp_versions`).
+  Daily nightlies would fill the news, push stable releases out of the 10 the launcher reads,
+  and with a version-like tag would be offered to every stable player. That cannot be fixed
+  for launchers already installed.
+- The releases page and its tags stay the project's release history.
+
+The nightly repository holds only a README (what nightlies are, how to report a problem,
+link back) and its releases. The main repository's workflow publishes into it with a
+fine-grained token limited to that one repository (`contents: write`), kept as an Actions
+secret of the main repository (`NIGHTLY_PUBLISH_TOKEN`). The build job never sees it, the
+same rule as `release.yml` (#1999): only the publish job has the token.
+
+## 3. Build identity (no version bump)
+
+`[workspace.package] version` is **not** changed for nightlies. A nightly built today is
+`0.9.2` to Cargo, and the release process keeps owning that number.
+
+A nightly carries its identity in build-time variables, read with `option_env!` like
+`NVF_OFFICIAL_BUILD` already is:
+
+| Variable | Example | Set by |
+|---|---|---|
+| `NVF_CHANNEL` | `nightly` (absent = stable or a local build) | `nightly.yml` |
+| `NVF_BUILD_ID` | `20261210.1` (UTC date, then the day's run number) | `nightly.yml` |
+| `NVF_COMMIT` | `b7a7d5c28` | both workflows |
+
+A new small crate (or a module of an existing shared crate) `nvf-build` gives one function,
+`nvf_build::describe()`, so the strings agree everywhere:
+
+- Stable: `0.9.2`
+- Nightly: `0.9.2+nightly.20261210.1` (semver build metadata, which `cmp_versions` already
+  ignores), shown to players as **"Nightly 10 Dec 2026 (after 0.9.2)"**.
+
+Every place that today prints or stamps `CARGO_PKG_VERSION` and needs to tell builds apart
+moves to it (all found on `main`, 2026-12-10):
+
+| Place | Why it matters for nightlies |
+|---|---|
+| `crates/fnv-save` `SaveHeader` | add an optional `build` field next to `nvforever_version` (optional fields keep the format version) so a save says it came from a nightly (§6) |
+| `engine/nvf-coop/src/online.rs` `build` | **must** include the build id: a stable 0.9.2 and a nightly "0.9.2" would otherwise accept each other while speaking different protocols |
+| `engine/nvforever/src/reports/` (`mod.rs`, `form.rs`, `upload.rs` `X-NVF-Build`) | dashboard per build and per channel (§8) |
+| `engine/nvforever/src/crash.rs` | crash reports name the build |
+| `engine/nvf-play/src/pause.rs` version line | the player sees which build runs |
+| `engine/nvf-play/src/settings_menu.rs` / launcher `catalog.rs` | the catalogue is keyed by version + layout stamp; add the build id so two builds of "0.9.2" never share one |
+| `benchmark` `engine_version` | benchmark results tell builds apart |
+| `pipeline_disk_cache.rs` | already keys by version + commit: fine as it is |
+
+The release workflow sets `NVF_COMMIT` too (a one-line `env:` addition, the only change to
+`release.yml`, and it can wait).
+
+## 4. The nightly workflow: `.github/workflows/nightly.yml`
+
+A new file. It does not call, change or share state with `release.yml`.
+
+- **When:** `schedule` once a day (e.g. 04:00 UTC) and `workflow_dispatch`. Scheduled runs
+  always use `main`.
+- **Skip** when `main`'s head is the commit of the newest nightly (nothing merged).
+- **Gate:** publish only when `main`'s CI (`ci.yml`) passed on that exact commit (read with
+  `gh api repos/.../commits/<sha>/check-runs`); otherwise skip and say why in the run summary.
+  No game data in CI, so the smoke tests cannot gate it: a nightly is "CI green", nothing more.
+- **Build:** the same steps and the same package layout as `release.yml`, with `NVF_OFFICIAL_BUILD=1`,
+  `NVF_CHANNEL=nightly`, `NVF_BUILD_ID`, `NVF_COMMIT`. To keep the two in step without
+  touching `release.yml` now, phase 1 copies the build job; phase 3 (optional) moves both to
+  one reusable `build.yml` (`workflow_call`) once the nightly has run a few weeks.
+  `tools/release/check_workflows.py` (pinned SHAs, read-only build job) must pass for the new
+  file; its tests run because `.github/workflows/` changed.
+- **Archive names:** `NVForever-nightly-<build id>-<target>.zip` / `.tar.gz`, plus
+  `SHA256SUMS.txt`, as stable does.
+- **Publish:** a release in the nightly repository, tag `nightly-<build id>`, title
+  "Nightly 10 Dec 2026 (b7a7d5c)", **not** marked pre-release there, so that repository's
+  `/releases/latest` is always the newest nightly.
+- **Retention (server side):** keep the newest 7 nightly releases **[decide: 7 or 14]**;
+  delete older releases and their tags in the nightly repository. Players' disks are handled
+  by §5.
+
+## 5. On the player's disk: one nightly folder, overwritten each update
+
+```
+C:\Games\NVForever\                 ← Stable install (unchanged, updater as today)
+  nvforever.exe, nvforever-launcher.exe, …
+  update\previous\v0.9.1\           ← Stable's one kept previous version (as today)
+  nightly\                          ← the Nightly install, created on first switch
+    nvforever.exe, nvforever-launcher.exe, …
+    update\previous\<last nightly>\ ← at most one earlier nightly, for Roll back
+```
+
+- **Side by side, not swapped in place.** The nightly lives in `nightly\` inside the stable
+  install. The stable updater already leaves alone any file the archive did not bring
+  (`update::plan`: a file the player put in the folder is in neither list), so a stable
+  update never touches `nightly\`, and nothing in `nightly\` touches the stable files.
+  Switching is instant both ways and never needs a download to go back.
+- **Self-overwriting.** Updating the nightly uses the existing updater (`update::prepare`,
+  `plan`, `apply`, its journal and crash-safe swap) pointed at `nightly\`. It replaces the
+  files in place. One previous nightly is kept under `nightly\update\previous\` for Roll back
+  (the updater already keeps only one); when the next update lands the older one is deleted.
+  **[decide: keep 1 previous nightly (≈ one extra install's size) or 0]**
+- The previous-version folder is named by build id, not version (all nightlies after 0.9.2
+  are "0.9.2" to Cargo, so `previous\v0.9.2` would collide).
+- The download staging folder (`<cache>\updates\nightly\`) is deleted after each install;
+  `stale_staging` removes any left over at start.
+- **Leaving the nightly** for good: Game folder page → "Remove Nightly" deletes `nightly\`
+  and the nightly cache (§6) after a confirmation. The saves the nightly made stay (§6).
+- Size budget: one stable install + one nightly + at most one previous of each, never more,
+  however many days pass.
+
+## 6. Saves, settings, mods and caches
+
+The home (`Documents\My Games\NVForever`) holds saves, `NVForever.ini`, `plugins.txt`,
+mods, logs. A nightly may write data a stable build cannot read yet.
+
+- **Saves: separate by default** **[decide]**. The nightly reads and writes
+  `Saves\Nightly\`, so a nightly can never damage a stable save. On the first switch the
+  launcher offers **"Copy my saves to Nightly"** (one-way copy; the originals are not
+  moved). Stable's Load menu does not list nightly saves; a nightly save copied back by hand
+  is loaded with a warning ("made by Nightly 10 Dec 2026; it may not load in 0.9.2") taken from
+  the new header `build` field.
+  Alternative: one shared save folder plus the warning only. Simpler for players, but one
+  bad nightly can break a save the player then loads in Stable.
+- **Settings (`NVForever.ini`), `plugins.txt`, mods: shared.** A nightly may add INI keys; a
+  stable build must keep unknown keys and ignore them (to check: the INI writer keeps lines
+  it does not know). A row whose value a stable build does not know falls back to its default.
+- **Caches: separate.** `%LOCALAPPDATA%\NVForever\cache\nightly\` for the nightly, because
+  every nightly calls itself 0.9.2 and a cache keyed by version alone would mix formats.
+  Overwritten, not kept per build.
+- Code mods: `codemods/version.rs` checks the engine API version; a nightly reports the API it
+  really has, so a mod that needs a newer API can run on Nightly and not on Stable, as it
+  should.
+
+## 7. The launcher
+
+The switch ships in the **next stable launcher** (0.9.3 or 0.10.0); v0.9.2 and older have no
+switch. Until then players can still download a nightly zip from the nightly repository by
+hand and unpack it into its own folder.
+
+- **The switch.** Game folder page, Version card: **Build: Stable / Nightly (experimental)**,
+  a two-choice list (settings-page rule: few values = list). Stored as `[Launcher] Channel`.
+- **First switch to Nightly** opens a dialog: what nightlies are (built from the newest code
+  every day, checked only by the automatic tests, may crash or break saves), that saves are
+  kept apart (§6, with the copy offer), the download size, and Install / Cancel. Then it
+  downloads the newest nightly into `nightly\` with the same dialog and checks as an update.
+- **Who runs.** Each install runs its own launcher, so a launcher always drives the game it
+  was built with (settings catalogue, command-line options, updater). Switching writes the
+  INI and restarts into the other install's launcher (`update::restart` already does this
+  for updates). Both launchers read the same `Channel` key, so either one opens the right
+  build next time.
+- **Look.** On Nightly the launcher shows a clear "NIGHTLY" badge and the build's date; the
+  game's pause-menu version line says the same (§3).
+- **Updates on Nightly.** The nightly launcher reads
+  `api.github.com/repos/LootJunkieAzza/NVForever-Nightly/releases/latest` (one request, with
+  the news fetch, the same 60-an-hour budget) and offers "Update to Nightly 11 Dec" when its
+  build id is newer. It compares build ids, not versions. **[decide: automatic install at
+  launcher start, or a click as for stable]** — the self-overwriting folder makes automatic
+  safe; a click matches stable.
+- **News on Nightly.** The same stable news (the main repository's release list and the
+  site), plus a short "What changed since your nightly" list from the nightly's notes (§9).
+- **Stable is untouched.** On Stable the launcher reads only the main repository, as today.
+  When a new stable release comes out, a nightly player sees "Stable 0.9.3 is out" as a news
+  post only; nightlies built after it already contain it.
+- **Updater code changes** (`crates/nvf-launcher/src/update.rs`):
+  - `fetchable`: also allow `https://github.com/LootJunkieAzza/NVForever-Nightly/releases/download/<tag>/<name>`,
+    only while the channel is Nightly.
+  - `archive_name` / `choose_asset`: the nightly naming of §4.
+  - `previous_dir`, `stale_staging`, `Staging`: keyed by build id on the nightly channel.
+  - `check_install`: the nightly folder is a valid install; it is still refused inside the
+    game folder (`guard_write`).
+  - Tests on fixtures, as the stable updater's are (no real download in any test).
+
+## 8. Player reports
+
+Nightlies are official builds and are the most useful reports the project can get
+**[decide: nightlies send reports when the player said yes, as stable does]**.
+
+- The `build` section gains `channel` and `build_id`; `X-NVF-Build` sends the full
+  `describe()` string.
+- The dashboard (NVForever-Data) splits every chart by channel, so nightly crashes never
+  lower Stable's crash-free rate.
+- `/v1/config` gains `kill` per channel, so a bad nightly can be silenced without touching
+  Stable.
+- A nightly player's first report consent is the same popup; no new consent version is
+  needed (the same kinds of data are sent).
+
+## 9. Patch notes and versioning stay as they are
+
+- `tools/release/notes/vX.md`, the `PATCHNOTES` texts and the release commit's version bump
+  are written exactly as now, only for stable releases.
+- A nightly release's body is **generated**, never hand-written: the merged pull requests
+  since the previous nightly (titles, numbers, links), from `git log --first-parent`
+  between the two commits, and a header: "Experimental build of `main` at b7a7d5c. These
+  are not release notes; the next release's notes will cover these changes." A second
+  section lists everything since the last stable tag (`v0.9.2..HEAD`).
+- Nothing the nightly workflow writes goes into the main repository: no commits, no tags,
+  no files.
+
+## 10. Bug reports
+
+- The issue templates gain a **Build** field (Stable 0.9.2 / Nightly + date), read from the
+  pause menu or launcher.
+- The `player-report` issues the reports pipeline files carry the channel; a crash only seen
+  on Nightly gets a `nightly` label.
+
+## 11. Phases
+
+1. **Identity:** `nvf-build` with `describe()`; the save header `build` field; co-op handshake
+   by build id; pause line, crash and report fields. Harmless for stable (no env set = today's
+   strings). Ships in the next stable release.
+2. **Publishing:** create the nightly repository and the token; `nightly.yml` with the CI
+   gate, generated notes and retention. Nightlies can be downloaded by hand from here on.
+3. **Launcher switch:** channel setting, side-by-side folder, nightly updater, separate saves
+   and cache, Remove Nightly. Ships in a stable release; from then on players switch in the
+   launcher.
+4. **Optional:** reusable `build.yml` shared by both workflows; signed checksums (minisign) for
+   both channels, as the launcher design's "Not yet" already asks.
+
+## 12. Open questions for the owner
+
+1. Repository name for nightlies (`NVForever-Nightly`?).
+2. Saves: separate with a copy offer (recommended) or shared with a warning.
+3. Nightly updates: automatic at launcher start, or on a click.
+4. Keep one previous nightly for Roll back, or none (smallest disk use).
+5. Nightly releases kept on GitHub: 7 or 14.
+6. Reports from nightlies: on (recommended), split by channel.
+7. Should the website's download page link the nightly repository, or only the launcher?
