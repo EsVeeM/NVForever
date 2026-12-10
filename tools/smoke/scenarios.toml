@@ -41257,32 +41257,6 @@ forbid = [
 ]
 
 [[scenario]]
-name = "rt-shadows-refused-driver"
-source = "[design, #3009 RT look] docs/design/rt-shadows.md: the capability refused as if the graphics driver were not trusted with the effects' pass (test aid NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE=driver; on its own AMD's driver under Vulkan, admit.rs untrusted_driver), the spike arm: one reason line, the view without the RT bindings, nothing traced"
-note = "needs NVF_SMOKE_DEV_AIDS; any GPU."
-requires = ["NVF_SMOKE_DEV_AIDS"]
-areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/rt_shadows*", "engine/nvforever/src/rt_shadows/**", "engine/vendor/bevy_pbr/src/render/mesh_view_bindings.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs"]
-env = { NVF_PLAY_DEBUG_RT_SHADOWS = "spike", NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE = "driver", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
-args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
-run_seconds = 12
-order = [[
-  "rt shadows: the device refuses the RT bindings: the graphics driver is not trusted with the effects' pass: test aid NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE",
-  "rt shadows: off for the world view: the graphics driver is not trusted with the effects' pass: test aid NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE; the ALC shadows and the reflection cube act as chosen",
-  "loading screen down after",
-]]
-expect = [
-  { text = "rt shadows: off for the world view:", count = 1, label = "one reason line (rt-shadows-refused-driver)" },
-  { re = 'rt effects: view bind groups with RT entries 0$', label = "no view bind group with the RT entries (rt-shadows-refused-driver)" },
-]
-forbid = [
-  { text = "rt shadows: on for the world view", label = "the view given the bindings (rt-shadows-refused-driver)" },
-  { text = "rt shadows: spike: a one-triangle structure built", label = "a structure built on a refused device (rt-shadows-refused-driver)" },
-  { text = "Caught rendering error", label = "a rendering (validation) error (rt-shadows-refused-driver)" },
-  { text = "GPU validation error", label = "a validation error (rt-shadows-refused-driver)" },
-]
-
-[[scenario]]
 name = "rt-shadows-refused-room"
 source = "[design, #3009 RT look S1a, plan R1.2.3] docs/design/rt-shadows.md: the plumbing with the room refused (test aid NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE=room) in Doc Mitchell's house: the device admits the bindings, but the view gets none, with the room's reason line"
 note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids reads the switches) and a GPU with ray queries; run with NVF_PIPELINE_MANIFEST=0 while the GPU crash at start stands."

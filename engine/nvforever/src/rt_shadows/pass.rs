@@ -146,9 +146,10 @@ pub(crate) struct PassPipeline {
 
 /// The comment lines around pass.wgsl's lamp block, and the block's slot line [design]: the block is
 /// held once (slot 0's) and written once per slot by [`lamp_slots`], with no loop around it. Why
-/// (pass.wgsl says more): [observed] AMD's own Vulkan driver crashed in every form of the lamp loop
-/// tried, and the same lines written once a slot ran; [hypothesis] its compiler fails on something
-/// in the lamp loop's shape, which part not known.
+/// (pass.wgsl says more): [observed] on a Radeon 780M, AMD's own Vulkan driver crashed in every form
+/// of the lamp loop tried, and the same lines written once a slot ran (a diagnostic variant 18 of 18,
+/// then this text 14 of 14 on driver 26.11.2); [hypothesis] its compiler fails on something in the lamp loop's
+/// shape, which part not known.
 pub(crate) const SLOTS_BEGIN: &str = "// LAMP_SLOTS_BEGIN";
 pub(crate) const SLOTS_END: &str = "// LAMP_SLOTS_END";
 const SLOT_LINE: &str = "let k = 0u;";

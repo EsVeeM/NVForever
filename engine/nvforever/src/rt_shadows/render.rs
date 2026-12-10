@@ -6,7 +6,7 @@
 //! `hard` arm (slice S1b) the visibility pass after the depth prepass (pass.rs), its textures at half
 //! the main pass's size, its rays counted, and the travel's pending RT pipelines watched.
 
-use super::admit::{admit, fragment_totals, untrusted_driver, Refusal, RtCounts};
+use super::admit::{admit, fragment_totals, Refusal, RtCounts};
 use super::choose::{resolve, RtSlots, Slots, K, NONE};
 use super::pass::{half_contact_at, half_size, is_half, params_words, LampIn, PassPipeline, RoomIn, Targets, PARAMS_BYTES};
 use super::effects::{check_verdict, check_words, door_probes, doors_covered, left_opening, met, moved, moved_probe, rows_affine, CheckPipeline, Probe, Scene, CHECK_MASK, HEADROOM, OPEN_FRAMES, REST_FRAMES, ROOM_MASK, SHADOW_MASK};
@@ -747,24 +747,16 @@ fn prepare(
             }
         }
         let totals = fragment_totals(&device, &layouts, &mesh.mesh_layouts);
-        // A driver the pass is not run on (admit.rs `untrusted_driver`) is refused after the ray
-        // queries and the limits are asked, so on a device short of those they stay the reason.
-        let info = adapter.get_info();
-        let driver = untrusted_driver(info.vendor, info.backend, &info.driver, &info.driver_info).filter(|_| state.refuse != Some(Refuse::TrustDriver));
         let answer = match state.refuse {
             Some(Refuse::Rays) => Err(Refusal::NoRayQueries),
             Some(Refuse::Limit) => Err(Refusal::Limit(format!("test aid {}", super::REFUSE_AID))),
-            Some(Refuse::Driver) => Err(Refusal::Driver(format!("test aid {}", super::REFUSE_AID))),
-            _ => admit(device.features(), &device.limits(), &totals)
-                .and_then(|c| nvf_rtgi_live::supported(device.wgpu_device()).map(|()| c).map_err(Refusal::Limit))
-                .and_then(|c| driver.map_or(Ok(c), |why| Err(Refusal::Driver(why)))),
+            _ => admit(device.features(), &device.limits(), &totals).and_then(|c| nvf_rtgi_live::supported(device.wgpu_device()).map(|()| c).map_err(Refusal::Limit)),
         };
         let limits = device.limits();
         // For the settings page (rt_settings.rs): a refusal of the device greys the row.
         crate::rt_settings::heard(crate::rt_settings::Feature::Effects, match &answer {
             Ok(_) => crate::rt_settings::Answer::Admitted,
             Err(Refusal::NoRayQueries) => crate::rt_settings::Answer::NoRayTracing,
-            Err(Refusal::Driver(_)) => crate::rt_settings::Answer::Driver,
             Err(_) => crate::rt_settings::Answer::Short,
         });
         match answer {

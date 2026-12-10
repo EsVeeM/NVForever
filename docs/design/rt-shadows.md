@@ -34,10 +34,8 @@ Nothing traces a lamp yet. The aid's arms:
   pixels (green) and <m> miss pixels (magenta) in their squares, <w> in the other's, of <n>
   judged (...): PASS` where each colour in its own squares is at least 2 % of the pixels judged
   and at most 5 % of the coloured ones sit in the other's (asked up to three times, then `FAIL`).
-- `NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE=rays|limit|room|driver` (test aid): the capability refused as
-  if the device had no ray queries, a limit were short, the room were refused, or the graphics
-  driver were not trusted with the effects' pass. `trustdriver` does the opposite of `driver`: the
-  pass trusted on a driver it is refused on (below), for hunting that driver's crash.
+- `NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE=rays|limit|room` (test aid): the capability refused as if the
+  device had no ray queries, a limit were short, or the room were refused.
 
 Without the aid nothing of this exists: no system, resource, binding, def, recipe, pass or buffer
 (`rt_shadows::add` returns at once), and the NIF shader composes to the text it composed to before
@@ -93,33 +91,33 @@ the stock light): the view gets no bindings and one line a change says why,
 `rt shadows: on for the world view: ...` when it has them. The device's answer is said once:
 `rt shadows: the device admits the RT bindings: ...` or `... refuses ...`.
 
-**A driver not trusted with the pass.** A device that has ray queries and every limit is still
-refused on AMD's own driver under Vulkan (vendor 0x1002, driver name `AMD proprietary driver`;
-admit.rs `untrusted_driver`): `rt shadows: the device refuses the RT bindings: the graphics driver
-is not trusted with the effects' pass: AMD proprietary driver <version>: a native crash was seen in
-the pass on it`, and the lamp shadows row greys with its own reason ("Unstable on this graphics
-driver"). AMDGPU-PRO on Linux gives the same driver name and is refused with it; Mesa's RADV
-(Linux, the Steam Deck) and the open-source AMDVLK give other names and are not refused (AMDVLK
-compiles with LLPC too, but only what was seen is refused).
-[observed] On a Radeon 780M (Windows, driver 26.8.1 (LLPC), file 32.0.31041.1004) the game crashed
-natively in amdvlk64.dll when the visibility pass ran (the lamp shadows; a look's contact rays,
-plain bounce light unaffected); in 24 runs of variant kernels it crashed with no candidate read,
-cull mask 0xff, no terminate flag and wgpu's ray-query tracking off, and ran 3 of 3 with the loop
-over the four lamp slots replaced by slot 0's body alone. Later variants on the same laptop (drivers
-26.8.1 and 26.11.2, both LLPC; 30 s runs) changed only the lamp loop's shape: it crashed in every
-loop form tried (the unchanged `for` 7 of 7, `loop`/`continuing` 3 of 3, the `for` with its exits
-folded into one condition 1 of 3); the diagnostic variant `unrolled` (a start-up rewrite of the
-kernel text behind a debug switch on a local branch: no loop, the folded body written once a slot
-in its own block) ran 18 of 18 (two rooms, the lamp shadows, the Pronounced look's contact rays,
-both together). What was varied is the lamp loop alone (its `ray_query` declared in the loop's
-body, the slot index in the cull mask and in `vis[k]`); the contact kernel (half_contact.wgsl)
-has its own `for` around ray queries (two pairs with the Pronounced look's values, rt_settings.rs
-`LOOKS`) and ran in those runs without a crash. [hypothesis] the driver's shader compiler (LLPC)
-fails on something in the lamp loop's shape; which part is not known. The kernel is therefore
-written without the lamp loop (pass.wgsl's lamp block, written once a slot by pass.rs
-`shader_text`: the same code lines as `unrolled`); a `for` or `loop` there does not come back
-without a run on that driver. This build's kernel has not run on that device yet; the refusal
-stays until it has, and comes out then.
+**The lamp part has no loop.** [observed] On a Radeon 780M (Windows, Vulkan, AMD's own driver
+26.8.1 (LLPC), file 32.0.31041.1004) the game crashed natively in amdvlk64.dll when the visibility
+pass ran (the lamp shadows; a look's contact rays, plain bounce light unaffected); in 24 runs of
+variant kernels it crashed with no candidate read, cull mask 0xff, no terminate flag and wgpu's
+ray-query tracking off, and ran 3 of 3 with the loop over the four lamp slots replaced by slot 0's
+body alone. Later variants on the same laptop (drivers 26.8.1 and 26.11.2, both LLPC; 30 s runs)
+changed only the lamp loop's shape: it crashed in every loop form tried (the unchanged `for` 7 of
+7, `loop`/`continuing` 3 of 3, the `for` with its exits folded into one condition 1 of 3); the
+diagnostic variant `unrolled` (a start-up rewrite of the kernel text behind a debug switch on a
+local branch: no loop, the folded body written once a slot in its own block) ran 18 of 18 (two
+rooms, the lamp shadows, the Pronounced look's contact rays, both together). What was varied is
+the lamp loop alone (its `ray_query` declared in the loop's body, the slot index in the cull mask
+and in `vis[k]`); the contact kernel (half_contact.wgsl) has its own `for` around ray queries (two
+pairs with the Pronounced look's values, rt_settings.rs `LOOKS`) and ran in those runs without a
+crash. [hypothesis] the driver's shader compiler (LLPC) fails on something in the lamp loop's
+shape; which part is not known. The kernel is therefore written without the lamp loop (pass.wgsl's
+lamp block, written once a slot by pass.rs `shader_text`: the same code lines as `unrolled`).
+[observed] This kernel's own text (no debug rewrite) then ran 14 of 14 runs of 30 s on that device
+(driver 26.11.2) with no crash and no device loss, the pass tracing in each: the Prospector Saloon
+with the lamp shadows row 6, the saloon with the Pronounced look 3, Doc Mitchell's house with the
+lamp shadows row 3, the saloon with both rows 2. On an NVIDIA RTX 5070 Ti, stills with the loop
+kernel and this one were identical pixel for pixel in four views (the lamp shadows and the
+Pronounced look, two rooms). For a time during this work the RT effects were refused on AMD's own
+Vulkan driver; the refusal was removed once this kernel ran there. A `for` or `loop` must not come
+back in the lamp part without a run on that driver. Not known: how it does on other AMD GPUs, on other versions of
+that driver (this kernel did not run on 26.8.1, the driver of the first crash) and on AMD's other
+Vulkan drivers (AMDGPU-PRO, AMDVLK): only one AMD device (a Radeon 780M) was run.
 
 **Persisted pipeline recipes.** A recipe with an acceleration structure in a layout, or a stage def
 beginning `NVF_RT_` (bevy_render `RAY_QUERY_DEF_PREFIX`), needs ray queries
@@ -157,8 +155,8 @@ The aid's arm `NVF_PLAY_DEBUG_RT_SHADOWS=hard` (with the bounce light's kept roo
   (0.5 unit plus 0.002 a unit of view distance); for each slotted lamp that reaches it, is not
   clearly behind it (conservative: a lamp only turned away by more than a quarter is left lit, the
   depth's normal not being the shading normal) and holds it in its cone (one block a slot, written
-  four times by pass.rs `shader_text`, no loop over the slots: "A driver not trusted with the
-  pass"), one ray toward the lamp,
+  four times by pass.rs `shader_text`, no loop over the slots: "The lamp part has no loop"), one
+  ray toward the lamp,
   ended 8 units short of it (half its length at most) so that the lamp's own fixture does not
   shadow it. Hard: the first accepted hit ends the ray; candidates of the alpha-tested geometry are
   held against their material's cutoff from the room's own alpha (vertex alpha times the colour
@@ -438,8 +436,7 @@ Doc's house and the Saloon (counted in the structure's line).
 ## What the main session measures (S1a, S1b)
 
 - Smoke: `rt-shadows-off`, `rt-shadows-plumb`, `rt-shadows-spike`, `rt-shadows-refused-rays`,
-  `rt-shadows-refused-limit`, `rt-shadows-refused-driver`, `rt-shadows-refused-room`,
-  `rt-shadows-travel` (tools/smoke/scenarios.toml).
+  `rt-shadows-refused-limit`, `rt-shadows-refused-room`, `rt-shadows-travel` (tools/smoke/scenarios.toml).
 - Warm restart with the pipeline list on (`NVF_PIPELINE_MANIFEST=1`): a spike run, then a spike
   run again (the complete summary of its RT recipes after the admission: at least one replayed,
   none failed or given up; no failure in the list; no validation error), then a run without the aid (the `held back` line, no
@@ -483,8 +480,8 @@ is set (`rt_shadows.rs` `arm`), so every scenario with it runs as before. Withou
 - F6 (and F7, F8, the debug line) exist only in a build with the aids.
 
 The device's refusal of the RT bindings greys the lamp shadows row for the run (no ray queries,
-a limit short, or a driver not trusted with the pass); the look's row greys only with the bounce
-light's refusal (its fit still acts without the contact rays). A refusal greys a row only while it is off (a look: Faithful,
+or a limit short); the look's row greys only with the bounce light's refusal (its fit still acts
+without the contact rays). A refusal greys a row only while it is off (a look: Faithful,
 `rt_settings::refused_status`): a greyed row takes no edit, so a row stored on would stay on,
 refused at every start, with no way to turn it off in the game. While on it stays live and its
 note says the refusal (`refused_note`, "No ray tracing on this GPU, so this does nothing. It can

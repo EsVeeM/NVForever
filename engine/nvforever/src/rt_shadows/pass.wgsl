@@ -265,11 +265,13 @@ fn visibility_pass(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
             // condition 1 of 3). The diagnostic variant `unrolled` (a start-up rewrite of the kernel
             // text behind a debug switch on a local branch; the same code lines as this block written
             // once a slot) ran 18 of 18 (two rooms, the lamp shadows, the Pronounced look's contact
-            // rays, both together); this build's text has not run on that device yet. What was varied
-            // is the lamp loop alone: its `ray_query` declared in the loop's body, the slot index in
-            // the cull mask and in `vis[k]`. The contact kernel (half_contact.wgsl) has its own `for`
-            // around ray queries (`pairs` of them: 2 with the Pronounced look's values, rt_settings.rs
-            // `LOOKS`) and ran in those runs without a crash. [hypothesis] the driver's compiler fails
+            // rays, both together); then this kernel's own text ran 14 of 14 there (driver 26.11.2,
+            // runs of 30 s: the saloon with either row and both, Doc Mitchell's house with the lamp
+            // shadows). What was varied is the lamp loop alone: its `ray_query` declared in the loop's
+            // body, the slot index in the cull mask and in `vis[k]`. The contact kernel
+            // (half_contact.wgsl) has its own `for` around ray queries (`pairs` of them: 2 with the
+            // Pronounced look's values, rt_settings.rs `LOOKS`) and ran in those runs without a crash.
+            // [hypothesis] the driver's compiler fails
             // on something in the lamp loop's shape; which part is not known. A `for` or `loop` must
             // not come back here without running it on that driver.
             // pass.rs `shader_text` writes the block between the two marker lines once per slot
