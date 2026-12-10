@@ -5,7 +5,7 @@ use super::super::{made, Charge, Place, RtgiRequest};
 use super::device::word;
 use super::live::{BounceShown, RoomShown};
 use super::{debug_text, wanted_of, Mode};
-use super::visit::{ramp, Admitted, Do, Frame, Limits, Phase, Visits, Wait, GAVE_UP, SOLVED, WARM};
+use super::visit::{ramp, Admitted, Do, Frame, Limits, Phase, Stocked, Visits, Wait, GAVE_UP, SOLVED, WARM};
 use crate::rtgi_collect::worker::{Polled, Worker};
 use bevy::render::render_resource::CachedRenderPipelineId;
 use std::sync::Arc;
@@ -82,6 +82,89 @@ fn after_the_publication_only_the_screen_limits_the_wait() {
     assert_eq!(v.uncovered(ms(t0, 60_100)), Some(Do::Stock(p, "the screen came down before the volume was drawn under it".into())));
     assert_eq!(v.wait(), Wait::Nothing);
     assert!(v.uncovered(ms(t0, 60_200)).is_none());
+}
+
+/// A volume published in time whose screen comes down before its draw (the pipelines' cap): the
+/// stock light in that frame, and with the screen down the request is kept as the empty texture
+/// [`GAVE_UP`] in place of the volume, not taken away, so the view keeps its bindings and nothing is
+/// specialised again in front of the player. Both ways the screen-down stock light comes: the
+/// system after the screen looked (`uncovered`) and the next frame's look (`frame`, no screen).
+#[test]
+fn a_volume_not_drawn_before_the_screen_comes_down_keeps_an_empty_texture_bound() {
+    let (t0, p) = (Instant::now(), doc(0));
+    let published = || {
+        let mut v = visits();
+        v.frame(&at(t0, 0, Some(p)));
+        assert!(in_time(v.solved(p, ms(t0, 400))));
+        assert!(v.frame(&Frame { acked: Some((p, WARM)), ..at(t0, 16_000, Some(p)) }).is_empty(), "drawn with the warm texture alone");
+        assert_eq!((phase(&v), v.wait()), (Some(Phase::Published), Wait::Draw));
+        v
+    };
+    let why = "the screen came down before the volume was drawn under it";
+    let mut v = published();
+    assert_eq!(v.uncovered(ms(t0, 16_100)), Some(Do::Stock(p, why.into())));
+    let mut w = published();
+    assert_eq!(stock(&w.frame(&Frame { screen: false, ..at(t0, 16_100, Some(p)) })), Some(why));
+    for v in [&v, &w] {
+        let visit = v.visit().unwrap();
+        assert_eq!((visit.phase, visit.lifted), (Phase::Stock, None), "stock, and never let go at the hold");
+        assert_eq!(visit.stocked(false), Stocked::Emptied, "the screen is down: the empty texture replaces the volume");
+    }
+    // The empty texture is newer than the volume it replaces, so it is bound in its place.
+    let (solved, empty) = (Key { place: p, revision: SOLVED, solved: true }, RtgiRequest::empty(p, GAVE_UP).key());
+    assert_eq!(empty.place, p);
+    assert!(!super::super::plan::older(empty, solved) && super::super::plan::older(solved, empty));
+}
+
+/// The stock light's request by where the screen is, not by the phase that got there: under the
+/// screen (the hold passed before the room was taken, the device, the render world, a refusal) the
+/// request goes as before; with the screen down before the room was taken the warm texture stays
+/// where it was asked for and nothing is added where none was; a visit let go at the hold keeps
+/// its bindings under a later screen too.
+#[test]
+fn the_stock_lights_request_turns_on_the_screen() {
+    let (t0, p) = (Instant::now(), doc(0));
+    let stocked = |v: &Visits, screen: bool| v.visit().map(|v| v.stocked(screen));
+    // Under the screen: removed.
+    let mut v = visits();
+    let steps = v.frame(&Frame { room: false, ..at(t0, 0, Some(p)) });
+    assert_eq!(steps, [Do::Warm(p)]);
+    assert_eq!(stock(&v.frame(&Frame { room: false, ..at(t0, 1500, Some(p)) })), Some("the limit of 1.5 s passed before the room could be taken"));
+    assert_eq!(stocked(&v, true), Some(Stocked::Removed));
+    let mut v = visits();
+    assert!(stock(&v.frame(&Frame { device: Some(Err("no")), ..at(t0, 0, Some(p)) })).is_some());
+    assert_eq!(stocked(&v, true), Some(Stocked::Removed));
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    assert!(in_time(v.solved(p, ms(t0, 400))));
+    assert_eq!(stock(&v.frame(&Frame { ended: Some((p, "Refused")), ..at(t0, 500, Some(p)) })), Some("the render world: Refused"));
+    assert_eq!(stocked(&v, true), Some(Stocked::Removed), "published, but under the screen");
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    assert!(v.refused(p, ms(t0, 600), "the fit: NoReceivers").is_some());
+    assert_eq!(stocked(&v, true), Some(Stocked::Removed));
+    // The screen down before the room was taken: the warm texture (asked for) stays; unarmed, none
+    // was asked for and none is added.
+    let mut v = visits();
+    v.frame(&Frame { room: false, ..at(t0, 0, Some(p)) });
+    assert_eq!(v.uncovered(ms(t0, 100)), Some(Do::Stock(p, "the screen came down first".into())));
+    assert_eq!(stocked(&v, false), Some(Stocked::Kept));
+    let mut v = visits();
+    v.frame(&Frame { scripts: false, ..at(t0, 0, Some(p)) });
+    assert_eq!(v.uncovered(ms(t0, 100)), Some(Do::Stock(p, "the screen came down first".into())));
+    assert_eq!(stocked(&v, false), Some(Stocked::Kept));
+    // Let go at the hold: in play whatever screen is up later (as the `lifted` way always was).
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    v.frame(&at(t0, 1500, Some(p)));
+    assert_eq!(stock(&v.frame(&at(t0, 20_000, Some(p)))), Some("the give-up limit of 20 s passed while the room was being solved, after the screen lifted"));
+    assert_eq!((stocked(&v, true), stocked(&v, false)), (Some(Stocked::Kept), Some(Stocked::Kept)));
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    v.frame(&at(t0, 1500, Some(p)));
+    assert_eq!(v.solved(p, ms(t0, 3000)), Some(Admitted::Late { lifted: false }));
+    assert!(stock(&v.frame(&Frame { screen: false, ..at(t0, 23_000, Some(p)) })).is_some());
+    assert_eq!((stocked(&v, true), stocked(&v, false)), (Some(Stocked::Emptied), Some(Stocked::Emptied)));
 }
 
 /// Under the start's screen nothing is armed before the scripts are made and a save put back, nor

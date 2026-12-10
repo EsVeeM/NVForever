@@ -33,7 +33,7 @@ use nvf_rtgi::{FitOutcome, SceneLimits, MOST_THREADS};
 use nvf_rtgi_live::{enter_and_fit, Budget, EntryConfig, Poll, Tables, Timings, Waves, WgpuWaves};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use visit::{Admitted, Do, Frame, Visits, Wait, GAVE_UP, SOLVED, WARM};
+use visit::{Admitted, Do, Frame, Stocked, Visits, Wait, GAVE_UP, SOLVED, WARM};
 
 mod device;
 mod live;
@@ -298,12 +298,15 @@ fn entry(
         e.travelled = Some(*t);
     }
     let here = place(streamer.as_deref(), script.as_deref());
+    // A start's or a travel's screen up (not a cover's): what a stock light does with the request
+    // turns on it (visit.rs `Visit::stocked`).
+    let screen = loading.as_deref().is_some_and(|l| l.starting() || l.travelling());
     let before = e.visits.visit().copied();
     match e.worker.poll(here) {
-        Polled::Done(Ok(report)) => e.result(report, &mut commands),
+        Polled::Done(Ok(report)) => e.result(report, screen, &mut commands),
         Polled::Done(Err(panic)) => {
             if let Some(d) = here.and_then(|p| e.visits.refused(p, Instant::now(), format!("a panic in the worker, {panic}"))) {
-                e.conclude(&d, &mut commands);
+                e.conclude(&d, screen, &mut commands);
             }
         }
         // Another visit, a load or the exit: dropped without a word.
@@ -321,7 +324,7 @@ fn entry(
     let frame = Frame {
         now,
         here,
-        screen: loading.as_deref().is_some_and(|l| l.starting() || l.travelling()),
+        screen,
         scripts: !starting || script.as_deref().is_none_or(|s| !s.loading() && !s.pending_game_waiting()),
         loaded,
         device: capability.as_ref().map(|c| c.as_ref().map(|_| ()).map_err(String::as_str)),
@@ -349,7 +352,7 @@ fn entry(
                 match taken {
                     Err(why) => {
                         if let Some(d) = e.visits.refused(place, Instant::now(), why) {
-                            e.conclude(&d, &mut commands);
+                            e.conclude(&d, screen, &mut commands);
                         }
                     }
                     // The test aid: the same travel again while this one is solved.
@@ -363,7 +366,7 @@ fn entry(
                     Ok(()) => {}
                 }
             }
-            Do::Lit(_) | Do::Stock(..) | Do::Lifted(..) => e.conclude(&step, &mut commands),
+            Do::Lit(_) | Do::Stock(..) | Do::Lifted(..) => e.conclude(&step, screen, &mut commands),
         }
     }
     e.fade(here, now, request.as_mut());
@@ -371,14 +374,15 @@ fn entry(
 }
 
 /// After the loading screen looked: one that came down in this frame before the visit was done
-/// leaves it the stock light in the same frame, before anything of its request is drawn uncovered.
+/// leaves it the stock light in the same frame, before anything of a published volume is drawn
+/// uncovered; with the screen down the view keeps its bindings (visit.rs `Visit::stocked`).
 fn uncovered(mut commands: Commands, mut entry: ResMut<Entry>, mut loading: Option<ResMut<nvf_play::loading::Loading>>) {
     if loading.as_deref().is_some_and(|l| l.starting() || l.travelling()) {
         return;
     }
     let e = &mut *entry;
     if let Some(d) = e.visits.uncovered(Instant::now()) {
-        e.conclude(&d, &mut commands);
+        e.conclude(&d, false, &mut commands);
     }
     tell(&e.visits, loading.as_deref_mut());
 }
@@ -502,8 +506,8 @@ impl Entry {
     }
 
     /// The worker's result for the current visit: published, with the clock read just before, or the
-    /// stock light.
-    fn result(&mut self, report: Report, commands: &mut Commands) {
+    /// stock light (`screen`: a start's or a travel's screen up).
+    fn result(&mut self, report: Report, screen: bool, commands: &mut Commands) {
         let Some(place) = self.visits.visit().map(|v| v.place) else { return };
         let refused = match report.outcome {
             Ok(solved) => {
@@ -525,12 +529,14 @@ impl Entry {
             Err(why) => why,
         };
         if let Some(d) = self.visits.refused(place, Instant::now(), refused) {
-            self.conclude(&d, commands);
+            self.conclude(&d, screen, commands);
         }
     }
 
-    /// The visit's one line; the stock light drops the request (its allowance goes with the texture).
-    fn conclude(&mut self, step: &Do, commands: &mut Commands) {
+    /// The visit's one line. The stock light under the screen drops the request (its allowance goes
+    /// with the texture); with the screen down it keeps the view's bindings (visit.rs
+    /// `Visit::stocked`; `screen`: a start's or a travel's screen up).
+    fn conclude(&mut self, step: &Do, screen: bool, commands: &mut Commands) {
         let Some(v) = self.visits.visit().copied() else { return };
         let at = format!("rtgi entry: {:08X} visit {}", v.place.cell, v.place.travels);
         let since = |t: Option<Instant>| t.zip(v.armed).map(|(t, a)| ms(t.saturating_duration_since(a)));
@@ -564,18 +570,19 @@ impl Entry {
             }
             Do::Stock(_, why) => {
                 self.worker.cancel();
-                if v.lifted.is_some() {
-                    // In play the view keeps its bindings, so that nothing is specialised again in
-                    // front of the player: the warm empty texture stays (the stock light, share 0),
-                    // or, where a late volume was already published (its draw not come in time, or the
-                    // render world ended the visit: visit.rs `GAVE_UP`), another empty one replaces it.
-                    if v.published.is_some() {
-                        commands.insert_resource(RtgiRequest::empty(v.place, GAVE_UP));
-                    }
-                    self.fading = None;
-                } else {
-                    commands.remove_resource::<RtgiRequest>();
+                // Decided on whether the screen still covers the visit, whatever phase got here. Once
+                // it does not (it lifted at the hold, or came down first), the view keeps its
+                // bindings, so that nothing is specialised again in front of the player: the warm
+                // empty texture stays (the stock light, share 0), or, where a volume was already
+                // published (in time with the screen down before its draw, a late one's draw not come
+                // in time, or the render world ended a late visit: visit.rs `GAVE_UP`), another empty
+                // one replaces it. Under the screen the request goes.
+                match v.stocked(screen) {
+                    Stocked::Removed => commands.remove_resource::<RtgiRequest>(),
+                    Stocked::Emptied => commands.insert_resource(RtgiRequest::empty(v.place, GAVE_UP)),
+                    Stocked::Kept => {}
                 }
+                self.fading = None;
                 info!("{at}: refused, {why}; stock light for the visit; {way}; the screen held {held:.2} s for it");
             }
             Do::Lifted(_, why) => self.lifted_line(why),

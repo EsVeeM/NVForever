@@ -89,8 +89,20 @@ the player has control where it can be helped, the screen waits for the bounce l
   time spent before them, a cap already passed too, stays spent.
 
 When the screen comes down (that cap, its 120 s timeout) before the visit is done, the visit gets the
-stock light in the same frame, before anything of its request is drawn uncovered; a room still being
-solved then goes on late, as at the hold. A travel that
+stock light in the same frame, before anything of a published volume is drawn uncovered; a room still
+being solved then goes on late, as at the hold. [design] What the stock light does with the request
+turns on whether the screen still covers the visit, not on the phase that got there (visit.rs
+`Visit::stocked`, entry.rs `conclude`): while a start's or a travel's screen is up and the visit has
+not let it go, the request is taken away (what the view is specialised for again is waited for
+there); once the screen is down, having
+lifted at the hold or come down first, the view keeps its bindings ([Why the empty texture is bound
+first](#late-admission)): a volume published in time and not yet drawn as the screen came down gives
+way to an empty texture (revision 3, visit.rs `GAVE_UP`), so its texture and its charge go with no
+change of key bits; the warm empty texture stays where it was asked for (share 0, the stock light),
+and nothing is added where none was. [hypothesis] Before this, that case took the request away with
+the screen down, so the view lost its bindings in play and the room's pipelines were specialised
+again in front of the player; not measured (a log of the pipelines asked after such a screen would
+show it). A travel that
 replaces one that was settling under the same screen opens 5b's first-bind latch again for its own
 destination. Test aids: `NVF_PLAY_DEBUG_RTGI_ENTRY_LIMIT` (seconds) forces the hold,
 `NVF_PLAY_DEBUG_RTGI_ENTRY_GIVE_UP` (seconds) the give-up limit,
@@ -157,7 +169,8 @@ on the machine Doc Mitchell's house ran out of it in two runs and the Prospector
   texture bound in play so that the view keeps its bindings (another one, revision 3, where a late
   volume was already published: its draw not come in time; where the render world ended the visit it
   takes the bindings away itself and revision 3 only stands in for the volume), never a removal in
-  front of the player.
+  front of the player; so does any refusal once the screen is down ([The hold and its
+  limit](#the-hold-and-its-limit)).
 - **Leaving** (a travel, a load, the exit) while late cancels the worker and drops its result as in
   time: its reservations on the budget go as the worker returns, a kept room is given up by the render
   world, the request is taken away with the visit. Every result, word and texture is keyed by the
@@ -185,7 +198,9 @@ past 32 MiB, asked on the worker against the device's limits before it is made, 
 admission asks them, or an error its making and filling left in their error scope); the render
 world (the hook, its admission of the texture, a pipeline that failed); the hold, where the room could
 not be taken before it; the give-up limit; a late volume's first draw not coming within that limit's
-length of its publication; the screen coming down before the room was taken. A device lost or out of memory goes the game's own way.
+length of its publication; the screen coming down before the room was taken, or before a volume
+published in time was drawn under it (the view keeps its bindings, an empty texture in the volume's
+place: [The hold and its limit](#the-hold-and-its-limit)). A device lost or out of memory goes the game's own way.
 
 ## What the player sees
 
