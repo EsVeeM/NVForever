@@ -31,7 +31,7 @@ In the original:
    `prid 104C6D`, then `GetDisabled`. Same for Joe Cobb (`prid 104C68`).
 2. Talk to Sunny, take the shooting lesson, then say yes to the campfire and do not bring the
    ingredients. Back at the saloon: is Trudy there (`GetDisabled`)?
-3. Decline Sunny at the first choice after the bottles ("Suit yourself"). Does she go on to the
+3. Decline Sunny at the first choice after the bottles (response 0x0010A1E2). Does she go on to the
    "do me a favor. Trudy …" line, and is Trudy enabled in the saloon straight after?
 4. With Trudy enabled, enter the saloon at 23:00 (`set GameHour to 23`, then wait an hour).
    Where is she (`prid 104C6D`, `GetPos x`/`y`, the cell she is in)?
