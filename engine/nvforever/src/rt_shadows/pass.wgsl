@@ -22,6 +22,7 @@ const FACE: u32 = 21u;
 const MATERIAL_WORDS: u32 = 17u;
 const NONE: u32 = 0xffffffffu;
 const UV_ZERO: u32 = 0x80000000u;
+// The slots: choose.rs `K`, the times pass.rs writes the lamp block (tests.rs holds the two equal).
 const K: u32 = 4u;
 // effects.rs `HOUSING_BIT`, `MASK_SLOT` and light_shadows.rs `FIXTURE_MARGIN` (ALC's per-lamp rule).
 const HOUSING_BIT: u32 = 8388608u;
@@ -257,67 +258,72 @@ fn visibility_pass(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
             // HALF:     contact = half_contact(world, n, params.origin.w);
             // HALF: }
             let origin = world + n * (0.5 + dist * params.eye.w);
-            for (var k = 0u; k < K; k = k + 1u) {
+            // The lamps, one block a slot and no loop over them [observed]: on a Radeon 780M under AMD's
+            // own Vulkan driver (26.8.1 and 26.11.2, LLPC) the game crashed natively in amdvlk64.dll
+            // whenever this part was a loop around the ray query: as `for` with four `continue`s (7 of 7
+            // runs and more before), as `loop { } continuing { }` (3 of 3), as `for` with the
+            // `continue`s folded into one condition (1 of 3); with this block written once a slot it
+            // ran 18 of 18 (two rooms, the lamp shadows, a look's contact rays, both together).
+            // [hypothesis] the driver's shader compiler fails on a loop around the ray query. A `for` or
+            // `loop` must not come back here without running it on that driver.
+            // pass.rs `shader_text` writes the block between the two marker lines once per slot
+            // (`choose::K` of them), its `k` made the slot's own; the file as it stands is slot 0's alone.
+            // LAMP_SLOTS_BEGIN
+            {
+                let k = 0u;
                 let lamp = params.lamps[2u * k];
                 let cone = params.lamps[2u * k + 1u];
-                if lamp.w <= 0.0 {
-                    continue;
-                }
                 let to = lamp.xyz - origin;
                 let len = length(to);
-                if len >= lamp.w || len < 1e-3 {
-                    continue;
-                }
-                let dir = to / len;
-                // Conservative: only a surface clearly turned away is left lit (the lamp's own N.L
-                // takes it away there).
-                if ok && dot(n, dir) < -0.25 {
-                    continue;
-                }
-                if cone.w > -1.5 && dot(-dir, cone.xyz) < cone.w {
-                    continue;
-                }
-                let end = max(len - min(f32(params.room.w), 0.5 * len), 0.0);
-                var rq: ray_query;
-                // The slot's own bit beside the shadow rays' mask: a movable that is a housing of this
-                // slot's lamp carries the other slots' bits alone (effects.rs `mask_of`).
-                rayQueryInitialize(&rq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, params.origin.z | (MASK_SLOT << k), 0.0, end, origin, dir));
-                rays += 1u;
-                while rayQueryProceed(&rq) {
-                    let c = rayQueryGetCandidateIntersection(&rq);
-                    if c.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
-                        // The static copy with housings: its geometries' count first, their firsts,
-                        // then each geometry's housing (none: 0xffffffff). A housing's primitives are
-                        // all candidates: passed by a ray toward the lamp it sits at, met by any other.
-                        let seg = c.instance_custom_data & (HOUSING_BIT - 1u);
-                        var first = 0u;
-                        var keep = true;
-                        if (c.instance_custom_data & HOUSING_BIT) != 0u {
-                            let count = firsts[seg];
-                            first = firsts[seg + 1u + c.geometry_index];
-                            let h = firsts[seg + 1u + count + c.geometry_index];
-                            if h != NONE {
-                                keep = housing_gap(h, lamp.xyz) > HOUSING_MARGIN;
-                                housing_candidates += 1u;
+                // The condition holds only where len >= 1e-3: every ray cast has `to / len`. (Where the
+                // reach or the length is NaN no ray is cast here; the old loop's `continue`s cast one.)
+                let dir = to / max(len, 1e-3);
+                // In reach, not too near; conservative: only a surface clearly turned away is left lit
+                // (the lamp's own N.L takes it away there); in the spot's cone.
+                if lamp.w > 0.0 && len < lamp.w && len >= 1e-3 && !(ok && dot(n, dir) < -0.25) && !(cone.w > -1.5 && dot(-dir, cone.xyz) < cone.w) {
+                    let end = max(len - min(f32(params.room.w), 0.5 * len), 0.0);
+                    var rq: ray_query;
+                    // The slot's own bit beside the shadow rays' mask: a movable that is a housing of
+                    // this slot's lamp carries the other slots' bits alone (effects.rs `mask_of`).
+                    rayQueryInitialize(&rq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, params.origin.z | (MASK_SLOT << k), 0.0, end, origin, dir));
+                    rays += 1u;
+                    while rayQueryProceed(&rq) {
+                        let c = rayQueryGetCandidateIntersection(&rq);
+                        if c.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
+                            // The static copy with housings: its geometries' count first, their firsts,
+                            // then each geometry's housing (none: 0xffffffff). A housing's primitives are
+                            // all candidates: passed by a ray toward the lamp it sits at, met by any other.
+                            let seg = c.instance_custom_data & (HOUSING_BIT - 1u);
+                            var first = 0u;
+                            var keep = true;
+                            if (c.instance_custom_data & HOUSING_BIT) != 0u {
+                                let count = firsts[seg];
+                                first = firsts[seg + 1u + c.geometry_index];
+                                let h = firsts[seg + 1u + count + c.geometry_index];
+                                if h != NONE {
+                                    keep = housing_gap(h, lamp.xyz) > HOUSING_MARGIN;
+                                    housing_candidates += 1u;
+                                } else {
+                                    candidates += 1u;
+                                }
                             } else {
+                                first = firsts[seg + c.geometry_index];
                                 candidates += 1u;
                             }
-                        } else {
-                            first = firsts[seg + c.geometry_index];
-                            candidates += 1u;
-                        }
-                        if keep {
-                            let tri = first + c.primitive_index;
-                            if tri < params.room.x || solid(tri, c.barycentrics) {
-                                rayQueryConfirmIntersection(&rq);
+                            if keep {
+                                let tri = first + c.primitive_index;
+                                if tri < params.room.x || solid(tri, c.barycentrics) {
+                                    rayQueryConfirmIntersection(&rq);
+                                }
                             }
                         }
                     }
-                }
-                if rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE {
-                    vis[k] = 0.0;
+                    if rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE {
+                        vis[k] = 0.0;
+                    }
                 }
             }
+            // LAMP_SLOTS_END
         }
         textureStore(visibility, vec2<i32>(id.xy), vis);
         textureStore(distances, vec2<i32>(id.xy), vec4<f32>(dist, 0.0, 0.0, 0.0));

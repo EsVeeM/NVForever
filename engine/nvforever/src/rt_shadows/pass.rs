@@ -144,9 +144,40 @@ pub(crate) struct PassPipeline {
     pub(crate) pipeline: wgpu::ComputePipeline,
 }
 
-/// The shader's text for a kind of depth.
+/// The comment lines around pass.wgsl's lamp block, and the block's slot line [design]: the block is
+/// held once (slot 0's) and written once per slot by [`lamp_slots`], with no loop around it (pass.wgsl
+/// says why: a loop around the ray query crashed AMD's own Vulkan driver).
+pub(crate) const SLOTS_BEGIN: &str = "// LAMP_SLOTS_BEGIN";
+pub(crate) const SLOTS_END: &str = "// LAMP_SLOTS_END";
+const SLOT_LINE: &str = "let k = 0u;";
+
+/// The start of the line holding byte `at` of `text`.
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+/// `text` (pass.wgsl) with its lamp block, the lines between [`SLOTS_BEGIN`] and [`SLOTS_END`],
+/// written once per slot, each with its slot's `let k = <slot>u;`; the marker lines kept. Panics
+/// where a marker or the block's slot line is not there exactly once: a kernel without its lamps is
+/// never made (tests.rs holds the file to it).
+fn lamp_slots(text: &str) -> String {
+    let once = |what: &str| {
+        assert_eq!(text.matches(what).count(), 1, "pass.wgsl: `{what}` not there exactly once");
+        text.find(what).unwrap_or_default()
+    };
+    let (begin, end) = (once(SLOTS_BEGIN), once(SLOTS_END));
+    let from = text[begin..].find('\n').map_or(text.len(), |i| begin + i + 1);
+    let to = line_start(text, end);
+    assert!(from < to, "pass.wgsl: no lamp block between `{SLOTS_BEGIN}` and `{SLOTS_END}`");
+    let block = &text[from..to];
+    assert_eq!(block.matches(SLOT_LINE).count(), 1, "pass.wgsl: the lamp block's `{SLOT_LINE}` not there exactly once");
+    let slots: String = (0..K).map(|k| block.replace(SLOT_LINE, &format!("let k = {k}u;"))).collect();
+    format!("{}{slots}{}", &text[..from], &text[to..])
+}
+
+/// The shader's text for a kind of depth: pass.wgsl with its lamp block written once per slot.
 pub(crate) fn shader_text(multisampled: bool) -> String {
-    SHADER.replace("DEPTH_TEXTURE", if multisampled { "texture_depth_multisampled_2d" } else { "texture_depth_2d" })
+    lamp_slots(SHADER).replace("DEPTH_TEXTURE", if multisampled { "texture_depth_multisampled_2d" } else { "texture_depth_2d" })
 }
 
 /// The optional kernel adds contact in depth G and uses the spare fourth counter.

@@ -616,6 +616,47 @@ mod hard {
         }
     }
 
+    /// The real kernel's lamps, as the device was seen to run them [observed: on a Radeon 780M under
+    /// AMD's own Vulkan driver a loop around the ray query crashed, this form ran 18 of 18]: pass.wgsl's
+    /// one block written once a slot, no `for` or `loop` around it, no `continue`; each slot its own
+    /// `k`, query, candidate loop and channel write; valid for either depth, plain and with contact.
+    #[test]
+    fn the_kernel_writes_its_lamp_block_once_a_slot_with_no_loop() {
+        use super::super::choose::K;
+        use super::super::pass::{SLOTS_BEGIN, SLOTS_END};
+        use wgpu::naga;
+        let file = include_str!("pass.wgsl");
+        assert!(file.contains(&format!("const K: u32 = {K}u;")), "pass.wgsl's K is choose::K");
+        assert_eq!((file.matches(SLOTS_BEGIN).count(), file.matches(SLOTS_END).count()), (1, 1), "the lamp block's markers");
+        assert_eq!(file.matches("rayQueryInitialize").count(), 1, "the block held once in the file");
+        let count = |t: &str, what: &str| t.matches(what).count();
+        let lines = |t: &str| t.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+        for multisampled in [true, false] {
+            for source in [shader_text(multisampled), half_shader_text(multisampled)] {
+                let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default() | naga::valid::Capabilities::RAY_QUERY)
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                let lamps = &source[source.find(SLOTS_BEGIN).expect("the begin marker")..source.find(SLOTS_END).expect("the end marker")];
+                assert!(!lamps.contains("for (") && !lamps.contains("loop {") && !lamps.contains("continuing {"), "no loop around the lamps");
+                assert_eq!(count(lamps, "continue;"), 0);
+                assert_eq!(count(lamps, "rayQueryInitialize"), K, "one query a slot");
+                assert!((0..K).all(|k| count(lamps, &format!("let k = {k}u;")) == 1), "one block a slot");
+                assert_eq!(count(lamps, "let k = "), K);
+                assert_eq!(count(lamps, "vis[k] = 0.0;"), K, "each slot's own channel");
+                assert_eq!(count(lamps, "rays += 1u;"), K);
+                assert_eq!(count(lamps, "rayQueryGetCandidateIntersection"), K);
+                // The candidate loop, whole and the same in each slot (the file's own lines).
+                let candidates = lines(&file[file.find("while rayQueryProceed(&rq) {").unwrap()..file.find("if rayQueryGetCommittedIntersection(&rq)").unwrap()]);
+                assert_eq!(lines(lamps).matches(&candidates).count(), K, "the candidate loop once a slot");
+                // The direct kernel's queries are the lamps' alone (the contact's own beside them).
+                let outside = source.replacen(lamps, "", 1);
+                assert_eq!(count(&outside, "rayQueryInitialize") > 0, source.contains("fn half_contact("), "no lamp query outside the block");
+                assert!(!source.contains("for (var k"), "no loop over the slots anywhere");
+            }
+        }
+    }
+
     #[test]
     fn a_jittered_projection_is_inverted_as_the_prepass_drew_with_it() {
         // Bevy jitters clip_from_view (TemporalJitter::jitter_projection: a sub-pixel offset in its

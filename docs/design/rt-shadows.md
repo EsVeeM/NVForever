@@ -105,9 +105,16 @@ compiles with LLPC too, but only what was seen is refused).
 natively in amdvlk64.dll when the visibility pass ran (the lamp shadows; a look's contact rays,
 plain bounce light unaffected); in 24 runs of variant kernels it crashed with no candidate read,
 cull mask 0xff, no terminate flag and wgpu's ray-query tracking off, and ran 3 of 3 with the loop
-over the four lamp slots replaced by slot 0's body alone. [hypothesis] the driver's shader compiler
-(LLPC) miscompiles the lamp loop's shape. The cause is not pinned; the refusal comes out once the
-pass runs on that driver.
+over the four lamp slots replaced by slot 0's body alone. Later variants on the same laptop (drivers
+26.8.1 and 26.11.2, both LLPC; 30 s runs), changing only the loop's shape: the kernel as it was
+crashed 7 of 7; the same body as `loop { } continuing { }` 3 of 3; the `for` kept with its four
+`continue`s folded into one condition 1 of 3; no loop at all, the folded body written once a slot
+in its own block, ran 18 of 18 (two rooms, the lamp shadows, the Pronounced look's contact rays,
+both together). [hypothesis] the driver's shader compiler (LLPC) fails on a loop around the ray
+query. The kernel is therefore written without the loop (pass.wgsl's lamp block, written once a
+slot by pass.rs `shader_text`); a `for` or `loop` there does not come back without a run on that
+driver. The cause is not pinned; the refusal stays until this kernel has run on the device, and
+comes out then.
 
 **Persisted pipeline recipes.** A recipe with an acceleration structure in a layout, or a stage def
 beginning `NVF_RT_` (bevy_render `RAY_QUERY_DEF_PREFIX`), needs ray queries
@@ -144,7 +151,9 @@ The aid's arm `NVF_PLAY_DEBUG_RT_SHADOWS=hard` (with the bounce light's kept roo
   silhouette), the origin lifted along it
   (0.5 unit plus 0.002 a unit of view distance); for each slotted lamp that reaches it, is not
   clearly behind it (conservative: a lamp only turned away by more than a quarter is left lit, the
-  depth's normal not being the shading normal) and holds it in its cone, one ray toward the lamp,
+  depth's normal not being the shading normal) and holds it in its cone (one block a slot, written
+  four times by pass.rs `shader_text`, no loop over the slots: "A driver not trusted with the
+  pass"), one ray toward the lamp,
   ended 8 units short of it (half its length at most) so that the lamp's own fixture does not
   shadow it. Hard: the first accepted hit ends the ray; candidates of the alpha-tested geometry are
   held against their material's cutoff from the room's own alpha (vertex alpha times the colour

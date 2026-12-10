@@ -128,6 +128,8 @@ fn without_the_def_the_hooked_text_composes_to_the_text_without_the_hook() {
 
 #[test]
 fn the_visibility_pass_validates_with_ray_queries_for_either_depth() {
+    // The file as it stands: its lamp block for slot 0 alone. The game writes the block once per slot
+    // (nvforever rt_shadows/pass.rs `shader_text`); that text is validated in rt_shadows/tests.rs.
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("nvforever/src/rt_shadows/pass.wgsl");
     let source = std::fs::read_to_string(path).expect("the pass");
     for depth in ["texture_depth_2d", "texture_depth_multisampled_2d"] {
