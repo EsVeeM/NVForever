@@ -470,6 +470,11 @@ impl Game<'_> {
         Some((damage, d.attack_reach.map(f64::from)))
     }
 
+    /// The actors that died in play since the last call ([`Game::deaths`]).
+    pub fn take_deaths(&mut self) -> Vec<FormId> {
+        std::mem::take(&mut self.deaths)
+    }
+
     /// Run the ITR health-loss hooks before committing a positive amount of damage.
     pub(crate) fn itr_health_damage(&mut self, target: FormId, source: Option<FormId>, amount: f64) -> f64 {
         const EVENT: &str = "ITR:OnPreHealthDamage";
@@ -610,6 +615,7 @@ impl Game<'_> {
         e.died_day = day;
         e.killer = killer;
         e.killing_hit = fatal;
+        self.deaths.push(r);
         // A dead actor immediately stops detecting on the same tick
         // [observed: w4g_05_isactordetected_and_setclass_invalid].
         self.detection.forget_detector(r);

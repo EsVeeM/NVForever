@@ -31,6 +31,11 @@
 //!   its own game's at once and a request to the host ([`Loose::Took`]); the host's world
 //!   decides who was first, and a guest that was not gives the item back
 //!   ([`Loose::Refused`]), so nothing is doubled. The host's save keeps them.
+//! - **An NPC's death drop is the host's [design].** The weapon a dying NPC drops is made
+//!   once, in the host's world, marked as a shared drop (`World::drop_death_weapon`), so it
+//!   goes to the guests like a player's and one pickup takes it for everyone; a guest's
+//!   game makes none of its own (`nvf_play::coop_downed::CoopSeat`). No player's actor,
+//!   stand-in or puppet, drops a weapon in any game.
 //! - **The host checks the guests [design].** A guest's carry, drop and pickup and its
 //!   digest's resends are checked against the host's world first (`super::checks`): a
 //!   carry of a loaded loose object in the guest's space, a step at a time; a drop in
@@ -1994,6 +1999,60 @@ mod tests {
         sim.world.get(FormId(rf)).unwrap().pos = [3.0, 0.0, 0.0];
         assert!(!followed_place(&heard, &sim, &place(10.0)), "moved here since: a correction");
         assert!(!followed_place(&heard, &sim, &Change { reference: rf, value: Value::Open(true) }), "only places");
+    }
+
+    /// A weapon the host's NPC dropped as it died (`World::drop_death_weapon`, marked as
+    /// shared in a host's world) goes to a guest once, whole, at the host's place; the guest
+    /// makes it there as the same reference and it lies at the host's z, not at chest
+    /// height of its own. A pickup anywhere is the host world's `deleted`, which goes to
+    /// the guest too, so it is gone for everyone. An unshared one (a game's own) never goes.
+    #[test]
+    fn a_hosts_death_drop_reaches_a_guest_once_and_a_pickup_takes_it_for_all() {
+        use fnv_sim::forms::{ArmorClass, BaseData, BaseForm, Item, ItemKind};
+        let mut forms = fnv_sim::forms::FormStore::default();
+        let base = FormId(0x0001_3DEA);
+        let item = Item {
+            kind: ItemKind::Weapon, value: None, money: None, weight: None, slots: None, projectile: None, health: None, non_playable: false, cant_drop: false,
+            armor_class: ArmorClass::Light, power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false,
+            not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None,
+        };
+        forms.bases.insert(base, BaseForm { id: base, sig: *b"WEAP", edid: None, name: None, script: None, prompt: None, voice_filter: false, data: BaseData::Item(item) });
+        forms.sigs.insert(base, *b"WEAP");
+        let forms = Box::leak(Box::new(forms));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let make = || nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
+        let (mut host, mut guest) = (make(), make());
+        let (lying, ours) = (FormId(0xFF00_0001), FormId(0xFF00_0002));
+        // Dropped from a corpse's hand at chest height, settled on the floor at z 12.
+        host.world.place_as(lying, base, None, [100.0, 50.0, 12.0], [0.0; 3]).unwrap();
+        host.world.get(lying).unwrap().player_drop = true;
+        host.world.place_as(ours, base, None, [0.0; 3], [0.0; 3]).unwrap();
+        let values = |sim: &nvf_play::sim::SimState, rf: FormId| world_values(&sim.world, rf);
+        assert!(values(&host, ours).unwrap().iter().all(|v| !matches!(v, Value::Item { .. })), "an unshared drop is the game's own: it never goes");
+        let mut shadow = Shadow::default();
+        let area = [lying, ours];
+        let sent = guest_changes(&mut shadow, &area, &BTreeSet::new(), |rf| values(&host, rf), |_, _| false);
+        let items: Vec<&Change> = sent.iter().filter(|c| matches!(c.value, Value::Item { .. })).collect();
+        assert_eq!(items.len(), 1, "once");
+        assert_eq!(items[0].reference, lying.0);
+        assert!(guest_changes(&mut shadow, &area, &BTreeSet::new(), |rf| values(&host, rf), |_, _| false).is_empty(), "and not again while it lies still");
+        // The guest's game receives it.
+        let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        let mut slow = HashMap::new();
+        for c in &sent {
+            super::apply(&mut guest, &mut slow, c, None, &mut commands);
+        }
+        let there = guest.world.peek(lying).expect("made on the guest as the same reference");
+        assert_eq!((there.base, there.pos, there.player_drop, there.deleted()), (base, [100.0, 50.0, 12.0], true, false), "resting at the host's spot, shared");
+        assert!(guest.world.peek(ours).is_none(), "the unshared one is not on the guest");
+        // Someone takes it: the host's world has it deleted, and the guest hears so.
+        host.world.set_deleted(lying, true).unwrap();
+        let sent = guest_changes(&mut shadow, &area, &BTreeSet::new(), |rf| values(&host, rf), |_, _| false);
+        for c in &sent {
+            super::apply(&mut guest, &mut slow, c, None, &mut commands);
+        }
+        assert!(guest.world.peek(lying).is_some_and(|s| s.deleted()), "gone for the guest too");
     }
 
     /// The snapshot lag over a host started again: its clock counts from zero, so without

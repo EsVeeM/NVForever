@@ -374,6 +374,27 @@ fn the_undo_keeps_a_claimers_uniques_and_takes_the_rest() {
     assert_eq!(g.coop_story.items.len(), 2);
 }
 
+/// A claimed stage replayed in the character's own world gives the player no item again,
+/// whichever function the stage's script gives it with: the guest took it live, and its
+/// own save kept it [design: coop-shared-progress.md §3.5].
+#[test]
+fn a_replayed_stage_gives_the_player_no_item_again() {
+    let f = fixture();
+    // The stage as its own game plays it: both items, one by each function.
+    let mut own = game(&f);
+    own.set_stage(FormId(QB), 10);
+    assert_eq!((carried(&own, SHARED), carried(&own, PLACED)), (1, 1), "AddItem and AddItemHealthPercent each give theirs");
+    // The same stage replayed from the claim ledger: neither.
+    let mut r = game(&f);
+    claim(&mut r, QB, 10);
+    let lines = r.replay_claims();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(r.quests.get(&FormId(QB)).is_some_and(|q| q.stages_done.contains(&10)), "the stage is replayed");
+    assert_eq!(carried(&r, SHARED), 0, "AddItem to the player is muted in a replay");
+    assert_eq!(carried(&r, PLACED), 0, "AddItemHealthPercent to the player is muted in a replay");
+    assert!(!r.coop_replaying);
+}
+
 /// Companion perks are the host's alone [design: only the host]: a
 /// guest's game never gives one, claimed quest or not, and its own save never keeps one.
 #[test]

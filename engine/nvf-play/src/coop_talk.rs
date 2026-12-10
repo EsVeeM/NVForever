@@ -116,7 +116,7 @@ fn world_ends_talk(g: &Game, loading: bool, apart: Option<f32>, began: f32) -> O
 }
 
 #[allow(clippy::too_many_arguments)]
-fn share(
+pub(crate) fn share(
     time: Res<Time<Real>>,
     mut script: Option<ResMut<ScriptState>>,
     mut tables: Option<ResMut<Tables>>,

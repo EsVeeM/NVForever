@@ -99,6 +99,20 @@ pub struct SmallState {
     /// setter returning `1` (leaving unmodded sessions unchanged) are [design]
     /// (NVForever's own session-only shim; #6753).
     pub smooth_ironsights_values: HashMap<i32, f64>,
+    /// Session-only in-memory shims for New Vegas Reloaded settings
+    /// (`NVRGetSetting`, `NVRSetSetting`, `NVRSetSettingS`), keyed by lower-cased
+    /// `(section, key)`. All three names and their `section key [value]` arguments are
+    /// [observed: read from `SCTX` (script source text) of `Cartographer.esp` `SCPT`
+    /// `CRTNVRSwapper` (`0x0100A533`) in Cartographer v1.2.1 (Nexus Mods `#88451`,
+    /// <https://www.nexusmods.com/newvegas/mods/88451>) via
+    /// `fnvtool esm decode --schema schemas/fnv --edid CRTNVRSwapper Cartographer.esp`;
+    /// no script lines copied and New Vegas Reloaded's DLL and source were not
+    /// consulted]. Session-only in-memory storage, `0.0` / `""` defaults when unset,
+    /// and setters returning `1` (with `IsPluginInstalled "NewVegasReloaded"` and
+    /// `GetCommandOpcode` staying `0`) are [design] (NVForever's own fallback shim,
+    /// not claiming NVR parity; #6754).
+    pub nvr_float_settings: HashMap<(String, String), f64>,
+    pub nvr_string_settings: HashMap<(String, String), String>,
     /// SetFOVRatio's `current fov` and `strength`, for the engine's aiming field of view
     /// (follow-up: the engine does not read it yet).
     pub fov_ratio: Option<(f64, f64)>,
@@ -991,6 +1005,50 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             };
             g.small.smooth_ironsights_values.insert(idx, val);
             yes(true)
+        }
+        // ---- New Vegas Reloaded settings shims ----
+        // `NVRGetSetting`, `NVRSetSetting`, and `NVRSetSettingS` names and their
+        // `section key [value]` arguments are [observed: read from `SCTX` (script
+        // source text) of `Cartographer.esp` `SCPT` `CRTNVRSwapper` (`0x0100A533`) in
+        // Cartographer v1.2.1 (Nexus Mods `#88451`,
+        // <https://www.nexusmods.com/newvegas/mods/88451>) via
+        // `fnvtool esm decode --schema schemas/fnv --edid CRTNVRSwapper Cartographer.esp`;
+        // no script lines copied and New Vegas Reloaded's DLL and source were
+        // not consulted]. Session-only in-memory storage, `0.0` / `""` defaults when
+        // unset, and setters returning `1` (with `IsPluginInstalled "NewVegasReloaded"`
+        // and `GetCommandOpcode` staying `0`) are [design] (NVForever's own fallback
+        // shim, not claiming NVR parity; #6754).
+        "nvrgetsetting" => {
+            let section = text(args, 0).to_ascii_lowercase();
+            let key = text(args, 1).to_ascii_lowercase();
+            XVal::Num(g.small.nvr_float_settings.get(&(section, key)).copied().unwrap_or(0.0))
+        }
+        "nvrsetsetting" => {
+            let section = text(args, 0).to_ascii_lowercase();
+            let key = text(args, 1).to_ascii_lowercase();
+            if section.is_empty() || key.is_empty() {
+                zero
+            } else {
+                let Some(val) = args
+                    .get(2)
+                    .and_then(|v| v.num().ok())
+                    .filter(|x| x.is_finite())
+                else {
+                    return Some(Ok(zero));
+                };
+                g.small.nvr_float_settings.insert((section, key), val);
+                yes(true)
+            }
+        }
+        "nvrsetsettings" => {
+            let section = text(args, 0).to_ascii_lowercase();
+            let key = text(args, 1).to_ascii_lowercase();
+            if section.is_empty() || key.is_empty() {
+                zero
+            } else {
+                g.small.nvr_string_settings.insert((section, key), text(args, 2));
+                yes(true)
+            }
         }
         _ => return None,
     };

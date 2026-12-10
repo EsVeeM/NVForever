@@ -1499,10 +1499,9 @@ fn warm_cell_textures(warmer: nvf_assets::TextureWarmer, lo: &'static LoadOrder<
         return None;
     }
     Some(nvf_assets::read_pool::read_pool().spawn(async move {
-        let normals = warm_terrain_normals();
         for (diffuse, normal) in &land {
             warmer.colour(diffuse);
-            if let Some(n) = normal.as_deref().filter(|_| normals) {
+            if let Some(n) = normal.as_deref() {
                 warmer.normal(n);
             }
             warmer.terrain_heights(diffuse);
@@ -1514,19 +1513,6 @@ fn warm_cell_textures(warmer: nvf_assets::TextureWarmer, lo: &'static LoadOrder<
         }
         POOL_CELL_WORK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }))
-}
-
-/// Whether the landscape's normal maps are loaded as [`nvf_assets::TextureWarmer::normal`]
-/// decodes them: not under the Metal prototype, which loads its own terrain copy.
-fn warm_terrain_normals() -> bool {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        !nvf_assets::texture::terrain_bc1_prototype()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    {
-        true
-    }
 }
 
 /// The distinct models (path, alternate textures) and placed-water (`PWAT`) water types the
@@ -2923,6 +2909,7 @@ pub fn spawn_model(
         }
         // [design] Census while the blend is on (#2661): a rigged STAT's or SCOL's shapes
         // are tracked, never converted.
+        commands.entity(root).insert(crate::codemod_visual::ModelExtras::placed(r, &model.extra_data));
         if let Some(census) = blend_census(world, p, r, base, &path, &model, false) {
             for (index, e) in drawn.iter().enumerate() {
                 commands.entity(*e).insert(crate::mesh_terrain_blend::BlendCensus { shape: index, ..census.clone() });
@@ -3031,6 +3018,9 @@ pub fn spawn_model(
         // In the same command as the spawn: no system sees the entity without its mark.
         if scenery {
             commands.entity(e).insert(nvf_play::DrawOnly);
+        }
+        if !scenery {
+            commands.entity(e).insert(crate::codemod_visual::ModelExtras::placed(r, &model.extra_data));
         }
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         if s.external_emittance && !scenery && !billboard && posed.is_none()

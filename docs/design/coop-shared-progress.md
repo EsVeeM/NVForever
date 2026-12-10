@@ -91,8 +91,8 @@ Each claimed stage goes at once into the character's claim ledger
 loads (solo or hosting), `Game::replay_claims` applies the ledger before the first frame: each
 stage in order, through the dialogue line that set it on the host when one did (its result
 script carries choices no stage records), else `SetStage`, so the stages' own scripts make the
-world match. Rewards given live are muted while it runs (`Game::coop_replaying`): RewardXP,
-items and caps to the player, AddAchievement, ShowMessage, StartConversation. A SayTo says
+world match (the engine runs it on the played world, `script::with_world`). Rewards given live are muted while it runs (`Game::coop_replaying`): RewardXP,
+items and caps to the player (AddItem, AddItemHealthPercent), AddAchievement, ShowMessage, StartConversation. A SayTo says
 nothing, but the line the speaker would say (chosen as a SayTo chooses it, its conditions read
 in the guest's world) has its result scripts run at once, and so on through the SayTos they make,
 at most `coop_joint::REPLAY_SAY_DEPTH` deep. That is how a companion a stage hands over is hired
@@ -138,7 +138,7 @@ own hits [design; the share and the window are numbers to tune in play].
 
 | Case | What happens |
 |---|---|
-| A guest leaves, or the host ends the lobby | The guest's own game is saved with its character as it is now; the host's story grants are taken back except the uniques of claimed stages. The ledger and found markers are in that save. |
+| A guest leaves (the lobby screen's Leave, or the main menu), or the host ends the lobby | The guest's own game is saved with its character as it is now (experience, level, perks and what it carries; the autosave is not held up by an open menu or conversation); Leave then loads that save, so the guest is back in its own game; the host's story grants are taken back except the uniques of claimed stages. The ledger and found markers are in that save. |
 | The same guest rejoins | It is asked again; the host's presence record says which stages it was there for. |
 | A guest joins another host | Only the character carries over; the ledger waits. |
 | A guest plays solo later | Its own world loads and the ledger replays (§3.5). |
