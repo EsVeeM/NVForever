@@ -455,25 +455,28 @@ bracket like the enemy's. [observed: the owner's four screenshots] The original 
 neither: only a word in brackets, centred at the top of the view, its line at y 51 from
 the top, in font 7: one of four words, the two calm ones in the HUD's colour, the two
 warnings in its alternative red. The words are not in `FalloutNV.esm`'s settings
-(they would be the program's defaults), so NVForever writes its own [design, #2984]:
-`[UNSEEN]`, `[SPOTTED]`, `[ALERT]` and `[COMBAT]`.
+(they would be the program's defaults). NVForever shows the words the original shows
+[observed: docs/spec-notes/screen-strings-observed.md, capture o39 of 2026-12-03, under the rule of #5560; #5566]:
+`[HIDDEN]` and `[DETECTED]` in the HUD's colour, `[CAUTION]` and `[DANGER]` in red.
+(From #2984 until #5566 NVForever wrote its own: `[UNSEEN]`, `[SPOTTED]`, `[ALERT]`,
+`[COMBAT]`.)
 
 Shown while the player sneaks (`PlayerControl::sneak`), with the rest of the HUD. Which
-word [hypothesis: the meaning players give the words; not documented]: `[COMBAT]` when
+word [hypothesis: the meaning players give the words; not documented]: `[DANGER]` when
 an actor is in Combat with the player as its detected target (an enemy left in an unloaded
-cell, or out of reach, detects the player no more: alert.md §2, #3390); else `[ALERT]` when an actor in
+cell, or out of reach, detects the player no more: alert.md §2, #3390); else `[CAUTION]` when an actor in
 Alert or Lost has the player among its threats or an alarm the player caused
-(`fnv_game::awareness`); else `[SPOTTED]` when some actor's latest detection of the
-player is in the detected band (`Game::detection`, value above 0); else `[UNSEEN]`.
+(`fnv_game::awareness`); else `[DETECTED]` when some actor's latest detection of the
+player is in the detected band (`Game::detection`, value above 0); else `[HIDDEN]`.
 Teammates and actors whose current package is a Follow or Accompany package on the
-player (`Game::with_player`) count for neither `[ALERT]` nor `[SPOTTED]`; their
+player (`Game::with_player`) count for neither `[CAUTION]` nor `[DETECTED]`; their
 detection is still measured and kept for their own AI [observed: owner's playtest
-2026-10-31, #1159: a following companion alone set `[SPOTTED]`, which the owner
+2026-10-31, #1159: a following companion alone set `[DETECTED]`, which the owner
 reports the original does not; hypothesis: the original leaves companions out by the
 same rule, observer-checks.md P3 16]. Other actors, hostile or not, still count
 [hypothesis: a neutral seeing the player is what theft and pickpocketing care about;
 not checked in the original, observer-checks.md P3 16]. An actor with the player that
-is in Combat with the player still gives `[COMBAT]` [design].
+is in Combat with the player still gives `[DANGER]` [design].
 Logged as `hud: sneak [WORD]` on each change. (`fnv_game::detection::Band::meter`
 names the bands HIDDEN, CAUTION, DANGER for the detection log; that older mapping is not
 what the HUD shows.)
@@ -485,7 +488,8 @@ element goes: the corner pieces, the enemy bar and the sneak word (`PlayState::D
 is not `Playing`), the crosshair (`reticle.rs`), and the messages at the top left — the
 corner messages and the quest messages (`corner_messages.rs`, `quest_messages.rs`)
 wait, their time held, and come back when the conversation ends [hypothesis: whether the
-original holds them or shows them over the dialogue screen is not checked]. Other
+original holds them or shows them over the dialogue screen is not checked; a player
+reports the original shows them (#5556), observer check 5556-messages-in-dialogue]. Other
 actors' lines (Joe Cobb's to Trudy while the player talks to her) and the radio's are
 not drawn as subtitles; they stay in the log's `subtitle:` lines with
 `(not drawn: in dialogue)` after them. The conversation's own line is the dialogue
@@ -1414,6 +1418,19 @@ the hand-built HUD (the default) keeps:
   the_default_font_stands_higher_and_font_9_takes_font_7s_line,
   every_font_has_its_own_line_and_pitch, a_texts_height_is_its_tallest_glyph_and_a_pitch_a_line,
   a_text_tiles_font_trait_sets_the_line_it_is_drawn_on}`.
+- [design, #5471 and #5803] Publish measured height for auto-sized text in a clipped
+  runtime template row and for injected text when no ancestor clips.
+  The row can size its own clip, and injected overlays can lay out dependent text
+  and frames. If an ancestor later enables clipping, clear the injected text's
+  engine-owned height so it cannot move the heading across the clip boundary.
+  Preserve script-owned height and measure again when no ancestor clips and height
+  is absent. After scripts settle their traits, reconcile injected sizing before
+  drawing and settle again only if the reconciliation changes a trait. Keep authored dimensions and publish zero for explicitly empty
+  auto-sized text. Scope measurements
+  to the current HUD. A row keeps its measured height while clipping is disabled and
+  refreshes it when clipping resumes if its inputs changed. Each engine-owned
+  dimension follows its last trait write serial. An explicit write takes ownership
+  even when the numeric value stays the same.
 - Tests: `hud::{the_last_action_point_tick_stands_clear_of_the_upright,
   the_compass_keeps_the_heading_at_the_triangle, the_pieces_stand_inside_their_brackets}`,
   `compass_strip::{the_window_fades_out_at_its_right_end,
@@ -1580,6 +1597,46 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   Smoke `tiles-hud-breath` (new, shot `tiles_hud_breath.png`); the six other `tiles-*`
   scenarios that quote the start line now expect `hand-built HUD hidden` with nothing
   after it.
+
+### 14.3 Script relocation of `HUDMainMenu/Info` and `ReticleCenter` (#6842)
+
+- [design] **Write-on-change layout traits**: `HUDMainMenu/Info` (and its `InfoWrap`
+  wrapper when present) and `HUDMainMenu/ReticleCenter` seed their engine-owned `x`/`y`
+  layout traits once at HUD build time via `Ui::seed_code_trait` and write them each frame
+  only when the computed layout value changes (`Ui::write_changed`). Startup or runtime
+  script relocations via `SetUIFloat` (for example, **Dynamic Interaction Prompts** v1.6,
+  Nexus Mods `#91449` [observed: `nvse/plugins/scripts/ln_DynamicInteractionPrompts.txt`,
+  `DIP_HandlerUDF.gek`, `DIP_ProcessUDF.gek`], which moves `HUDMainMenu/ReticleCenter`
+  `x`/`y` offscreen when hiding the vanilla crosshair and reads/modifies
+  `HUDMainMenu/Info` children; and **JLM Grab Tweak** v1.1.0, Nexus Mods `#83847`
+  [observed: `NVSE/user_defined_functions/JLMGrabCrosshair.txt`, `JLMGrabHide.txt`,
+  `JLMGrabShow.txt`], which toggles `HUDMainMenu/Info/visible` and
+  `HUDMainMenu/InfoWrap/Info/visible`) therefore
+  persist across steady frames while still updating on resolution or UI-scale changes.
+- [design] **Suppression of hand-built prompt and crosshair**: in `reticle::draw`, the
+  hand-built crosshair prompt is suppressed whenever `hud_info_suppressed` sees `Info` or
+  `InfoWrap` hidden (`visible == 0` while `HUDMainMenu` is visible, or `alpha <= 0`) or
+  moved outside the virtual viewport (`tile_hidden_or_offscreen`), and the hand-built
+  crosshair is suppressed whenever `hud_reticle_suppressed` sees `ReticleCenter` hidden or
+  offscreen. Unmodded vanilla installs leave both tiles visible and onscreen, so vanilla
+  rendering is unchanged.
+- [design] **Thresholds in `hud_info_suppressed`**: when screen dimensions are unavailable,
+  both `tile_hidden_or_offscreen` and `hud_info_suppressed` fall back to a `1707 × 960`
+  virtual viewport (16:9 at 960 interface units high). As defense-in-depth for scripts that
+  push `Info`'s caption children (`justify_center_text:2`, `justify_center_hotrect`) far
+  offscreen rather than moving `Info` itself, `hud_info_suppressed` also treats child
+  positions outside a `±1000` margin (`x <= -1000`, `x >= view_w + 1000`, `y <= -1000`, or
+  `y >= 1960` at the 960-unit reference height) as suppressed.
+- [design] **Why `HardcoreMode` is the model to follow**: on `main`,
+  `crates/fnv-game/src/ui_hud.rs` already writes the `HardcoreMode` need-word `string`
+  traits (`Dehydration`, `Hunger`, `Sleep`, `Rads`, `LMBs`) only on change via
+  `Ui::write_changed`. That behaviour is backed by the `jip-probes` `gaps1` observation
+  (§14; golden `gaps1.json`), where `SetUIString "HUDMainMenu/HardcoreMode/Dehydration/string"`
+  persisted across frames (`"NVF one"`, then `"NVF 2"`) until the probe wrote `"H20"`
+  back — showing the original game keeps a script's write on those tiles until the HUD's
+  own value changes. Following that same `Ui::write_changed` pattern for
+  `HUDMainMenu/Info` and `ReticleCenter` coordinates preserves startup and runtime script
+  relocations without needing per-frame script re-writes.
 
 ## 15. The grenade indicator (2026-11-13, #1891)
 

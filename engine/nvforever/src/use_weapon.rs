@@ -18,7 +18,9 @@
 //!   carried weapon of that class (fists / creature attack for unarmed; nothing when the
 //!   actor carries no melee weapon for 22 [documented: GECK wiki Use Weapon Package,
 //!   Notes]), else the gun drawn on it; any other weapon, or none, swings (**Melee**
-//!   below) [design]. Its drawn model is the one it was spawned with: a use naming
+//!   below) [design]. A weapon type's pick the actor does not hold is taken up first
+//!   (`takes_up`, `Game::arm_for_weapon_use`: a held grenade put away for the fists),
+//!   and the swings wait until `outfits.rs` has redressed it [design, #3668]. Its drawn model is the one it was spawned with: a use naming
 //!   another weapon fires that weapon's shots from the model it holds (models are not
 //!   swapped live yet).
 //! - **Always Hit**: no spread at all, aimed at the chest or object aim point [design: the
@@ -359,6 +361,16 @@ fn pick_arm(
     }
 }
 
+/// What a use asking for a weapon type (`WeaponUse::weapon_type`) has its actor take up
+/// for `arm` (`Some(None)`: its fists); `None` for any other use, and for a creature's
+/// own attack, which needs nothing in hand [design, #3668].
+fn takes_up(w: &fnv_game::use_weapon::WeaponUse, arm: Arm) -> Option<Option<FormId>> {
+    match (w.weapon, w.weapon_type, arm) {
+        (None, Some(_), Arm::Melee(wp)) => Some(wp),
+        _ => None,
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Shooters {
     by: HashMap<u32, Shooter>,
@@ -410,6 +422,9 @@ struct Stats {
     harmless_blow_scripts: usize,
     missed: usize,
     chained: usize,
+    /// Times an actor took up the weapon (or the fists) its use's weapon type asks for
+    /// in place of the one it held (`takes_up`).
+    took_up: usize,
     /// The farthest off its heading a shooter had its target at a shot, radians.
     widest_shot: f32,
     /// Uses that went on with the cycle of the actor's last use (the same gun).
@@ -426,7 +441,7 @@ struct Stats {
 /// him into the wall and left the scene waiting for its OnHit (#1550) [design].
 const CHEST_BONES: [&str; 3] = ["Bip01 Spine1", "Bip01 Spine", "Bip01 Pelvis"];
 
-type Shooting<'w> = (&'w ActorRig, &'w GlobalTransform, &'w InheritedVisibility, Option<&'w WeaponHold>, Has<Dying>, Has<Corpse>);
+type Shooting<'w> = (Entity, &'w ActorRig, &'w GlobalTransform, &'w InheritedVisibility, Option<&'w WeaponHold>, Has<Dying>, Has<Corpse>);
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shoot(
@@ -442,23 +457,26 @@ pub(crate) fn shoot(
     (mut fire, mut strike, mut anims): (MessageWriter<ActorFire>, MessageWriter<ActorStrike>, MessageWriter<PlayAttack>),
     mut times: ResMut<AttackTimes>,
     (blocks, phys): (Option<Res<ActorBlocks>>, Option<Res<PhysState>>),
-    bones: Query<&GlobalTransform>,
+    (bones, staged, door): (Query<&GlobalTransform>, crate::world::StagedHold, Option<Res<nvf_play::seamless::Staged>>),
 ) {
     let dt = time.delta_secs();
     let clock = time.elapsed_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.menu.is_some() || rt.game.dialogue.is_some() {
+    // As `npc_combat::fight`: not while a menu, a conversation, a loading screen or a seamless
+    // door's black holds the game (#5771).
+    if rt.game.time_held() || rt.game.loading || door.is_some_and(|d| d.holds_world()) {
         return;
     }
     let c = &*combat;
     let weapons: HashMap<u32, FormId> = held.iter().map(|h| (h.reference, h.weapon)).collect();
     let muzzle_at: HashMap<u32, V3> = muzzles.iter().map(|(m, g)| (m.reference, bevy_to_game(g.translation()).to_array())).collect();
     // Feet and eyes (game space) of everyone standing, and where each one's chest is as
-    // posed now ([`CHEST_BONES`]).
+    // posed now ([`CHEST_BONES`]). Not the staged place's (behind a seamless door,
+    // `world::in_staged_place`), as an unloaded place's actors use no weapon here.
     let mut places: HashMap<u32, (V3, V3)> = HashMap::new();
     let mut chests: HashMap<u32, V3> = HashMap::new();
-    for (rig, g, vis, _, dying, corpse) in &actors {
-        if vis.get() && !dying && !corpse {
+    for (e, rig, g, vis, _, dying, corpse) in &actors {
+        if vis.get() && !dying && !corpse && !crate::world::in_staged_place(&staged, e) {
             let feet = bevy_to_game(g.translation()).to_array();
             let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
             places.insert(rig.reference, (feet, [feet[0], feet[1], feet[2] + EYE_HEIGHT * scale]));
@@ -478,7 +496,7 @@ pub(crate) fn shoot(
     let mut still: Vec<u32> = Vec::new();
     with_world(rt, &mut sim, |rt| {
         let g = &mut rt.game;
-        for (rig, global, _, hold, _, _) in &actors {
+        for (_, rig, global, _, hold, _, _) in &actors {
             let id = rig.reference;
             let me = FormId(id);
             if g.ai_off(me) {
@@ -511,6 +529,18 @@ pub(crate) fn shoot(
             // else its fists or a creature's own attack (module notes).
             let scale = global.affine().transform_vector3(Vec3::Z).length().max(0.1);
             let Some(arm) = pick_arm(c, g, me, &w, weapons.get(&id).copied(), &rig.skeleton, scale) else { continue };
+            // A package's weapon type the held weapon is not of: the actor takes up what
+            // was picked (the fists for a held grenade, #3668) and swings once it is
+            // drawn (`outfits.rs` redresses it from the rules' equipment).
+            if let Some(want) = takes_up(&w, arm) {
+                let held = g.weapon_equipped(me);
+                if g.arm_for_weapon_use(me, want) {
+                    let name_of = |f: Option<FormId>| f.map_or("its fists".to_string(), |f| g.data.name(f));
+                    info!("use weapon: {name} {me} takes up {} in place of {} for its use on {target_name}", name_of(want), name_of(held));
+                    s.stats.took_up += 1;
+                    continue;
+                }
+            }
             let gun = match arm {
                 Arm::Gun(gun) => gun,
                 melee => {
@@ -922,6 +952,7 @@ fn report(mut exit: MessageReader<AppExit>, shooters: Res<Shooters>, stats: Opti
         Some((gap, gun, who)) => info!("use weapon summary: {} uses went on with the gun's cycle from the actor's last use; the shortest time between two shots of a semi-automatic gun: {gap:.2} s ({gun}, {who})", s.went_on),
         None => info!("use weapon summary: {} uses went on with the gun's cycle from the actor's last use; no semi-automatic gun fired twice", s.went_on),
     }
+    info!("use weapon summary: {} times an actor took up the weapon or fists its use's weapon type asks for", s.took_up);
 }
 
 #[cfg(test)]

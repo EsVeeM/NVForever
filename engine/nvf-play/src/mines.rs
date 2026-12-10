@@ -101,6 +101,26 @@ impl Mines {
     pub fn is_live(&self, mine: FormId) -> bool {
         self.live.contains_key(&mine)
     }
+
+    /// Live armed mines in the loaded cells and their positions (game space).
+    pub fn live_entries(&self) -> impl Iterator<Item = (FormId, V3)> + '_ {
+        self.live.iter().map(|(&id, &pos)| (id, pos))
+    }
+
+    /// Where live mine `mine` lies now (game space).
+    pub fn pos(&self, mine: FormId) -> Option<V3> {
+        self.live.get(&mine).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_live(&mut self, id: FormId, pos: V3) {
+        self.live.insert(id, pos);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_test_live(&mut self, id: FormId) {
+        self.live.remove(&id);
+    }
 }
 
 /// A point's distance from an actor's upright body, feet to head.
@@ -376,7 +396,7 @@ pub(crate) fn tick(
                 let weapon = p.default_weapon;
                 match p.explodes() {
                     Some(e) => {
-                        c.mine_explodes(e, [pos[0], pos[1], pos[2] + DESTRUCTION_BLAST_HEIGHT], owner.zip(weapon));
+                        c.mine_goes_off(e, [pos[0], pos[1], pos[2] + DESTRUCTION_BLAST_HEIGHT], owner.zip(weapon));
                         info!("mines: mine {id} goes off");
                         // The player's tweak: the blast is an explosion event the actors
                         // near measure as any other, its owner whoever put the mine down,

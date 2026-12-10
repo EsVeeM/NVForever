@@ -19,6 +19,13 @@ filter, the choices sent to the host), `engine/nvf-play/src/lobby.rs` (the menus
   has answered either way, the question is not asked again and the toggle changes it at
   any time, also mid-session. Until the screen that asks the question lands, the toggle
   (or `NVF_COOP_JOINT`) is how a guest answers.
+- **Per host [design].** A guest that joined by online code has the host's proven key
+  (the one the matchmaking service gave and the host answered with). The choice made with
+  that host is kept under that key (`QuestSync::by_host`, hex, at most 64 hosts), and
+  joining the same host again restores it without the question; the toggle changes it.
+  A host not seen before is asked as above. A join by address has no proven key, so nothing
+  is remembered. On joining, a corner line says whether sync is on with this host, and
+  whether that was kept from the last visit. No wire change.
 - **Questlines**, a sub-menu of the same screen: every line in §2, each "Synced" or
   "Sitting out". The sub-menu stays usable while sync is off (the choices wait for it).
 - Both are saved **with the character** (`PlayerState::quest_sync`, carried by
@@ -149,3 +156,16 @@ change what the guest sees there:
 - **Picking a line back up**: claims resume only where continuity holds, so a guest that sat
   out House for three stages is told the host went on without it and the quest stays its
   own (the existing "unshared" notice).
+
+## 7. The quest lines on a guest
+
+[design] A guest shows "Quest added" and the objective-shown / objective-done lines for **every**
+quest of the host's story, as the host's own game shows them, not only for the host's active
+quest. The guest compares each quest entry of the story pages (`StoryEntry::Quest`) with the one it
+had: the first shown objective gives "Quest added" and its objective, later changes give the
+objective lines. Quest completed / failed keep their own message (`Progress::QuestEnded`, sat-out
+lines excepted, §3). The quests heard before the story's first quest entry has come back unchanged twice (from its first return to its second is one full round of the host's pages, however long; the first may be a changed entry the host sent ahead of its round) are the host's old log and say nothing (`Shared::hear`); a host with no quest settles on its first entry coming back twice; the host's active quest keeps its own faster path (`QuestView`) and a memory of the lines shown (`story::untold`) keeps the two paths from
+telling one line twice. No wire change. Code: `engine/nvforever/src/coop/story.rs`.
+A quest that ends or starts over (earlier stage, objectives gone) has its told lines forgotten, so
+a restart is told again. When a quest's last objective and its end come in one page, a quest that
+is not the host's active one shows only "Quest completed" [design].

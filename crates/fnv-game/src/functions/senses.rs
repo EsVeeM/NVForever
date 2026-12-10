@@ -61,6 +61,10 @@ pub struct Senses {
     /// crosshair's ray meets at any range (GetCrosshairRefEx), as the engine tells them.
     pub crosshair_ref: Option<FormId>,
     pub crosshair_far: Option<FormId>,
+    /// Whether the activation prompt is currently shown for `crosshair_ref` (`Some(bool)`
+    /// when supplied by the play loop, `None` falling back to `crosshair_ref.is_some()`
+    /// for headless callers) [design].
+    pub activation_prompt_shown: Option<bool>,
     /// The reference the player holds with the grab (`nvf-play` grab.rs), told by the
     /// engine ([`Game::set_player_grab`]); `None` while the player holds nothing. Not
     /// part of the saved state: a grab ends with the frame the game is saved in.
@@ -106,7 +110,7 @@ impl Reticle {
 
 impl Default for Senses {
     fn default() -> Senses {
-        Senses { motion: BTreeMap::new(), first_person: true, always_subtitles: BTreeSet::new(), looks: BTreeMap::new(), weapon_told: BTreeMap::new(), open_states: BTreeMap::new(), anim: BTreeMap::new(), reticle: None, crosshair_ref: None, crosshair_far: None, grabbed: None, radiation: Default::default(), rad_zones: Vec::new(), rad_serial: 0, activating: BTreeMap::new(), camera_sees: BTreeMap::new() }
+        Senses { motion: BTreeMap::new(), first_person: true, always_subtitles: BTreeSet::new(), looks: BTreeMap::new(), weapon_told: BTreeMap::new(), open_states: BTreeMap::new(), anim: BTreeMap::new(), reticle: None, crosshair_ref: None, crosshair_far: None, activation_prompt_shown: None, grabbed: None, radiation: Default::default(), rad_zones: Vec::new(), rad_serial: 0, activating: BTreeMap::new(), camera_sees: BTreeMap::new() }
     }
 }
 
@@ -477,8 +481,9 @@ impl Game<'_> {
         if fighting && self.awareness.crouching.contains(&actor) {
             return true;
         }
-        // A person hiding at its flee spot, in any combat state (§12.2.1).
-        if self.at_flee_spot(actor) && self.world.placed.get(actor).is_some_and(|p| &p.sig == b"ACHR") {
+        // A person hiding at its flee spot, in any combat state (§12.2.1). A person by its
+        // base record, so a PlaceAtMe spawn counts as well as a placed ACHR (#5541).
+        if self.at_flee_spot(actor) && self.is_human_npc(actor) {
             return true;
         }
         // A teammate following the player imitates the player's sneak state
@@ -752,4 +757,31 @@ mod player_grab_event_tests {
             g.events
         );
     }
+
+    #[test]
+    fn get_is_activation_prompt_shown_respects_explicit_flag_and_headless_fallback() {
+        let f = fixture();
+        let mut g = game(&f);
+
+        // Headless default (`activation_prompt_shown == None`) falls back to `crosshair_ref.is_some()`.
+        assert_eq!(q(&mut g, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(0.0));
+        g.set_crosshair_ref(Some(MISC_REF));
+        assert_eq!(q(&mut g, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(1.0));
+
+        // Explicit `Some(false)` suppresses the prompt even when a ref is under the crosshair.
+        g.senses.activation_prompt_shown = Some(false);
+        assert_eq!(q(&mut g, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(0.0));
+
+        // Explicit `Some(true)` reports 1 while no menu is open, and 0 when a menu is open.
+        g.senses.activation_prompt_shown = Some(true);
+        assert_eq!(q(&mut g, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(1.0));
+        g.menu = Some(1002);
+        assert_eq!(q(&mut g, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(0.0));
+        g.menu = None;
+        assert_eq!(q(&mut g, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(1.0));
+    }
 }
+
+#[cfg(test)]
+#[path = "spawned_person_tests.rs"]
+mod spawned_person_tests;

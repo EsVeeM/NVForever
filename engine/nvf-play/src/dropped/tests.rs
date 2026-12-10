@@ -263,6 +263,45 @@ fn a_body_that_moves_into_the_next_square_changes_cell() {
     assert_eq!(sim.peek(FormId(DROPPED)).unwrap().cell, Some(FormId(CELL_10)));
 }
 
+/// A drop put into a wall is pulled back in front of it, towards where it was dropped
+/// from; one with a free way stays, and a drop that moved forgets where it came from (#6804).
+#[test]
+fn a_drop_put_into_a_wall_is_pulled_back_in_front_of_it() {
+    let ix = index();
+    // A wall whose near face is at y 150 (a box 20 thick round y 160).
+    let mut phys = PhysState::default();
+    let wall = RefPose { form_id: 0x500, position: [100.0, 160.0, 40.0], rotation: ref_rotation([0.0; 3]), scale: 1.0 };
+    phys.world.add_ref(&wall, &[object(Motion::Static, 10.0, Iso::IDENTITY)]);
+    let from = [100.0, 100.0, 40.0];
+    // Put 55 ahead, inside the wall: its box (half 3) ends 2 short of the face.
+    let pose = RefPose { form_id: DROPPED, position: [100.0, 155.0, 40.0], rotation: ref_rotation([0.0; 3]), scale: 1.0 };
+    phys.world.add_ref(&pose, &[object(Motion::Dynamic, 3.0, Iso::IDENTITY)]);
+    assert!(phys.pull_back_from_wall(DROPPED, from));
+    let c = phys.world.ref_collision_middle(DROPPED).unwrap();
+    assert!((c[1] - (150.0 - crate::phys::DROP_WALL_CLEARANCE - 3.0)).abs() < 0.1, "{c:?}");
+    assert!((c[0] - 100.0).abs() < 1e-3 && (c[2] - 40.0).abs() < 1e-3, "{c:?}");
+    // In front of the wall with room to spare: left where it is.
+    assert!(!phys.pull_back_from_wall(DROPPED, from));
+    phys.world.remove_ref(DROPPED);
+    let free = RefPose { position: [100.0, 130.0, 40.0], ..pose };
+    phys.world.add_ref(&free, &[object(Motion::Dynamic, 3.0, Iso::IDENTITY)]);
+    assert!(!phys.pull_back_from_wall(DROPPED, from));
+    // Beyond the wall: back in front of it.
+    phys.world.remove_ref(DROPPED);
+    let beyond = RefPose { position: [100.0, 200.0, 40.0], ..pose };
+    phys.world.add_ref(&beyond, &[object(Motion::Dynamic, 3.0, Iso::IDENTITY)]);
+    assert!(phys.pull_back_from_wall(DROPPED, from));
+    assert!(phys.world.ref_collision_middle(DROPPED).unwrap()[1] < 150.0);
+    // Written back once physics moves it, it forgets where it was dropped from.
+    let mut s = state(Some(CELL_00), beyond.position);
+    s.dropped_from = Some(from);
+    let mut sim = world_with(s);
+    phys.created.insert(DROPPED, CreatedBody { local: Some(Iso::IDENTITY), dynamic: true, start: beyond.position, added_at: 0.0, settled: false, marks: 0, rested_at: None, sank: false });
+    phys.world.step();
+    assert_eq!(phys.settle_created(&ix, WORLD, &mut sim), vec![DROPPED]);
+    assert_eq!(sim.peek(FormId(DROPPED)).unwrap().dropped_from, None);
+}
+
 #[test]
 fn falling_through_the_world_puts_it_back_without_collision() {
     let ix = index();
@@ -376,6 +415,10 @@ fn temporary_scene_models_resolve_overrides_and_inherited_paths_consistently() {
         top(b"STAT", &[record(b"STAT", 0, 0xD10, &[string(b"MODL", "owned\\original.nif")]), record(b"STAT", 0, 0xD11, &[string(b"MODL", "owned\\tree.spt")])].concat()),
         top(b"PROJ", &record(b"PROJ", 0, 0xD20, &[string(b"MODL", "owned\\projectile.nif")])),
         top(b"MSTT", &record(b"MSTT", 0, 0xD30, &[string(b"MODL", "owned\\movable.nif")])),
+        top(b"MISC", &record(b"MISC", 0, 0xD40, &[
+            string(b"FULL", "Authored Magazine"), string(b"MODL", "owned\\magazine.nif"),
+            sub(b"DATA", [1u32.to_le_bytes(), 0.5f32.to_le_bytes()].concat()),
+        ])),
     ]);
     let mut sim = crate::sim::SimState::new(play.lo, play.schema, play.index);
     let original = FormId(0xD10);
@@ -391,6 +434,9 @@ fn temporary_scene_models_resolve_overrides_and_inherited_paths_consistently() {
         (0xD11, None, None, false),
         (0xD20, Some("owned/projectile-visual.nif"), Some(r"meshes\owned\projectile-visual.nif"), true),
         (0xD30, None, Some(r"meshes\owned\movable.nif"), true),
+        (0xD40, None, Some(r"meshes\owned\magazine.nif"), true),
+        (0xD40, Some("owned/replacement-magazine.nif"), Some(r"meshes\owned\replacement-magazine.nif"), true),
+        (0xD40, Some("markers/own.nif"), None, false),
     ];
     for (i, (base, path, expected, drawn)) in cases.into_iter().enumerate() {
         let original = FormId(base);
@@ -399,6 +445,21 @@ fn temporary_scene_models_resolve_overrides_and_inherited_paths_consistently() {
         assert_eq!(sim.world.peek(placed).unwrap().base, alias);
         assert_eq!(created_model_path(&play, &sim.world, alias, 0).as_deref(), expected);
         assert_eq!(created_draws_model(&play, &sim.world, alias, 0), drawn);
+        if base == 0xD40 {
+            // With no asset data, add_created can distinguish an admitted path
+            // awaiting collision from a path rejected before loading.
+            let mut physics = crate::phys::PhysState::default();
+            let ctx = crate::phys::LoadCtx { d: &play, sim: &sim, data: None };
+            assert!(!physics.add_created(&ctx, placed.0));
+            let count = if drawn { "awaiting_collision" } else { "created_no_model" };
+            assert_eq!(physics.stats.counts.get(count), Some(&1));
+        }
+        if base == 0xD40 && drawn {
+            assert_eq!(
+                crate::activate::describe(&sim, play.index, placed.0),
+                Some(("Authored Magazine".into(), crate::activate::outcome::Action::Take { count: 1 })),
+            );
+        }
     }
 }
 
@@ -415,4 +476,15 @@ fn pending_spawn_keeps_dropped_sync_cache_open_until_model_loads() {
     let key_after_spawn = DroppedSyncKey { drawn_len: 1, ..key_before_spawn };
     let cached = next_sync_key(false, key_after_spawn);
     assert_eq!(cached, Some(key_after_spawn));
+}
+
+#[test]
+fn ash_and_goo_piles_are_static_whatever_their_model_says() {
+    for pile in ["DefaultAshPile1", "DefaultAshPile2", "defaultgoopile01", "DEFAULTASHPILE3"] {
+        assert!(is_static_pile(Some(pile)), "{pile}");
+    }
+    for other in ["Ash", "AshPileClutter", "BottleCap", ""] {
+        assert!(!is_static_pile(Some(other)), "{other}");
+    }
+    assert!(!is_static_pile(None));
 }

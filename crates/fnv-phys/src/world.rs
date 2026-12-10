@@ -470,6 +470,9 @@ pub struct PhysWorld {
     /// bodies is (`crate::ragdoll`).
     pub(crate) ragdolls: BTreeMap<u32, crate::ragdoll::RagdollBodies>,
     pub(crate) ragdoll_of: HashMap<RigidBodyHandle, (u32, u16)>,
+    /// The cut joints of ragdolls set aside to be built again
+    /// ([`PhysWorld::set_ragdoll_aside`]), by actor reference FormID.
+    pub(crate) kept_cuts: HashMap<u32, Vec<usize>>,
     /// References whose bodies pass through one actor's ragdoll, by reference FormID:
     /// that actor's ([`PhysWorld::set_ref_passes_ragdoll`]).
     pub(crate) passes_ragdoll: HashMap<u32, u32>,
@@ -568,6 +571,7 @@ impl PhysWorld {
             actors: BTreeMap::new(),
             ragdolls: BTreeMap::new(),
             ragdoll_of: HashMap::new(),
+            kept_cuts: HashMap::new(),
             passes_ragdoll: HashMap::new(),
             gore: BTreeMap::new(),
             materials: HashMap::new(),
@@ -958,6 +962,23 @@ impl PhysWorld {
         n
     }
 
+    /// Wake reference `form_id`'s dynamic bodies, added asleep ([`PreparedRef::asleep`]):
+    /// they fall, or settle, from where they are. For a reference a script enables
+    /// (nvf-play `PhysState::sync_ref`, #5331). Returns how many bodies were woken.
+    pub fn wake_ref(&mut self, form_id: u32) -> usize {
+        let bodies = self.refs.get(&form_id).cloned().unwrap_or_default();
+        let mut woken = 0;
+        for b in bodies {
+            if let Some(body) = self.w.bodies.get_mut(b).filter(|x| x.is_dynamic()) {
+                body.wake_up(true);
+                // A query before the next step must not lose the wake-up (`update_queries`).
+                self.struck.push(b);
+                woken += 1;
+            }
+        }
+        woken
+    }
+
     /// Strike a reference's dynamic body at `at` with `impulse` (mass × game units per
     /// second), as a shot that hits loose clutter does (combat) [design]: the body nearest
     /// to `at` gains `impulse ÷ mass` of speed, at most `max_dv`, and is turned as a blow
@@ -1011,6 +1032,11 @@ impl PhysWorld {
         set
     }
 
+    /// The form IDs of placed/created references currently carrying physics bodies.
+    pub fn ref_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.refs.keys().copied()
+    }
+
     /// The mass of a reference's heaviest dynamic body; `None` without one.
     pub fn ref_mass(&self, form_id: u32) -> Option<f32> {
         self.refs.get(&form_id)?.iter().filter_map(|&b| self.w.bodies.get(b).filter(|x| x.is_dynamic()).map(|x| x.mass())).max_by(f32::total_cmp)
@@ -1027,6 +1053,13 @@ impl PhysWorld {
     /// wall ~97 units off the camera target's origin, Classic Inspiration's photo
     /// targets [observed]). `None` without colliders.
     pub fn ref_collision_middle(&self, form_id: u32) -> Option<[f32; 3]> {
+        let (lo, hi) = self.ref_collision_box(form_id)?;
+        Some([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0])
+    }
+
+    /// The bounding box (least and greatest corner) of a reference's colliders, game
+    /// units. `None` without colliders.
+    pub fn ref_collision_box(&self, form_id: u32) -> Option<([f32; 3], [f32; 3])> {
         let k = self.k;
         let colliders = self.refs.get(&form_id)?.iter().filter_map(|&b| self.w.bodies.get(b)).flat_map(|b| b.colliders().iter().copied());
         let (lo, hi) = colliders.filter_map(|c| self.w.colliders.get(c).map(|c| c.compute_aabb())).fold((None::<[f32; 3]>, None::<[f32; 3]>), |(lo, hi), a| {
@@ -1034,7 +1067,7 @@ impl PhysWorld {
             (Some(lo.map_or(m, |l| [l[0].min(m[0]), l[1].min(m[1]), l[2].min(m[2])])), Some(hi.map_or(x, |h| [h[0].max(x[0]), h[1].max(x[1]), h[2].max(x[2])])))
         });
         let (lo, hi) = (lo?, hi?);
-        Some([(lo[0] + hi[0]) / 2.0 / k, (lo[1] + hi[1]) / 2.0 / k, (lo[2] + hi[2]) / 2.0 / k])
+        Some((lo.map(|v| v / k), hi.map(|v| v / k)))
     }
 
     /// The Havok material code of a reference's first collider that has one (a convex
@@ -1086,8 +1119,14 @@ impl PhysWorld {
     /// Lift every body of a reference by `dz` game units, as a placement (a teleport: each
     /// body wakes, and the next query sees it there). How many bodies moved.
     pub fn lift_ref(&mut self, form_id: u32, dz: f32) -> usize {
+        self.shift_ref(form_id, [0.0, 0.0, dz])
+    }
+
+    /// Move every body of a reference by `by` game units, as [`PhysWorld::lift_ref`] does
+    /// upwards. How many bodies moved.
+    pub fn shift_ref(&mut self, form_id: u32, by: [f32; 3]) -> usize {
         let Some(bodies) = self.refs.get(&form_id).cloned() else { return 0 };
-        let by = Vector::Z * dz * self.k;
+        let by = vec3(by) * self.k;
         let mut moved = 0;
         for b in bodies {
             let Some(body) = self.w.bodies.get_mut(b) else { continue };
@@ -1387,10 +1426,7 @@ impl PhysWorld {
     /// Scene queries for a ray that needs actor capsules only when they could be hit [design].
     /// Ragdolls and character controllers remain visible in either case.
     pub fn queries_for_ray(&mut self, origin: [f32; 3], direction: [f32; 3], reach: f32, filter: &Filter) -> Queries<'_> {
-        if filter.no_actors
-            || (filter.exclude_layers.contains(crate::layers::BIPED)
-                && filter.exclude_layers.contains(crate::layers::DEAD_BIP))
-        {
+        if filter.skips_actor_volumes() {
             return self.queries_no_hitvol();
         }
         if self.dirty_by & (1 << DirtyBy::HitVolume as u8) == 0 {
@@ -1495,6 +1531,17 @@ impl PhysWorld {
         s
     }
 
+    /// Dynamic bodies awake now: what a step moves by itself. [`Stats::bodies_awake`]
+    /// counts rapier's whole active set, where kinematic bodies (the characters, the
+    /// actors' hit volumes) always are, since their owners move them [documented:
+    /// vendor/rapier3d `island_manager/manager.rs` `active_bodies`, `sleep.rs`: "kinematic
+    /// and fixed bodies don't sleep"]. It looks at the active set only, so it is cheap at
+    /// rest: the engine steps a seamless door's staged place only while it has some or a
+    /// character [design, #5771].
+    pub fn dynamic_bodies_awake(&self) -> usize {
+        self.w.islands.active_bodies().filter(|&h| self.w.bodies.get(h).is_some_and(|b| b.is_dynamic())).count()
+    }
+
     /// A full copy of the world (bodies, colliders, contacts, islands, broad phase and the
     /// tables here). Stepping the copy gives bit-identical results to stepping the
     /// original [observed: test `snapshot_continues_identically`]; characters keep their
@@ -1527,6 +1574,7 @@ impl PhysWorld {
             actors: self.actors.clone(),
             ragdolls: self.ragdolls.clone(),
             ragdoll_of: self.ragdoll_of.clone(),
+            kept_cuts: self.kept_cuts.clone(),
             passes_ragdoll: self.passes_ragdoll.clone(),
             gore: self.gore.clone(),
             materials: self.materials.clone(),
@@ -1675,6 +1723,13 @@ pub struct Filter {
 impl Filter {
     pub fn excluding(key: Key) -> Filter {
         Filter { exclude: vec![key], ..Default::default() }
+    }
+
+    /// Whether a query with this filter leaves every actor hit volume out (`no_actors`, or
+    /// both the alive and the dead volume layers excluded): such a query skips a refresh
+    /// whose only cause is hit volumes (`PhysWorld::queries_no_hitvol`).
+    pub fn skips_actor_volumes(&self) -> bool {
+        self.no_actors || (self.exclude_layers.contains(crate::layers::BIPED) && self.exclude_layers.contains(crate::layers::DEAD_BIP))
     }
 
     fn accepts(&self, c: &Collider, bodies: &RigidBodySet) -> bool {

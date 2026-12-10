@@ -349,10 +349,10 @@ pub struct ActionPads<'w, 's> {
 }
 impl ActionPads<'_, '_> {
     /// Explicit per-stick Tweaks override the saved generic preference only while on.
-    /// Disabling restores that preference without rewriting either setting.
+    /// Disabling restores that preference without rewriting either setting. Without one
+    /// (a desktop run), each stick's own default (`super::chosen_dead_zone`).
     pub(crate) fn dead_zone(&self, left: bool) -> f32 {
-        super::custom_dead_zone(left)
-            .unwrap_or_else(||self.aim.as_deref().map_or(super::STICK_DEAD, |o|o.dead_zone))
+        super::chosen_dead_zone(super::custom_dead_zone(left), self.aim.as_deref().map(|o| o.dead_zone), left)
     }
     /// Filter current stick activity while retaining physical previous edges
     /// [design, #2200; super::update_stick_buttons].
@@ -750,7 +750,7 @@ pub(crate) mod tests {
         use crate::control::{Orbit, PlayerControl};
         let (mut app, _) = playing_app(InputDevice::KeyboardMouse);
         let before = PlayerControl {
-            orbit: Orbit { held: true, moved: true, yaw: 0.7, pitch: 0.2, free: true },
+            orbit: Orbit { held: true, moved: true, yaw: 0.7, pitch: 0.2, free: true, ..default() },
             ready_held: Some(0.2), aiming: true, trigger: true, sneak: true, auto_move: true,
             ..default()
         };
@@ -891,6 +891,8 @@ pub(crate) mod tests {
     fn alt_release_after_two_switches_leaves_plain_enter_for_the_menu() {
         let (mut app, pad) = observed_app(InputDevice::KeyboardMouse);
         app.init_resource::<crate::full_screen_key::Alts>().init_resource::<crate::full_screen_key::Asked>();
+        // `read` watches the window's focus (#5520).
+        app.add_message::<bevy::window::WindowFocused>().add_message::<bevy::input::keyboard::KeyboardFocusLost>();
         app.add_systems(PreUpdate, crate::full_screen_key::read.after(automatic).before(super::super::menu_keys));
         for alt in [KeyCode::AltLeft, KeyCode::AltRight] {
             keyboard(&mut app, alt, true, false);

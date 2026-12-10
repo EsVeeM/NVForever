@@ -51,8 +51,27 @@ pub struct RuntimeNode {
 pub struct JipppState {
     /// The runtime node lists, by base form or reference.
     pub nodes: HashMap<FormId, Vec<RuntimeNode>>,
+    /// Base `WEAP` form whose `AttachModel` entries were last replayed onto `PLAYER_REF`,
+    /// so swapping between two weapons that share an attachment NIF still tears down the
+    /// previous weapon's instance (`mode = 2`) and spawns a fresh one (`mode = 3`) [design].
+    replayed_weapon: Option<FormId>,
+    /// Base-`WEAP` `AttachModel` `(target, model)` entries currently replayed onto
+    /// `PLAYER_REF`'s drawn weapon hierarchy so unequipping or swapping detaches them
+    /// cleanly [design].
+    replayed_weapon_attachments: Vec<(String, String)>,
     /// ClampToGround calls, for the engine (which knows the ground) to take.
     pub clamp: Vec<FormId>,
+}
+
+impl JipppState {
+    /// Whether `f` has an `InsertNode` entry whose inserted block name matches
+    /// `exact_name` case-sensitively [documented: ModelHasBlock includes nodes inserted
+    /// into the model].
+    pub(crate) fn has_inserted_node(&self, f: FormId, exact_name: &str) -> bool {
+        self.nodes
+            .get(&f)
+            .is_some_and(|list| list.iter().any(|n| !n.attached && added_name(&n.spec) == Some(exact_name)))
+    }
 }
 
 impl Game<'_> {
@@ -66,12 +85,15 @@ impl Game<'_> {
     /// file at a load) or drawn anew (the player's body rebuilt) [documented: the
     /// addOrRemove table as ext-jippp.md §1 gives it, mode 3 also at once on a drawn
     /// reference; hypothesis: the list's nodes are built into the 3D whenever it is
-    /// built]. Each frame (`Game::tick`); base forms' lists are not replayed
-    /// (ext-jippp.md §1).
+    /// built]. Each frame (`Game::tick`); when `f` is the player's currently equipped
+    /// weapon base form, its `InsertNode` entries are also replayed into `PLAYER_REF`'s
+    /// drawn models so weapon-attached helper nodes (e.g. `##SightingNode|^##SightHelper`)
+    /// appear in the equipped weapon hierarchy [design].
     pub(crate) fn insert_runtime_nodes(&mut self) {
-        if self.jippp.nodes.is_empty() {
+        if self.jippp.nodes.is_empty() && self.jippp.replayed_weapon_attachments.is_empty() {
             return;
         }
+        let equipped_weapon = crate::functions::items::equipped_weapon(self, FormId::PLAYER_REF);
         let wanted: Vec<(FormId, String)> = self.jippp.nodes.iter().flat_map(|(f, l)| l.iter().filter(|n| !n.attached).map(|n| (*f, n.spec.clone()))).collect();
         for (f, spec) in wanted {
             let Some((target, what)) = spec.split_once('|') else { continue };
@@ -80,7 +102,71 @@ impl Game<'_> {
                 None => (false, what),
             };
             self.scene.insert_node(f, target, name, as_parent);
+            if Some(f) == equipped_weapon && f != FormId::PLAYER_REF {
+                self.scene.insert_node(FormId::PLAYER_REF, target, name, as_parent);
+            }
         }
+        self.sync_equipped_weapon_attachments();
+    }
+
+    /// Replay `AttachModel` entries recorded on the player's currently equipped base `WEAP`
+    /// form onto `PLAYER_REF`'s drawn rigs (mapping an empty/root target to `"Weapon"`), and
+    /// detach previously replayed weapon attachments (`mode = 2`) before re-attaching
+    /// (`mode = 3`) on unequip or weapon swap [hypothesis: base-WEAP AttachModel overrides
+    /// apply to the equipped player weapon hierarchy; design: emit mode 2/3 transitions
+    /// keyed by `replayed_weapon` so shared-NIF weapon swaps refresh cleanly].
+    pub(crate) fn sync_equipped_weapon_attachments(&mut self) {
+        use crate::nif_blocks::ModelView;
+        let equipped_weapon = crate::functions::items::equipped_weapon(self, FormId::PLAYER_REF);
+        let wanted: Vec<(String, String)> = equipped_weapon
+            .and_then(|w| self.jippp.nodes.get(&w))
+            .map(|list| {
+                list.iter()
+                    .filter(|n| n.attached)
+                    .filter_map(|n| {
+                        let (raw_target, what) = match n.spec.split_once('|') {
+                            Some((t, w)) => (t.trim(), w.trim()),
+                            None => ("", n.spec.trim()),
+                        };
+                        if what.is_empty() {
+                            return None;
+                        }
+                        let target = if raw_target.is_empty() { "Weapon" } else { raw_target };
+                        Some((target.to_string(), what.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let views: &[ModelView] = if self.scene.uses_separate_player_models() {
+            &[ModelView::ThirdPerson, ModelView::FirstPerson]
+        } else {
+            &[ModelView::Reference]
+        };
+
+        let weapon_changed = equipped_weapon != self.jippp.replayed_weapon;
+        let prev = std::mem::take(&mut self.jippp.replayed_weapon_attachments);
+        for (target, model) in &prev {
+            if weapon_changed || !wanted.iter().any(|w| w.0 == *target && w.1 == *model) {
+                for &v in views {
+                    self.scene.attachment_change(FormId::PLAYER_REF, v, target, model, 2);
+                    self.scene.detach_nodes_now(FormId::PLAYER_REF, v, model);
+                }
+            }
+        }
+        for (target, model) in &wanted {
+            if weapon_changed || !prev.iter().any(|p| p.0 == *target && p.1 == *model) {
+                self.scene.want_model(model);
+                for &v in views {
+                    self.scene.attachment_change(FormId::PLAYER_REF, v, target, model, 3);
+                }
+            }
+            for &v in views {
+                self.scene.attach_nodes_now(FormId::PLAYER_REF, v, target, model);
+            }
+        }
+        self.jippp.replayed_weapon = equipped_weapon;
+        self.jippp.replayed_weapon_attachments = wanted;
     }
 }
 

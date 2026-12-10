@@ -24,7 +24,7 @@
 //!   (`PlayState::Menu`, `script::hold_player`), and script time stops (the runtime's
 //!   `Game::menu`).
 //! - **Subtitles**: the dialogue lines being said (`Game::speech`), bottom centre, the
-//!   text alone on screen and "Speaker: text" in the log, one response of the INFO at a time in response-number order, each
+//!   text alone on screen and "Speaker: text" in the log, one response of the INFO at a time in stored order (#6461), each
 //!   for as long as it lasts (`crate::voice::speech_response`: its voice file's length,
 //!   or the length fitted to its text without one). The response being said in the
 //!   conversation with the player (`Game::dialogue`, `crate::dialogue::subtitle`) is in
@@ -153,6 +153,7 @@ pub fn menu_name(code: u16) -> String {
         menus::LOVE_TESTER => "S.P.E.C.I.A.L. (Vit-o-matic Vigor Tester)".into(),
         menus::TAG_SKILLS => "Tag skills".into(),
         menus::TRAITS => "Traits".into(),
+        menus::BOOK => "BookMenu".into(),
         c => format!("Menu {c}"),
     }
 }
@@ -285,8 +286,8 @@ fn view(hud: &ScriptHud, script: &ScriptState, sim: &SimState, player: Option<&c
         }),
         // The name, S.P.E.C.I.A.L., tag-skill, trait and level-up menus draw themselves,
         // and the race menu with the creator's data (`crate::creator`).
-        // The tutorial menu draws itself (`crate::tutorial_menu`).
-        Some(code) if crate::script::is_script_menu(code) && code != menus::TUTORIAL && !crate::chargen::has_own_menu(code) && !crate::levelup::draws(code) && !crate::script_quantity::draws(code) && !crate::creator::draws(code, creator) => {
+        // The tutorial and book menus draw themselves (`crate::tutorial_menu`, `crate::book_menu`).
+        Some(code) if crate::script::is_script_menu(code) && code != menus::TUTORIAL && code != menus::BOOK && !crate::chargen::has_own_menu(code) && !crate::levelup::draws(code) && !crate::script_quantity::draws(code) && !crate::creator::draws(code, creator) => {
             Some(menu_panel(code))
         }
         _ => None,
@@ -446,19 +447,24 @@ pub fn menu_keys(
     mut panel: ResMut<MessagePanel>,
     mut script: ResMut<ScriptState>,
     creator: Option<Res<crate::creator::CreatorData>>,
+    taken: Option<ResMut<crate::pipboy::KeysTaken>>,
     (tile_click, tiles): (Option<ResMut<crate::tiles::input::MessageClick>>, Option<Res<crate::tiles::vanilla::TileMenus>>),
 ) {
     let keys = keys.snapshot();
     use KeyCode::*;
     // A click on the box drawn from its tiles (T15a, `crate::tiles::input`), taken.
     let tile_click = tile_click.and_then(|mut c| c.0.take());
-    let Some(code) = script.rt.as_ref().and_then(|rt| rt.game.menu) else { return };
+    let Some(game) = script.rt.as_ref().map(|rt| &rt.game) else { return };
+    let Some(code) = game.menu else { return };
+    if let Some(mut taken) = taken.filter(|_| game.pipboy_under_message().is_some()) {
+        taken.hold_for_message();
+    }
     if !crate::script::is_script_menu(code) {
         return;
     }
     let clicked = clicks.iter().find(|(i, _)| **i == PointerState::Pressed).map(|(_, b)| b.0).or(tile_click);
     let enter = keys.any_just_pressed([Enter, NumpadEnter]);
-    if code == menus::TUTORIAL || crate::chargen::has_own_menu(code) || crate::levelup::draws(code) || crate::script_quantity::draws(code) || crate::creator::draws(code, creator.is_some()) {
+    if code == menus::TUTORIAL || code == menus::BOOK || crate::chargen::has_own_menu(code) || crate::levelup::draws(code) || crate::script_quantity::draws(code) || crate::creator::draws(code, creator.is_some()) {
         return;
     }
     if code != MENU_MESSAGE {

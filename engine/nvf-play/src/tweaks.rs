@@ -95,7 +95,7 @@ pub struct TweakSettings {
     pub no_reputation_messages: bool,
     /// `bDisableExplosionInFaceIMOD`: a nearby explosion does not blur the screen.
     pub no_explosion_blur: bool,
-    /// `bRemoveSneakLabel`: no [UNSEEN] / [SPOTTED] label while sneaking.
+    /// `bRemoveSneakLabel`: no [HIDDEN] / [DETECTED] label while sneaking.
     pub no_sneak_label: bool,
     /// `bVatsExitKey`: a right click ends a kill camera.
     pub kill_cam_exit_key: bool,
@@ -263,6 +263,7 @@ pub struct TweakSettings {
     pub repair_all_threshold: f32,
     /// `bHideEquippedItemsInBarter`: equipped items are not offered in barter.
     pub hide_equipped_barter: bool,
+    pub menu_list_virtualization: bool,
     /// `bHideEquippedItemsInContainers`: equipped items are not listed in containers.
     pub hide_equipped_containers: bool,
     /// `bNoCapitaliseContainerCategories`: category titles in title case.
@@ -689,10 +690,12 @@ pub fn companion_colour(t: Option<&TweakSettings>) -> Option<Color> {
 }
 
 
-/// The walk-angle choices: 30 to 80 degrees by 5; 45 is the physics' own.
+/// The walk-angle choices: 32 to 82 degrees by 5, the fourth the physics' own
+/// (`fnv_phys::character::PLAYER_MAX_SLOPE_DEG`, 47; physics.md §6.9.3).
 const ANGLES: usize = 11;
+const USUAL_ANGLE: usize = 3;
 fn walk_angle(i: usize) -> f32 {
-    30.0 + 5.0 * i as f32
+    fnv_phys::character::PLAYER_MAX_SLOPE_DEG + 5.0 * (i as f32 - USUAL_ANGLE as f32)
 }
 
 /// The Own Skill Points Rule's numbers until the player sets them: the game's rule
@@ -913,6 +916,7 @@ impl Default for TweakSettings {
             repair_all_confirm: false,
             repair_all_threshold: 0.0,
             hide_equipped_barter: false,
+            menu_list_virtualization: false,
             hide_equipped_containers: false,
             title_case_categories: false,
             no_right_click_drop: false,
@@ -1619,10 +1623,10 @@ impl Plugin for TweaksPlugin {
                 "tweak-walk-angle",
                 GROUP,
                 "Steepest Walkable Slope",
-                "The steepest slope the player can walk up, in degrees; 45 is the usual. (Stewie's Tweaks bBillyGoatMode)",
+                "The steepest slope the player can walk up, in degrees; 47 is the usual. (Stewie's Tweaks bBillyGoatMode)",
                 Slider::choice(
                     ANGLES,
-                    |w| choice_part(((w.get_resource::<TweakSettings>().map_or(45.0, |t| t.walk_angle) - 30.0) / 5.0).round().clamp(0.0, (ANGLES - 1) as f32) as usize, ANGLES),
+                    |w| choice_part(((w.get_resource::<TweakSettings>().map_or(walk_angle(USUAL_ANGLE), |t| t.walk_angle) - walk_angle(0)) / 5.0).round().clamp(0.0, (ANGLES - 1) as f32) as usize, ANGLES),
                     |w, v| {
                         if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
                             t.walk_angle = walk_angle(choice_index(v, ANGLES));
@@ -1750,6 +1754,20 @@ impl Plugin for TweaksPlugin {
         switch!(app, "repair-all-confirm", "Repair All Confirmation", "Repair All at a vendor asks first; press it again to pay. (Stewie's Tweaks bRepairAllConfirmation)", repair_all_confirm);
         amount!(app, "repair-all-threshold", "Repair All Confirmation: From This Price", "Repair All asks only when it costs at least this many caps. (Stewie's Tweaks bRepairAllConfirmation, iPriceThreshold)", 5000.0, f32, repair_all_threshold);
         switch!(app, "take-all-stays", "Take All Stays Open", "Take All leaves the container open. (Stewie's Tweaks bContainerTakeAllDoesntCloseMenu)", take_all_stays);
+        add_setting(app, Setting {
+            key: "menu-list-virtualization",
+            group: GROUP,
+            label: "Virtualize long menu lists",
+            note: "On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available.",
+            switches: "",
+            get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.menu_list_virtualization),
+            set: |w, on| {
+                if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+                    t.menu_list_virtualization = on;
+                }
+            },
+            slider: None,
+        });
         switch!(app, "hide-equipped-barter", "Hide Worn Items in Barter", "Equipped items are not offered in barter. (Stewie's Tweaks bHideEquippedItemsInBarter)", hide_equipped_barter);
         switch!(app, "hide-equipped-containers", "Hide Worn Items in Containers", "Equipped items are not listed on the player's side of a container. (Stewie's Tweaks bHideEquippedItemsInContainers)", hide_equipped_containers);
         switch!(app, "title-case-categories", "Quiet Category Titles", "Container category titles in title case, not capitals. (Stewie's Tweaks bNoCapitaliseContainerCategories)", title_case_categories);
@@ -1871,7 +1889,7 @@ impl Plugin for TweaksPlugin {
         amount!(app, "compass-doors-exterior", "Doors on the Compass: Reach Outside", "How far away a door outside still shows, in game units (70 a metre). (Stewie's Tweaks bShowDoorsOnCompass)", 10000.0, f32, compass_doors_exterior);
         amount!(app, "compass-doors-interior", "Doors on the Compass: Reach Inside", "How far away a door inside still shows, in game units (70 a metre). (Stewie's Tweaks bShowDoorsOnCompass)", 5000.0, f32, compass_doors_interior);
         switch!(app, "compass-doors-fade", "Doors on the Compass: Fade by Distance", "A door's mark is fainter the further away it is. (Stewie's Tweaks bShowDoorsOnCompass)", compass_doors_fade);
-        switch!(app, "detected-by-whom", "Detected by Whom", "The sneak word [SPOTTED] names who has spotted the player. (Stewie's Tweaks bDetectedByWhom)", detected_by_whom);
+        switch!(app, "detected-by-whom", "Detected by Whom", "The sneak word [DETECTED] names who has detected the player. (Stewie's Tweaks bDetectedByWhom)", detected_by_whom);
         amount!(app, "detected-names", "Detected by Whom: Names Shown", "How many names come before \"and N others\"; 0 shows only how many. (Stewie's Tweaks bDetectedByWhom)", 5.0, f32, detected_names);
         switch!(app, "quest-text-in-menus", "Quest Text Over the Pip-Boy", "The quest and location lines stay on screen, and go on, while the Pip-Boy or a terminal is open. (Stewie's Tweaks bQuestTextVisibleInMenus)", quest_text_in_menus);
         switch!(app, "continue-shows-save", "Continue Shows Its Save", "On the main menu, the picture of the save Continue loads is shown while Continue is chosen. (Stewie's Tweaks bMainMenuContinueIcon)", continue_shows_save);
@@ -1995,6 +2013,8 @@ impl Plugin for TweaksPlugin {
         switch!(app, "no-pipboy-in-combat", "No Pip-Boy In Combat", "The Pip-Boy does not open while something fights the player; a corner message says so. (Stewie's Tweaks bNoPipBoyInCombat)", no_pipboy_in_combat);
         switch!(app, "frenzy-kill-xp", "Frenzied Kills Earn Experience", "A kill by a frenzied actor (Aggression Frenzied) earns the player experience. (Stewie's Tweaks bFrenzyGrantsPlayerXP)", game.frenzy_kill_xp);
         switch!(app, "free-wild-wasteland", "Free Wild Wasteland", "Wild Wasteland can be taken without using one of the trait choices. (Stewie's Tweaks bFreeWildWasteland)", game.free_wild_wasteland);
+        switch!(app, "merge-race-hairs-and-eyes", "Merge Race Hairs and Eyes", "Combine hair and eye lists from every plugin that edits a race instead of letting the last plugin win. Takes effect in character creation at the next start.", game.merge_race_hairs_and_eyes);
+        switch!(app, "share-playable-hairs-and-eyes", "Share Playable Hairs and Eyes", "Offer every playable hair and eye option to every playable race, keeping each race's own entries first. Takes effect in character creation at the next start.", game.share_playable_hairs_and_eyes);
         switch!(app, "stats-xp-percent", "Experience as a Percentage", "The Stats page shows experience as how far through the level the player is, in percent. (Stewie's Tweaks bStatsMenuPercentageXP)", game.stats_xp_percent);
         switch!(app, "repair-same-first", "Repair List: Same Item First", "In the Pip-Boy repair list, parts that are the same item come first, the rest by name. (Stewie's Tweaks bSortPipboyRepairMenu)", game.repair_same_first);
         switch!(app, "repair-low-first", "Repair List: Low Condition First", "In the Pip-Boy repair list, parts in worse condition come first and the best at the bottom. (Stewie's Tweaks bInvertPipboyRepairMenuSorting)", game.repair_low_first);
@@ -2038,7 +2058,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "water-shows-h2o", "Water Sources Show H2O", "A tap's or puddle's prompt shows how much H2O a drink takes off. (Stewie's Tweaks bWaterSourcesShowH2O)", game.water_shows_h2o);
         switch!(app, "no-respec", "No Character Remake Offer", "Leaving Doc Mitchell's area does not offer to change your character. (Stewie's Tweaks bDisableCharacterRespec)", game.no_respec);
         switch!(app, "weapon-impacts", "Weapon Impact Effects", "A shot that strikes the weapon in someone's hands sparks and sounds like metal, with no blood. (Stewie's Tweaks bWeaponImpactEffects)", game.weapon_impacts);
-        switch!(app, "robots-heal-with-scrap", "Robot Companions Heal With Scrap Metal", "The companion wheel's Heal gives a robot companion Scrap Metal instead. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal)", game.robots_heal_with_scrap);
+        switch!(app, "robots-heal-with-scrap", "Robot Companions Heal With Scrap Metal", "The companion wheel's Use Stimpak gives a robot companion Scrap Metal instead. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal)", game.robots_heal_with_scrap);
         amount!(app, "robot-heal-base", "Scrap Metal: Health Each", "Health one Scrap Metal gives a robot companion. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal, fBase)", 200.0, f32, game.robot_heal_base);
         amount!(app, "robot-heal-per-repair", "Scrap Metal: Health per 10 Repair", "Health added for each 10 points of your Repair skill. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal, fRepairMult)", 50.0, f32, game.robot_heal_per_repair);
         amount!(app, "robot-heal-expert", "Scrap Metal: Robotics Expert Bonus", "Health added when you have Robotics Expert. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal, fRoboticsExpertBonus)", 200.0, f32, game.robot_heal_expert);
@@ -2134,7 +2154,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "mark-notes-unread", "Mark Notes Unread", "A right click on a note in the Pip-Boy marks it unread again. (Stewie's Tweaks bMarkNotesUnread)", game.mark_notes_unread);
         switch!(app, "full-barter-total", "Barter Total Past the Merchant's Caps", "Barter shows the whole total past the merchant's caps, though it pays only those. (Stewie's Tweaks bShowBarterTotalWhenOverSellLimit)", full_barter_total);
         switch!(app, "compass-fade-left", "Compass Fades on the Left", "Marks on the compass fade toward its left end (quest marks stay whole), for a compass seen from its middle. (Stewie's Tweaks bCompassFadeLeftSide)", compass_fade_left);
-        switch!(app, "custom-dead-zones", "Controller Dead Zones", "The sticks use the dead zones below instead of the game's (12% of a push); 0% takes every movement. (Stewie's Tweaks bDisableControllerDeadzones)", custom_dead_zones);
+        switch!(app, "custom-dead-zones", "Controller Dead Zones", "The sticks use the dead zones below, not the game's (left 24%, right 12%); 0% takes every movement. (Stewie's Tweaks bDisableControllerDeadzones)", custom_dead_zones);
         part!(app, "left-dead-zone", "Left Stick Dead Zone", "The share of a push the left stick ignores, with Controller Dead Zones on. (Stewie's Tweaks iControllerDeadzone)", left_dead_zone);
         part!(app, "right-dead-zone", "Right Stick Dead Zone", "The share of a push the right stick ignores, with Controller Dead Zones on. (Stewie's Tweaks iControllerDeadzoneRS)", right_dead_zone);
         switch!(app, "custom-trigger-dead-zones", "Trigger Dead Zones", "LT and RT count as pressed at the points below instead of three quarters down. (Stewie's Tweaks bControllerTriggerDeadzones)", custom_trigger_dead_zones);
@@ -2426,7 +2446,7 @@ fn trigger_dead_zones(tweaks: Res<TweakSettings>, mut pads: Query<&mut bevy::inp
 /// The Last Weapon key: the weapon the player held before the one now is equipped
 /// again (put away, as a hotkey's new weapon is) [design: docs/design/tweaks.md]. The weapons are followed
 /// each frame: `(now, before)`.
-fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut control: ResMut<crate::control::PlayerControl>, mut seen: Local<(Option<fnv_sim::FormId>, Option<fnv_sim::FormId>)>) {
+fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut control: ResMut<crate::control::PlayerControl>, mut seen: Local<(Option<fnv_sim::FormId>, Option<fnv_sim::FormId>)>, mut script: Option<ResMut<crate::script::ScriptState>>) {
     use fnv_sim::FormId;
     let forms = sim.forms;
     let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
@@ -2444,6 +2464,9 @@ fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
         info!("tweaks: Last Weapon: none to go back to");
         return;
     };
+    crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+        game.itr_before_weapon_equip(FormId::PLAYER_REF, before, fnv_sim::inventory::Pick::ANY, false);
+    });
     match sim.world.equip(FormId::PLAYER_REF, before) {
         Ok(_) => {
             control.weapon_out = false;
@@ -2474,7 +2497,7 @@ fn radio_volume_keys(input: crate::bindings::ControlInput, volumes: Option<Res<c
 /// The Drop Weapon key: the equipped weapon falls in front of the player as the
 /// Pip-Boy's Drop puts it (a new reference turned as the player faces, `RefChanged`)
 /// [design: docs/design/tweaks.md]. Not one that can't be dropped (a quest's).
-fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut changed: MessageWriter<crate::RefChanged>) {
+fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut changed: MessageWriter<crate::RefChanged>, mut script: Option<ResMut<crate::script::ScriptState>>) {
     use fnv_sim::FormId;
     if *state.get() != crate::PlayState::Playing || !input.just_pressed(crate::bindings::Control::DropWeapon) {
         return;
@@ -2489,6 +2512,9 @@ fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
         info!("tweaks: Drop Weapon: {item} can't be dropped");
         return;
     }
+    crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+        game.itr_before_weapon_drop(FormId::PLAYER_REF, item);
+    });
     match sim.world.drop_equipped(FormId::PLAYER_REF, item) {
         Ok(refs) => {
             let heading = sim.world.peek(FormId::PLAYER_REF).map_or(0.0, |p| p.rot[2]);
@@ -2535,9 +2561,9 @@ fn objectives_on_arrival(
         .objectives
         .iter()
         .filter(|(_, o)| o.displayed && !o.completed)
-        .filter_map(|(i, _)| rt.game.objective_text(fnv_sim::FormId(q), *i).map(|t| rt.game.expand_codes(&t)))
-        .filter(|t| !t.trim().is_empty())
-        .map(|t| crate::script_events::Objective { quest: q, text: t.trim().to_string(), completed: false })
+        .filter_map(|(i, _)| rt.game.objective_text(fnv_sim::FormId(q), *i).map(|t| (*i, rt.game.expand_codes(&t))))
+        .filter(|(_, t)| !t.trim().is_empty())
+        .map(|(index, t)| crate::script_events::Objective { quest: q, index, text: t.trim().to_string(), completed: false })
         .collect();
     if !list.is_empty() {
         last.1 = now;
@@ -3444,7 +3470,8 @@ pub(crate) fn sync(
         if c.remember_history != tweaks.remember_console_history {
             c.remember(tweaks.remember_console_history);
         }
-        if tweaks.console_output_file && !c.auto_output_done {
+        // A benchmark's play mode writes no file into the home (#5421).
+        if tweaks.console_output_file && !c.auto_output_done && !crate::benchmark_run() {
             c.auto_output();
         }
     }
