@@ -126,7 +126,8 @@ C:\Games\NVForever\                 ← Stable install (unchanged, updater as to
   `plan`, `apply`, its journal and crash-safe swap) pointed at `nightly\`. It replaces the
   files in place. One previous nightly is kept under `nightly\update\previous\` for Roll back
   (the updater already keeps only one); when the next update lands the older one is deleted.
-  **[decide: keep 1 previous nightly (≈ one extra install's size) or 0]**
+  Exactly one, never more: about one extra install's size, so a broken nightly can be left
+  without waiting for the next day's build [design: owner 2026-12-10, #7279].
 - The previous-version folder is named by build id, not version (all nightlies after 0.9.2
   are "0.9.2" to Cargo, so `previous\v0.9.2` would collide).
 - The download staging folder (`<cache>\updates\nightly\`) is deleted after each install;
@@ -252,7 +253,8 @@ said no sends nothing from either channel [design: owner 2026-12-10, #7279].
    kept apart, with the copy offer (§6).
 3. ~~Nightly updates: automatic at launcher start, or on a click.~~ Decided 2026-12-10:
    on a click, as on stable (§7).
-4. Keep one previous nightly for Roll back, or none (smallest disk use).
+4. ~~Keep one previous nightly for Roll back, or none.~~ Decided 2026-12-10: keep one
+   (§5).
 5. Nightly releases kept on GitHub: 7 or 14.
 6. ~~Reports from nightlies: on, split by channel.~~ Decided 2026-12-10: on, for players
    who said yes, split by channel on the dashboard (§8).
