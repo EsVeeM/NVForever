@@ -1652,8 +1652,9 @@ fn nif_fragment(
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = vec4(out.color.rgb * blend_colour_scale(out.color.a), out.color.a);
     }
-    // A lit alpha-blended shape (glass, bottles; nif_material.rs LIT_BLEND_DISPLAY_DEF, which
-    // leaves out hair, landscape layers and the Pip-Boy screen): the same factor, so lit
+    // Every lit alpha-blended shape, glass and any other (nif_material.rs
+    // LIT_BLEND_DISPLAY_DEF, which leaves out hair, landscape layers and the Pip-Boy screen;
+    // only glass was checked in frames): the same factor, so lit
     // glass over a dark room is not the pale film Bevy's linear blend makes of it
     // [hypothesis, docs/spec-notes/nif.md §6 "Alpha blend of lit glass", #5910].
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR && NVF_LIT_BLEND_DISPLAY) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {

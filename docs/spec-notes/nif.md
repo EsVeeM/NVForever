@@ -864,8 +864,9 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   in display values): p = 1, q = 1 (the old blend) 0.052, and 0.096 where behind is
   0.2 or darker; p = 1.5, q = 1 0.037, and 0.037 there; the best, p = 1.4, q = 1.1,
   0.036. The same power as additive shapes; the share behind is kept so smoke still
-  hides as much of the room as before. Lit blended shapes other than glass (hair edges,
-  landscape layers) are not changed; lit glass since #5910 (next entry). Open: no frame
+  hides as much of the room as before. Lit blended hair edges and landscape layers are not
+  changed; every other lit alpha blend, glass and not glass alone, since #5910 (next
+  entry). Open: no frame
   was measured against the game's yet.
 - **Alpha blend of lit glass** (#5910, player report: the Prospector Saloon's drinking
   glasses and a "broken pane" read milky). The glasses on the bar are `DrinkingGlass02`
@@ -892,7 +893,10 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     the original's frame]. Only with the original's lighting order (not under Physical
     lighting), and not on hair, landscape layers, the Pip-Boy screen or premultiplied
     (window) glass. The glass stays as opaque as its alpha says; it is dimmer, not
-    clearer.
+    clearer. The def is not limited to glass: every other lit SRC_ALPHA / INV_SRC_ALPHA
+    shape takes it too (`nif_material::lit_blend_display_applies`), decals and cobwebs
+    drawn so among them. Only frames of the Prospector Saloon's glasses were looked at;
+    frames of other lit blends (decals, cobwebs and the like) were not checked.
   - The "broken pane" over the counter: the bar's back wall holds `RestroomMirror02`/`03`
     (0x00107C89, 0x00107D66-0x00107D69 at x -22, z 3570), whose `RestroomMirror0N:1` is
     `BrokenGlassSheet01.dds`, alpha-tested (NiAlphaProperty 0x12EC, threshold 128: 64 %

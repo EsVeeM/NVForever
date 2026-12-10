@@ -629,11 +629,13 @@ fn blended_discard_applies(descriptor: &RenderPipelineDescriptor, mesh_key: Mesh
         && descriptor.depth_stencil.as_ref().is_none_or(|d| d.depth_write_enabled != Some(true) && !d.stencil.is_enabled())
 }
 
-/// The main pass's shader def by which a lit alpha-blended shape (glass, bottles) has its
-/// colour scaled as an unlit one's is ([`blend_colour_scale`]), so its blend puts about
-/// what the game's display-value blend puts [hypothesis, docs/spec-notes/nif.md §6
-/// "Alpha blend of lit glass", #5910]. Only with the original's lighting order (not under
-/// Physical lighting).
+/// The main pass's shader def by which every lit alpha-blended shape that
+/// [`lit_blend_display_applies`] admits has its colour scaled as an unlit one's is
+/// ([`blend_colour_scale`]), so its blend puts about what the game's display-value blend
+/// puts [hypothesis, docs/spec-notes/nif.md §6 "Alpha blend of lit glass", #5910]. Not
+/// glass alone: decals, cobwebs and any other lit SRC_ALPHA / INV_SRC_ALPHA shape take it
+/// too; only the Prospector Saloon's glasses were looked at in frames. Only with the
+/// original's lighting order (not under Physical lighting).
 pub const LIT_BLEND_DISPLAY_DEF: &str = "NVF_LIT_BLEND_DISPLAY";
 
 /// Whether a pipeline takes [`LIT_BLEND_DISPLAY_DEF`]: the main pass of a plain alpha blend
@@ -1248,7 +1250,7 @@ impl MaterialExtension for NifSurface {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(LIT_BLEND_DISPLAY_DEF));
                 static NOTED: std::sync::Once = std::sync::Once::new();
-                NOTED.call_once(|| info!("nif material: lit alpha-blended shapes (glass) take the display-value blend factor ({LIT_BLEND_DISPLAY_DEF}, #5910)"));
+                NOTED.call_once(|| info!("nif material: every lit alpha blend (glass and any other; not hair, landscape layers or the Pip-Boy screen) takes the display-value blend factor ({LIT_BLEND_DISPLAY_DEF}, #5910)"));
             }
         }
         // Last: it reads the depth write and alpha to coverage set above.
@@ -2588,6 +2590,9 @@ mod tests {
         let glass = NifSurfaceKey::from(&NifSurface::default());
         let blend = MeshPipelineKey::BLEND_ALPHA;
         assert!(lit_blend_display_applies(&main, blend, &glass, false));
+        // Not glass alone: any other lit plain blend, a decal among them, takes it too
+        // (nif.md §6 "Alpha blend of lit glass").
+        assert!(lit_blend_display_applies(&main, blend, &NifSurfaceKey::from(&NifSurface { decal: true, ..default() }), false));
         // Not in a prepass, nor under Physical lighting.
         assert!(!lit_blend_display_applies(&prepass, blend, &glass, false));
         assert!(!lit_blend_display_applies(&main, blend, &glass, true));
