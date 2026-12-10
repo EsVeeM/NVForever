@@ -1606,6 +1606,8 @@ fn mirror_game_impl(
     // reference is told from the frame after a script first asks about it. A game whose
     // scripts never use them walks no tree here.
     let placed_particle_refs: HashSet<u32> = particles.as_deref().map(crate::particles::placed_ref_set).unwrap_or_default();
+    let mut undrawn_new = 0usize;
+    let mut undrawn_first: Option<u32> = None;
     for r in watched {
         if let Some(model) = index.drawn_flat(r.0) {
             if flat_published.get(&r.0).is_some_and(|(m, rev)| m == model && *rev == *flat_revision)
@@ -1630,8 +1632,12 @@ fn mirror_game_impl(
         } else { &[ModelView::Reference] };
         for &view in views {
             let Some(root) = index.root_of(r.0, view) else {
+                // Each such reference is counted once per run and told in one line per
+                // frame below: a load order whose scripts give runtime nodes to thousands
+                // of forms watches them all, and a line each flooded the log [design].
                 if logged.insert(r.0) {
-                    info!("nif mirror: {:08X} watched, not drawn", r.0);
+                    undrawn_new += 1;
+                    undrawn_first.get_or_insert(r.0);
                 }
                 published_models.remove(&(r.0, view));
                 game.scene.forget_model(r, view);
@@ -1805,6 +1811,9 @@ fn mirror_game_impl(
                 published_models.insert((r.0, view), publish_key);
             }
         }
+    }
+    if let Some(first) = undrawn_first {
+        info!("nif mirror: {undrawn_new} more watched reference(s) not drawn, first {first:08X}");
     }
     // The vertices of the shapes scripts asked about (SUP's NifBlockGetVerticles), in the
     // shape's own space as its mesh holds them; none for a mesh kept on the GPU only

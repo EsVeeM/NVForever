@@ -1208,6 +1208,26 @@ How many fixed steps a second play takes [design: the owner's approved plan,
   buoyancy (rates over `dt`), the drawn height's spring (exact over `dt`), the ragdolls'
   and wrecks' calm rules (seconds), the residents' stuck rule (frame seconds). The step
   counts left (`steps_blocked`, `held_steps`, the status line's) are report tallies.
+- **The landing table's entries last 1/60 s at every rate** (#7152, 2026-12-10)
+  [design]: a step takes the entry whose 1/60 s holds the step's start
+  (`air::landing_index`, floor of seconds × 60). The table was read at the nearest entry
+  (rounded), which at 120 Hz took each entry half a step early and cut the slow-down
+  after a landing (the first two entries, 81 units/s) from 33 ms to 25 ms; at 60 Hz the
+  entry is the step count either way, so nothing changes there.
+- **A jump and a start at 60 and 120 Hz** (#7152, a player report that jumps and starting
+  to move felt heavier at 120) [observed: `nvf-play` tests `player::rate_feel_tests`,
+  through the whole player step with Movement Inertia off and on, drawn at 120 and at 60
+  frames a second]: a standing and a running jump peak at 61.6 units and land after
+  0.85 s at both rates; the feet follow the same heights over time to within 0.01 units
+  and the same distance (with Movement Inertia off exactly, since the landing table fix
+  above, 2.6 units apart before it; on, within 1.3 units, its spring); a start from rest
+  reaches run speed alike. The character is off the ground from the
+  jump's first step at 60, 120, 144 and 160 Hz (not counted as walking off an edge, which
+  would land it early and smooth its drawn height as the ground's). The one difference
+  drawn is the interpolation's: the player is drawn between the last two steps, one step
+  behind, 16.7 ms at 60 and 8.3 ms at 120 [design: `PhysState::draw_alpha`]. Nothing in
+  the physics makes 120 heavier; what the player felt is not found [hypothesis: a
+  frame-paced part of the view or the clips].
 - **What changes with the rate** [observed: `fnvtool phys walk` with the
   `parity-lab/inputs/layer4/move_*.walk.json` scripts scaled to the same seconds at each
   rate, and `character_rules_hold_at_every_physics_rate` in

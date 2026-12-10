@@ -437,7 +437,7 @@ fn put_look(menus: &Handle<NifMaterial>, look: &ScreenLook, materials: &mut Asse
 /// give the shapes their own materials back otherwise, or when the rig was rebuilt. A copy
 /// is made once for each source, and no shared source material is touched.
 /// Returns whether an existing copy changed source [design: this file, #1803].
-fn wear_materials((on, eligible): (bool, impl Fn(Entity) -> bool), announce: bool, image: &Handle<Image>, parts: &mut Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, field: &mut StealthField, materials: &mut Assets<NifMaterial>, swapped: &mut Swapped) -> bool {
+fn wear_materials((on, eligible, projected): (bool, impl Fn(Entity) -> bool, Option<&crate::ui_project::BoundSurfaces>), announce: bool, image: &Handle<Image>, parts: &mut Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, field: &mut StealthField, materials: &mut Assets<NifMaterial>, swapped: &mut Swapped) -> bool {
     let find = |parts: &Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, part: PipBoyPart| parts.iter().find(|(e, p, _)| **p == part && eligible(*e)).map(|(e, _, m)| (e, m.0.clone()));
     let model_screen = find(parts, PipBoyPart::Screen);
     let model_glare = find(parts, PipBoyPart::Glare);
@@ -464,6 +464,9 @@ fn wear_materials((on, eligible): (bool, impl Fn(Entity) -> bool), announce: boo
         if let Some(original) = field.take_original(e, &own, materials) {
             own = original;
             if announce { info!("pipboy: the menus are on the screen drawn plain under the Stealth Boy"); }
+        }
+        if let Some(source) = projected.and_then(|surfaces| surfaces.underlying_material(e, &own)) {
+            own = source;
         }
         let menus = copy_of(&mut swapped.menus, &own, Some(image), materials, |source| menus_material(source, image.clone()));
         if let Ok((_, _, mut m)) = parts.get_mut(e) {
@@ -561,13 +564,14 @@ pub(crate) fn show_screen(
     mut materials: ResMut<Assets<NifMaterial>>,
     mut swapped: Local<Swapped>,
     worn: Option<ResMut<MenusWorn>>,
+    projected: Option<Res<crate::ui_project::BoundSurfaces>>,
 ) {
     let Some(screen) = screen else { return };
     let model_has_screen = parts.iter().any(|(_, p, _)| *p == PipBoyPart::Screen);
     let mask = mask.as_deref().map_or(0, |mask| mask.0);
     let eligible = |e| mask == 0 || !visibility.get(e).ok().and_then(|(_, shape, _, _)| shape).is_some_and(|shape| shape.hidden(mask));
     // [design: this file] Compare Copied.source after resolving any Stealth Boy copy.
-    if wear_materials((screen.on_model, eligible), pip.warming.is_none(), &screen.image, &mut parts, &mut field, &mut materials, &mut swapped) {
+    if wear_materials((screen.on_model, eligible, projected.as_deref()), pip.warming.is_none(), &screen.image, &mut parts, &mut field, &mut materials, &mut swapped) {
         pip.invalidate_warm();
     }
     if let Some(mut worn) = worn {
@@ -1410,7 +1414,7 @@ pub(crate) mod tests {
         app.init_resource::<StealthField>().init_resource::<Assets<NifMaterial>>().init_resource::<Reported>().insert_resource(Announce(true)).insert_resource(On(false, Handle::default())).add_systems(
             Update,
             |on: Res<On>, announce: Res<Announce>, mut reported: ResMut<Reported>, mut parts: Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, mut field: ResMut<StealthField>, mut materials: ResMut<Assets<NifMaterial>>, mut swapped: Local<Swapped>| {
-                wear_materials((on.0, |_| true), announce.0, &on.1, &mut parts, &mut field, &mut materials, &mut swapped);
+                wear_materials((on.0, |_| true, None), announce.0, &on.1, &mut parts, &mut field, &mut materials, &mut swapped);
                 reported.0 = swapped.reported;
             },
         );
@@ -1574,7 +1578,7 @@ pub(crate) mod tests {
         copy.extension.refract = true;
         let copy = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(copy);
         app.world_mut().get_mut::<MeshMaterial3d<NifMaterial>>(glare).unwrap().0 = copy.clone();
-        app.world_mut().resource_mut::<StealthField>().keep_original(glare, own_glare.clone());
+        app.world_mut().resource_mut::<StealthField>().keep_original(glare, own_glare.clone(), copy.clone());
         app.world_mut().insert_resource(On(true, Handle::default()));
         app.update();
         let materials = app.world().resource::<Assets<NifMaterial>>();

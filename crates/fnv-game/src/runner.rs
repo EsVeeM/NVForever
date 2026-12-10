@@ -1012,6 +1012,9 @@ fn apply_given(g: &mut Game, gv: &Given) -> Result<(), String> {
             if let Some(t) = talked_to_pc {
                 g.extra.entry(r).or_default().talked_to_pc = *t;
             }
+            // As script Lock/Unlock do: Lock writes the reference's own lock, Unlock the
+            // source lock (`World::lock_source`) [hypothesis, #2538]; a package's lock
+            // flag locks the source instead (#7050), but this input stands for a script's.
             match locked {
                 Some(true) => g.world.lock(r, None).map_err(|e| e.to_string())?,
                 Some(false) => g.world.unlock(r).map_err(|e| e.to_string())?,
@@ -1696,7 +1699,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             let target = match def.target.map(|t| t.kind) {
                 Some(TargetKind::Reference(Some(r))) => r,
                 Some(TargetKind::LinkedReference) => {
-                    g.world.placed.get(a).and_then(|r| r.linked).ok_or_else(|| format!("{} has no linked reference to talk to", g.data.name(a)))?
+                    g.linked_ref(a).ok_or_else(|| format!("{} has no linked reference to talk to", g.data.name(a)))?
                 }
                 _ => return Err(format!("{} names no reference to talk to", g.data.name(p))),
             };

@@ -1087,6 +1087,21 @@ expect = [
 ]
 
 [[scenario]]
+name = "physics-rate-120-jumps"
+source = "issue #7152 (player report: at 120 Hz jumps and starting to move felt heavier than at 60), docs/spec-notes/physics.md §5.4: at --physics-hz 120 with the frame cap at 120 (the reporter's settings) two standing jumps and a running jump are taken and land, at about a jump's speed (sqrt(2·g·61.6) = 291 units/s); the unit tests player::rate_feel_tests compare the heights over time"
+areas = ["physics"]
+paths = ["crates/fnv-phys/src/air.rs", "crates/fnv-phys/src/character.rs", "engine/nvf-play/src/player.rs", "engine/nvf-play/src/phys_rate.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_CONTROL = "6:jump,8:jump,10.5:jump", NVF_PLAY_TEST_MOVE = "10:1:0,12:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "14", "--physics-hz", "120", "--log-frame-times", "5", "--frame-cap", "120"]
+run_seconds = 14
+note = "The view logs the fastest fall it saw at the end of a frame's steps (nvforever player_body.rs), below the touchdown speed by the steps of the last frame in the air: a hitch shows as a slower landing (first run 2026-12-10: 287, 258 and 213 units/s, the third a running jump onto Goodsprings' rising ground; the first two 0.81 and 0.82 s from the press to the landing line, a full jump). The heights over time are compared at 60 and 120 Hz by the unit tests"
+expect = [
+  { re = 'phys: physics rate 120 Hz \(--physics-hz 120\)', count = 1, label = "at 120 Hz" },
+  { re = 'player view: landed at (2\d\d|30\d) units/s', min = 3, label = "three jumps land at about a jump's speed (291 units/s at the take-off height)" },
+  { re = 'the player jumped 3 and landed 3 times', count = 1, label = "three jumps taken and landed at 120 Hz" },
+]
+
+[[scenario]]
 name = "physics-rate-display"
 source = "docs/spec-notes/physics.md §5 (the physics rate): --physics-hz display follows the frame rate the display's pace holds (the cap in effect, else the refresh rate), within 60 to 160"
 areas = ["physics"]
@@ -8943,6 +8958,25 @@ expect = [
 order = [["terminal 0x0014B0A7 plays Open before its screen", "terminal: open 0x0014B0A7", "terminal 0x0014B0A7 closes"]]
 
 [[scenario]]
+name = "companion-fire-terminal-twice"
+source = "#7146 (crash report, 0.9.2): a main-thread access violation 0.1 s after the second \"Yes.\" of the Lucky 38 casino's Companion Dismissal Terminal, used twice in two seconds with companions hired. Each \"Yes.\" (TERM 0x0017B79F) runs ShowMessage P04CompanionFireMSG, StartQuest P04CompanionFireQuest and ForceTerminalBack; the quest's GameMode (SCPT 0x0017B777) fires one humanoid and one critter companion per run (SetPlayerTeammate 0, RemoveFromFaction, MoveTo its home marker) and stops itself [documented: FalloutNV.esm via fnvtool]"
+note = "Lucky 38 casino floor. Boone hired as in companion-wheel-boone (VFreeformNovac.nSnipersRevengeStage 30, his recruit line 0x0015F30D), first put beside the player; Rex (RexREF 0x0010D8DF) put beside the player and made a teammate the short way (VNPCFollowers.RexHired 1, SetPlayerTeammate 1), which is all the quest's critter branch tests. The terminal (REFR 0x0017B811, base P04CompanionFireTerminal) is opened at 14 s and Dismiss all companions, Yes. taken twice a second apart, the second while the first StartQuest is still pending (StartQuest of a running quest starts nothing); the quest's GameMode runs once the terminal is left at 19.5 s, half a second after the second Yes., and moves both out of the loaded cells (Boone to Novac, Rex to his home marker) in one frame. The run must end normally (the crash guard of every scenario)"
+areas = ["followers", "terminal", "scripts"]
+paths = ["crates/fnv-game/src/functions/refs.rs", "crates/fnv-game/src/followers.rs", "engine/nvforever/src/residents.rs", "engine/nvf-play/src/terminal.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:moveto:CraigBooneREF:player:0:150:0,2.5:var:VFreeformNovac:nSnipersRevengeStage:30,3:info:0x0015F30D:CraigBooneREF,5:moveto:RexREF:player:150:0:0,6:var:VNPCFollowers:RexHired:1", NVF_PLAY_TEST_CONSOLE = "7:0010D8DF.setplayerteammate 1; close", NVF_PLAY_TEST_TERMINAL = "14:open:0017B811,16:item:0,17:item:1,18:item:0,19:item:1,19.5:exit" }
+args = ["--cell", "Lucky38CasinoFloor01", "--play", "--pos=1087,-2290,7690", "--heading", "50", "--hour", "12", "--no-voice"]
+run_seconds = 35
+expect = [
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayer', label = "Boone hired: his Follow package" },
+  { re = 'terminal: chose "Yes." of P04CompanionFireTerminalSub', count = 2, label = "Yes. taken twice" },
+  { re = 'QuestStarted \{ quest: 0x0017BA12 \}', label = "the first Yes. starts P04CompanionFireQuest" },
+  { re = 'script: CraigBooneREF moved to Some\(0x000CAE83\)', label = "the quest fires Boone: MoveTo BooneHomeMarkerREF, out of the loaded cells" },
+  { re = 'script: RexREF moved to Some\((?!0x0010D512)', label = "and Rex: MoveTo RexHomeMarker" },
+  { text = "run log: the game exited normally", label = "no crash after the dismissal (#7146)" },
+]
+order = [['terminal: chose "Yes." of P04CompanionFireTerminalSub', "terminal: closed", "script: CraigBooneREF moved to Some(0x000CAE83)"]]
+
+[[scenario]]
 name = "dam-elevator-disabled-player"
 source = "#2617: on the Legion route, once VHDLegionBattle.IntakeTowerStrategy is 2, VHDIntakeTowerLegionaryDespawnScript (SCPT 0013CA2C) disables whoever enters its trigger, the player too; a disabled actor's Activate does nothing, so the Power Plant 01 elevator VHDODeckElevREF (0013151C, SCPT 0014659A, OnActivate ending in a bare Activate) played its sound and never took the player through. Disable now leaves the player enabled (functions::refs::disable_ref, doors.md section 6)"
 note = "Strategy 2 by the console at 3 s (the result script of INFO 0013CA26 sets it in play); the script aid moves the player into VHDIntakeTowerLegionaryDespawnTriggerREF (0013CA72) at 5 s, back to the elevator at 11 s and activates it at 15 s as the player's own E would [observed: fnvtool script decompile, esm decode]"
@@ -9543,12 +9577,12 @@ expect = [
 [[scenario]]
 name = "hello-shared-quest-order"
 source = "[hypothesis] #1895: Info Index places shared lines within the listing quest (docs/spec-notes/dialogue.md section 1.2); [design] crates/fnv-game/src/data.rs shared_lines preserves the Powder Ganger Random pool"
-note = "[design] Only issue-listed actor 000F0AF8 is handed to residents. Detection is disabled before approaching; the player alternates between offsets 900 and 100 units from that actor to rearm hellos (crates/fnv-ai/src/social.rs HELLO_DISTANCE / HELLO_REARM), the approaches 65 s apart since #2156: an actor that said an idle line says no other for 60 s (IDLE_LINE_AGAIN). Four approaches must choose eligible Random lines, never the later plain line; a line said in the last 180 s is not said again, so the four are the pool's four lines. Seeded variation is checked in dialogue_data.rs; this scenario does not require distinct picks. The ganger is restrained at 1 s (#2011): it stays where it stands and keeps its package, so each approach finds it standing; before #2011 it stood through a seatless meal from about 12:09, now it goes on wandering, and an actor on its way does not say hello (crates/fnv-ai/src/social.rs)"
+note = "[design] Only issue-listed actor 000F0AF8 is handed to residents. Detection is disabled before approaching; the player alternates between offsets 900 and 100 units from that actor to rearm hellos (crates/fnv-ai/src/social.rs HELLO_DISTANCE / HELLO_REARM), the approaches 75 s apart: the waits count game time, which stops under the moveto's loading screen and the console (#7126; 65 s apart from #2156 left 2-3 s of game time to spare): an actor that said an idle line says no other for 60 s (IDLE_LINE_AGAIN). Four approaches must choose eligible Random lines, never the later plain line; a line said in the last 180 s is not said again, so the four are the pool's four lines. Seeded variation is checked in dialogue_data.rs; this scenario does not require distinct picks. The ganger is restrained at 1 s (#2011): it stays where it stands and keeps its package, so each approach finds it standing; before #2011 it stood through a seatless meal from about 12:09, now it goes on wandering, and an actor on its way does not say hello (crates/fnv-ai/src/social.rs)"
 areas = ["dialogue", "ai", "residents"]
 paths = ["crates/fnv-game/src/data.rs", "crates/fnv-game/src/dialogue.rs", "crates/fnv-game/tests/dialogue.rs", "crates/fnv-game/tests/dialogue_data.rs", "docs/spec-notes/dialogue.md", "crates/fnv-ai/src/social.rs"]
 args = ["--cell", "Goodsprings", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F0AF8"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "1:000F0AF8.SetRestrained 1;1.5:close;3:tdetect;3.5:close;8:player.moveto 000F0AF8 0 900 0;8.5:close;15:player.moveto 000F0AF8 0 100 0;15.5:close;73:player.moveto 000F0AF8 0 900 0;73.5:close;80:player.moveto 000F0AF8 0 100 0;80.5:close;138:player.moveto 000F0AF8 0 900 0;138.5:close;145:player.moveto 000F0AF8 0 100 0;145.5:close;203:player.moveto 000F0AF8 0 900 0;203.5:close;210:player.moveto 000F0AF8 0 100 0;210.5:close" }
-run_seconds = 223
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "1:000F0AF8.SetRestrained 1;1.5:close;3:tdetect;3.5:close;8:player.moveto 000F0AF8 0 900 0;8.5:close;15:player.moveto 000F0AF8 0 100 0;15.5:close;83:player.moveto 000F0AF8 0 900 0;83.5:close;90:player.moveto 000F0AF8 0 100 0;90.5:close;158:player.moveto 000F0AF8 0 900 0;158.5:close;165:player.moveto 000F0AF8 0 100 0;165.5:close;233:player.moveto 000F0AF8 0 900 0;233.5:close;240:player.moveto 000F0AF8 0 100 0;240.5:close" }
+run_seconds = 253
 expect = [
   { re = 'ai \[.*\] 000F0AF8: says hello to the player .* line 0x(00151A7B|00151A7A|0015694C|0015694D)\b', min = 4, label = "four approaches select from the eligible Random pool" },
 ]
@@ -11832,6 +11866,24 @@ expect = [
 forbid = [
   { re = 'npc combat: CraigBooneREF \S+ fights the player', label = "Boone fights the player" },
   { re = 'provocation: CraigBooneREF .*fights back', label = "Boone turns on the player" },
+]
+
+[[scenario]]
+name = "companion-stray-hit-bystander"
+source = "issue #6310 (player report R-ZR7EHJFR, 0.9.2): a stray shot by Boone, the player's teammate, on an NCR trooper turned every trooper near hostile. A teammate's hit on an actor it is not fighting counts as the player's friendly fire, judged by the victim's reaction to the player with the in-combat allowances (iFriendHitCombatAllowed, 4 in FalloutNV.esm, for a Friend or a Neutral; an Ally never turns); crates/fnv-game/src/provocation.rs module notes"
+note = "Goodsprings, as package-escort-fights: Boone is put beside the player at 2 s and hired by his recruit line (INFO 0x0015F30D, as follower-door-off-navmesh) at 3 s; a Goodsprings settler is put 300 units off at 4 s. The hit aid has Boone hit the settler for 1 point at 8, 9 and 10 s (each more than fFriendMinimumLastHitTime apart, all within fFriendHitTimer): three stray hits, each let pass. Before #6310 the first one gave the settler a grudge against Boone (by Boone's own factions, neutral to Goodsprings)"
+areas = ["followers", "combat"]
+paths = ["crates/fnv-game/src/provocation.rs", "crates/fnv-game/src/combat_group.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2:moveto:CraigBooneREF:player:0:100:0,3:info:0x0015F30D:CraigBooneREF,4:moveto:GoodspringsSettler01Ref:player:300:0:0", NVF_PLAY_TEST_HIT = "8:GoodspringsSettler01Ref:1:by=CraigBooneREF,9:GoodspringsSettler01Ref:1:by=CraigBooneREF,10:GoodspringsSettler01Ref:1:by=CraigBooneREF" }
+args = ["--cell", "Goodsprings", "--pos=-71400,3600,8352", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 20
+expect = [
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayer', label = "Boone hired: his Follow package" },
+  { re = 'provocation: GoodspringsSettler01Ref \S+ \((friend|ally|neutral), in combat\) lets a hit by CraigBooneREF \S+ pass \(3 counted', label = "the third stray hit is let pass too" },
+]
+forbid = [
+  { re = 'provocation: GoodspringsSettler01Ref \S+ .*is attacked by CraigBooneREF', label = "the settler turns on Boone over a stray hit" },
+  { re = 'npc combat: GoodspringsSettler01Ref \S+ fights', label = "the settler fights" },
 ]
 
 [[scenario]]
@@ -18587,10 +18639,10 @@ expect = [
 [[scenario]]
 name = "package-escort-fights"
 source = "An escort joins its charge's fights (fnv-game provocation.rs escorts_assist; docs/spec-notes/packages.md §3.1)"
-note = "the package-escort setup (a Goodsprings settler 256 units from the player given GomezEscortToAtrium, whose charge is the player); at 7 s Victor (VVictorFaction, neutral to the settler and the player) is put 700 units off and set on the player with StartCombat; the player is in god mode. The settler, which would leave Victor alone, takes up the player's fight against him"
+note = "the package-escort setup (a Goodsprings settler 256 units from the player given GomezEscortToAtrium, whose charge is the player); at 7 s Victor (VVictorFaction, neutral to the settler and the player) is put 700 units off and set on the player with StartCombat; the player is in god mode. The settler, which would leave Victor alone, takes up the player's fight against him. VictorREF 0x00103DFE is initially disabled, so it is enabled at 6.5 s: since 315b3c9b6 (PR #5463) a fight with an attacker not in the world is dropped"
 areas = ["ai", "packages", "combat"]
 paths = ["crates/fnv-game/src/provocation.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:GoodspringsSettler01Ref:player:256:0:0,4:call:GoodspringsSettler01Ref:AddScriptPackage:GomezEscortToAtrium,7:moveto:VictorREF:player:700:0:0,8:call:VictorREF:StartCombat:player" }
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:GoodspringsSettler01Ref:player:256:0:0,4:call:GoodspringsSettler01Ref:AddScriptPackage:GomezEscortToAtrium,6.5:call:VictorREF:Enable,7:moveto:VictorREF:player:700:0:0,8:call:VictorREF:StartCombat:player" }
 args = ["--cell", "Goodsprings", "--pos=-71400,3600,8352", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "GoodspringsSettler01Ref"]
 run_seconds = 40
 expect = [
@@ -18601,10 +18653,10 @@ expect = [
 [[scenario]]
 name = "house-escort-assist"
 source = "#2793: a Follow package with Defensive Combat joins its target's fights (fnv-game provocation.rs escorts_assist, CHARGE_PACKAGES; docs/spec-notes/packages.md section 3.1)"
-note = "the Hoover Dam escort Securitron VHDSecuritronEscort01REF (0x001554DB; its own package DefaultFollowPlayerFar 0x001554DC: Follow, target the player, Defensive Combat; VHDSecuritronFaction names VCaesarsLegionFaction an Enemy) is enabled and put 256 units from the player in Goodsprings, the Legion Centurion reference 0x0014392F (vHDLVLCLCenturionNCRBattle) is enabled, put 700 units off and set on the player with StartCombat; the player is in god mode. Defensive Combat keeps the escort from attacking the Centurion on sight; it takes up the player's fight against him. With #2794 its Assistance (Helps Friends and Allies, the player's ally) gives the same line, so this checks the scene, not which rule; the unit tests in crates/fnv-game/tests/factions.rs tell them apart. Not run by the writer: whether the two references come along from the dam's worldspace by MoveTo is for the first run to show No fight starts in this setup (the Centurion moved in from Hoover Dam is alerted but never drawn; with a drawn Goodsprings attacker and no package limit the run still logs 0 actors fought, as package-escort-fights does), so this checks the escort taking up the fight; house-camp-securitron-assist checks a Securitron really fighting."
+note = "the Hoover Dam escort Securitron VHDSecuritronEscort01REF (0x001554DB; its own package DefaultFollowPlayerFar 0x001554DC: Follow, target the player, Defensive Combat; VHDSecuritronFaction names VCaesarsLegionFaction an Enemy) is enabled and put 256 units from the player in Goodsprings, the Legion Centurion reference 0x0014392F (vHDLVLCLCenturionNCRBattle) is enabled, put 700 units off and set on the player with StartCombat; the player is in god mode. Defensive Combat keeps the escort from attacking the Centurion on sight; it takes up the player's fight against him. With #2794 its Assistance (Helps Friends and Allies, the player's ally) gives the same line, so this checks the scene, not which rule; the unit tests in crates/fnv-game/tests/factions.rs tell them apart. Not run by the writer: whether the two references come along from the dam's worldspace by MoveTo is for the first run to show No fight starts in this setup (the Centurion moved in from Hoover Dam is alerted but never drawn; with a drawn Goodsprings attacker and no package limit the run still logs 0 actors fought, as package-escort-fights does), so this checks the escort taking up the fight; house-camp-securitron-assist checks a Securitron really fighting. The Centurion's enable parent vHDZone1LegionActivator 0x0014392E is itself initially disabled, so it is enabled at 5.5 s first: enabling the Centurion alone left him out of the world, and a fight with an attacker not in the world is dropped (since 315b3c9b6, PR #5463)."
 areas = ["ai", "packages", "combat"]
 paths = ["crates/fnv-game/src/provocation.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:call:VHDSecuritronEscort01REF:Enable,3.5:moveto:VHDSecuritronEscort01REF:player:256:0:0,6:call:0x0014392F:Enable,6.5:moveto:0x0014392F:player:700:0:0,8:call:0x0014392F:StartCombat:player" }
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:call:VHDSecuritronEscort01REF:Enable,3.5:moveto:VHDSecuritronEscort01REF:player:256:0:0,5.5:enable:0x0014392E,6:call:0x0014392F:Enable,6.5:moveto:0x0014392F:player:700:0:0,8:call:0x0014392F:StartCombat:player" }
 args = ["--cell", "Goodsprings", "--pos=-71400,3600,8352", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "VHDSecuritronEscort01REF"]
 run_seconds = 40
 expect = [
@@ -18710,10 +18762,10 @@ expect = [
 [[scenario]]
 name = "package-ambush"
 source = "Ambush packages (fnv-ai errand.rs; docs/spec-notes/packages.md §3.1): QJDeathclawAmbushPackage given to a Goodsprings settler"
-note = "GoodspringsSettler04Ref, in the saloon at noon, is given QJDeathclawAmbushPackage (wait at the editor location, hidden; the player within 5000 of it sets it off): it lies in wait, then attacks the player (god mode)"
+note = "GoodspringsSettler04Ref, in the saloon at noon, is given QJDeathclawAmbushPackage (wait at the editor location, hidden; the player within 5000 of it sets it off): it lies in wait, then attacks the player (god mode). The ambusher springs only on a player it has detected inside the trigger (docs/spec-notes/npc-behaviour-compare.md §16.2, since 41675fe5b); from the saloon door the settler only notices the player, so at 20 s the player is put 150 units from him, where he detects the player (#6999)"
 areas = ["ai", "packages", "combat"]
-paths = ["crates/fnv-ai/src/errand.rs", "crates/fnv-ai/src/goal.rs", "crates/fnv-ai/src/carry.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "4:call:GoodspringsSettler04Ref:AddScriptPackage:QJDeathclawAmbushPackage" }
+paths = ["crates/fnv-ai/src/errand.rs", "crates/fnv-ai/src/goal.rs", "crates/fnv-ai/src/carry.rs", "crates/fnv-game/src/awareness.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "4:call:GoodspringsSettler04Ref:AddScriptPackage:QJDeathclawAmbushPackage,20:moveto:player:GoodspringsSettler04Ref:0:-150:0" }
 args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "GoodspringsSettler04Ref"]
 run_seconds = 40
 expect = [
@@ -39371,6 +39423,22 @@ expect = [
 ]
 
 [[scenario]]
+name = "window-envmap-opaque-vikki-vance"
+source = "issue #6255 (player report R-9JCZLJBZ, 0.9.2): the cashier cage's diner counter in VikkiAndVance (DinerCounterMid01 0x000D78A7-0x000D78AB at x 1003, dinercounter01.nif, flags 0x82200181: Environment_Mapping and Window_Environment_Mapping on an opaque shape, ShinyBright_e.dds behind DinerTable01_m.dds) glowed in the dim room, its window reflection added unscaled by light; docs/spec-notes/nif.md §6 \"Environment maps on other shapes\" (Light); one frame in target/smoke (window_envmap_counter.png)"
+note = "the player stands east of the counter, in the room, looking west at its front with the cashier (PrimmCashier, x 947) behind it. The opaque counter and its caps take the scene light (\"added, by scene light\"); glass keeps #2462's unscaled term, which glass-mccarran-observation and -interrogation check (\"over the blend\" with no light)"
+areas = ["rendering"]
+paths = ["engine/nvf-assets/src/env_map.rs", "engine/nvf-assets/src/nif_material.wesl", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/model.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "8:window_envmap_counter.png" }
+args = ["--play", "--cell", "VikkiAndVance", "--pos=1260,4027,7300", "--heading", "270", "--no-voice", "--no-messages"]
+run_seconds = 10
+manual = "window_envmap_counter.png: the counter front ahead (a row of metal panels) is lit like the room around it, with faint streaks, not a pale cyan-grey band brighter than the walls"
+expect = [
+  { re = 'dinercounter01\.nif: 1 shape\(s\) with a window environment map \(textures.effects.ShinyBright_e\.dds, scale 1\.00, added, by scene light\): DinerCounter01:0', label = "the opaque window-flagged counter is scaled by the scene light (#6255)" },
+  { re = 'dinercountercap0[12]\.nif: \d+ shape\(s\) with a window environment map \([^)]*added, by scene light\)', label = "its caps too" },
+  { re = 'test aid: screenshot .*window_envmap_counter\.png', label = "the counter frame is saved" },
+]
+
+[[scenario]]
 name = "new-game-start-quest-missing"
 source = "issue #3229 (player report R-PEZL695T, 0.8.1): NVForever.ini kept Tale of Two Wastelands' SCharGenQuest=001FFFF8 and empty SIntroMovie with TTW not loaded; New Game started nothing and said so only in the log"
 note = "the test aid gives TTW's two [General] lines in place of the INI's (a fixture home's NVForever.ini would be rewritten by every run); vanilla load order. New Game falls back to VCG00, whose stage 0 PlayBink then plays the New Vegas film, and a corner message names the setting"
@@ -42451,6 +42519,40 @@ expect = [
   { re = 'furniture: 0010D8E6 starts its SpecialIdle_barkeeper03 loop (?P<n>\d+)% in', range = [43, 44], label = "James's loop starts at his own place, 44% in (stay_offset of his reference)" },
   { re = 'furniture: 0010D8E8 starts its SpecialIdle_barkeeper03 loop (?P<n>\d+)% in', range = [10, 12], label = "Francine's at hers, 11% in: a third of the loop from James" },
   { re = 'head tracking: 0010D8E[68] leans \d+° from upright: its head turns at most \d+° to the side', min = 1, label = "their lean narrows the head's turn to the side" },
+]
+
+[[scenario]]
+name = "freeside-store-shadow"
+source = "issue #7153 (player report: a building in Freeside casts a wrong sun shadow on the street at 17:40), docs/design/graphics-enhanced.md §3.2 \"Both sides of every NIF shape in the sun's maps\", engine/nvf-assets/src/nif_material.rs shadow_both_sides: Freeside's store shells (architecture\\urban\\georgetown\\*.nif) turn no faces toward a sun behind them, so with back faces culled in the sun's maps they cast only two bars across the street; every NIF shape is now drawn from both sides there"
+note = "The report's spot and shadow rows (FreesideWorld -2946,-3606,1021, 17:42, NVUrbanClear, longer shadows, terrain shadows, physical lighting), looking east down the street away from the low sun (azimuth about 260). [observed 2026-12-10: before the fix the street was sunlit with two long straight bars on it; with --hide georgetown the bars went; with both sides drawn the street lies in the stores' shade]"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvf-assets/src/nif_material.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_LOOK = "12:80:-5", NVF_PLAY_TEST_SHOTS = "15:freeside_store_shadow_17h_east.png" }
+args = ["--play", "--world", "FreesideWorld", "--pos=-2946,-3606,1021", "--hour", "17.7", "--weather", "NVUrbanClear", "--no-actors", "--no-voice", "--no-messages", "--size", "1600x900", "--sun-shadows", "--graphics-only", "fine-shadows,terrain-shadows,physical-pbr"]
+run_seconds = 20
+manual = "freeside_store_shadow_17h_east.png: the street and the sidewalk in front of the player lie in the stores' shade as one even shadow; no long straight bars on a sunlit road"
+expect = [
+  { text = "graphics: longer shadows, light glow, terrain shadows, physical PBR lighting", label = "the report's shadow rows are on" },
+  { re = 'sun shadows: cascades far bounds \[700, 2000, 5000, 12000\]', label = "the sun casts its four cascades to 12,000" },
+  { re = 'test aid: screenshot .*freeside_store_shadow_17h_east\.png', label = "the frame is saved" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "aer14-blend-writes-depth"
+source = "#6174 (player report): the AER14 Prototype (WeapLaserRifleUnique, 001479B3) drew see-through in first and third person: its main shape LaserRifle:0 (weapons\\2handrifle\\laserrifleUnique.nif, NiAlphaProperty flags 4333, ZBuffer_Write, an environment map, a texture with about 0.7 % of its texels below 224 of 255) was blended and wrote no depth, so its far side drew over its near side"
+note = "nif_spawn::blend_writes_depth: a lit blended shape that asks for depth (ZBuffer_Write), has a plain environment map and a nearly all solid texture (texture::SolidTexels::Whole) writes its depth in the main pass above BLEND_DEPTH_CUT. The rifle is drawn in first person, then in third; the pictures (aer14_first.png, aer14_third.png) show it whole"
+areas = ["render", "player-body"]
+paths = ["engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/texture.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GIVE = "001479B3:1", NVF_PLAY_TEST_LOOK = "7:46:-4", NVF_PLAY_TEST_CONSOLE = "6:player.equipitem 001479B3;6.3:close;14:ToggleFirstPerson 0;14.3:close", NVF_PLAY_TEST_CONTROL = "8:weapon", NVF_PLAY_TEST_SHOTS = "12:aer14_first.png,20:aer14_third.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 22
+expect = [
+  { re = 'player First rig weapon 0x001479B3: now on ', label = "the AER14 Prototype drawn in first person" },
+  { re = 'player Third rig weapon 0x001479B3: now on ', label = "and in third person" },
+  { re = 'blended shape writes its depth \(#6174\): \S*laserrifleunique\.dds', label = "its blended main shape writes its depth" },
 ]
 
 [[scenario]]

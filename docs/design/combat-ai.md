@@ -258,7 +258,7 @@ a later workstream].
   combat after more than iFriendHitCombatAllowed hits (FalloutNV.esm: 4) within
   fFriendHitTimer (10 s), hits closer than fFriendMinimumLastHitTime (0.5 s) counting
   once [documented: GECK wiki Friendly Fire and its defaults; the 4 observed 2026-10-12].
-- **Ally** (reaction 2; the player's teammates count as allies [hypothesis]; followers.md §4): never in
+- **Ally** (reaction 2; the player's teammates count as allies, of the player and of each other [hypothesis]; followers.md §4): never in
   combat (iAllyHitCombatAllowed 1000, "infinite"; GetFriendHit stays at 1); out of
   combat after more than iAllyHitNonCombatAllowed (3) hits [documented].
 - **The owner's exception**: a neutral actor already in Combat with someone else, hit
@@ -281,6 +281,12 @@ player recently` [owner's playtest list 2026-10-11: "if they have already recent
 forgiven and were attacked again then ignore the yield"]. The wiki's retry timer is the
 player's, for everyone; ours is each actor's [design: the owner's wording]. Allies that
 joined a fight against the player (§10.3) hold grudges too and yield the same way.
+An actor that attacked the player first, from its aggro radius (§13.1) or an
+Ambush package, holds a grudge but ignores the yield: `… it did not fight because the
+player attacked it` [documented: GECK wiki Yielding, "they are fighting only because the
+player attacked them"] (#7065). While a positive SetYieldTimer still runs (GetYieldTimer
+above 0), everyone ignores it: `… a script's yield timer is still running`; a negative one
+does not hold yields off [documented: GECK wiki SetYieldTimer] (#7066).
 
 ### 10.3 Assistance
 
