@@ -426,7 +426,7 @@ pub(crate) fn status_of(answer: Answer) -> Option<&'static str> {
     match answer {
         Answer::NoRayTracing => Some("No ray tracing on this GPU"),
         Answer::Short => Some("Not supported on this GPU"),
-        Answer::Driver => Some("Off: crashes this graphics driver"),
+        Answer::Driver => Some("Unstable on this graphics driver"),
         Answer::Unknown | Answer::Admitted => None,
     }
 }
@@ -722,7 +722,7 @@ mod tests {
         assert_eq!(status_of(Answer::of_result(&Err::<(), _>("no"), false)), Some("No ray tracing on this GPU"));
         assert_eq!(status_of(Answer::of_result(&Err::<(), _>("no"), true)), Some("Not supported on this GPU"));
         assert_eq!(Answer::of_result(&Ok::<(), ()>(()), false), Answer::Admitted);
-        assert_eq!(status_of(Answer::Driver), Some("Off: crashes this graphics driver"));
+        assert_eq!(status_of(Answer::Driver), Some("Unstable on this graphics driver"));
         for a in [Answer::Unknown, Answer::Admitted, Answer::NoRayTracing, Answer::Short, Answer::Driver] {
             assert_eq!(Answer::of(a as u8), a);
         }

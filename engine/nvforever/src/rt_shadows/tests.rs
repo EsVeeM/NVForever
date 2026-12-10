@@ -16,7 +16,7 @@ use bevy::render::settings::{WgpuFeatures, WgpuLimits};
 // The aid.
 
 #[test]
-fn the_aid_has_three_arms_and_refuses_anything_else() {
+fn the_aid_has_its_arms_and_refuses_anything_else() {
     assert_eq!(arm_of(None), Ok(Arm::Off));
     assert_eq!(arm_of(Some("0")), Ok(Arm::Off));
     assert_eq!(arm_of(Some("")), Ok(Arm::Off));

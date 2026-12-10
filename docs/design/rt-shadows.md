@@ -97,8 +97,10 @@ the stock light): the view gets no bindings and one line a change says why,
 refused on AMD's own driver under Vulkan (vendor 0x1002, driver name `AMD proprietary driver`;
 admit.rs `untrusted_driver`): `rt shadows: the device refuses the RT bindings: the graphics driver
 is not trusted with the effects' pass: AMD proprietary driver <version>: a native crash was seen in
-the pass on it`, and the lamp shadows row greys with its own reason ("Off: crashes this graphics
-driver"). Mesa's RADV (Linux, the Steam Deck) gives another driver name and is not refused.
+the pass on it`, and the lamp shadows row greys with its own reason ("Unstable on this graphics
+driver"). AMDGPU-PRO on Linux gives the same driver name and is refused with it; Mesa's RADV
+(Linux, the Steam Deck) and the open-source AMDVLK give other names and are not refused (AMDVLK
+compiles with LLPC too, but only what was seen is refused).
 [observed] On a Radeon 780M (Windows, driver 26.8.1 (LLPC), file 32.0.31041.1004) the game crashed
 natively in amdvlk64.dll when the visibility pass ran (the lamp shadows; a look's contact rays,
 plain bounce light unaffected); in 24 runs of variant kernels it crashed with no candidate read,
@@ -467,8 +469,8 @@ is set (`rt_shadows.rs` `arm`), so every scenario with it runs as before. Withou
 - F6 (and F7, F8, the debug line) exist only in a build with the aids.
 
 The device's refusal of the RT bindings greys the lamp shadows row for the run (no ray queries,
-a limit short, or a driver not trusted with the pass); the look's row greys only with the bounce light's refusal (its fit still acts
-without the contact rays). A refusal greys a row only while it is off (a look: Faithful,
+a limit short, or a driver not trusted with the pass); the look's row greys only with the bounce
+light's refusal (its fit still acts without the contact rays). A refusal greys a row only while it is off (a look: Faithful,
 `rt_settings::refused_status`): a greyed row takes no edit, so a row stored on would stay on,
 refused at every start, with no way to turn it off in the game. While on it stays live and its
 note says the refusal (`refused_note`, "No ray tracing on this GPU, so this does nothing. It can

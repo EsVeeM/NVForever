@@ -78,8 +78,10 @@ impl Refusal {
 
 /// AMD's PCI vendor id, as wgpu's adapter info gives it.
 const AMD: u32 = 0x1002;
-/// The driver name AMD's own Windows driver gives under Vulkan (Mesa's RADV, on Linux and the
-/// Steam Deck, gives another).
+/// The driver name AMD's own driver gives under Vulkan: the Windows driver, and AMDGPU-PRO on
+/// Linux, which is refused with it (Mesa's RADV, on Linux and the Steam Deck, gives another, and so
+/// does the open-source AMDVLK: it compiles with LLPC too, but the crash was not seen on it, and
+/// only what was seen is refused).
 const AMD_PROPRIETARY: &str = "AMD proprietary driver";
 
 /// Why the effects' pass is not run on this driver, if it is not: AMD's own driver under Vulkan
