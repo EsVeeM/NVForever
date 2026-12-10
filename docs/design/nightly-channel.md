@@ -57,9 +57,9 @@ A nightly carries its identity in build-time variables, read with `option_env!` 
 |---|---|---|
 | `NVF_CHANNEL` | `nightly` (absent = stable or a local build) | `nightly.yml` |
 | `NVF_BUILD_ID` | `20261210.1` (UTC date, then the day's run number) | `nightly.yml` |
-| `NVF_COMMIT` | `b7a7d5c28` | both workflows |
+| `NVF_GIT_COMMIT` | `b7a7d5c28` (the name the reports and the pipeline cache already read) | both workflows |
 
-A new small crate (or a module of an existing shared crate) `nvf-build` gives one function,
+The crate `crates/nvf-build` (#7281) gives one function,
 `nvf_build::describe()`, so the strings agree everywhere:
 
 - Stable: `0.9.2`
@@ -72,15 +72,15 @@ moves to it (all found on `main`, 2026-12-10):
 | Place | Why it matters for nightlies |
 |---|---|
 | `crates/fnv-save` `SaveHeader` | add an optional `build` field next to `nvforever_version` (optional fields keep the format version) so a save says it came from a nightly (§6) |
-| `engine/nvf-coop/src/online.rs` `build` | **must** include the build id: a stable 0.9.2 and a nightly "0.9.2" would otherwise accept each other while speaking different protocols |
-| `engine/nvforever/src/reports/` (`mod.rs`, `form.rs`, `upload.rs` `X-NVF-Build`) | dashboard per build and per channel (§8) |
+| `engine/nvf-coop/src/online.rs` `build` | **must** include the build id: a guest checks only the co-op protocol number, which a day's changes need not bump. A nightly joins only the very same nightly; two stable builds go by the protocol number as before |
+| `engine/nvforever/src/reports/` (`mod.rs`, `summary.rs`, `form.rs`) | dashboard per build and per channel (§8) |
 | `engine/nvforever/src/crash.rs` | crash reports name the build |
 | `engine/nvf-play/src/pause.rs` version line | the player sees which build runs |
 | `engine/nvf-play/src/settings_menu.rs` / launcher `catalog.rs` | the catalogue is keyed by version + layout stamp; add the build id so two builds of "0.9.2" never share one |
 | `benchmark` `engine_version` | benchmark results tell builds apart |
-| `pipeline_disk_cache.rs` | already keys by version + commit: fine as it is |
+| `pipeline_disk_cache.rs` | keyed by `describe()` + commit, so no two builds share a cache stamp |
 
-The release workflow sets `NVF_COMMIT` too (a one-line `env:` addition, the only change to
+The release workflow sets `NVF_GIT_COMMIT` too (a one-line `env:` addition, the only change to
 `release.yml`, and it can wait).
 
 ## 4. The nightly workflow: `.github/workflows/nightly.yml`
@@ -94,7 +94,7 @@ A new file. It does not call, change or share state with `release.yml`.
   `gh api repos/.../commits/<sha>/check-runs`); otherwise skip and say why in the run summary.
   No game data in CI, so the smoke tests cannot gate it: a nightly is "CI green", nothing more.
 - **Build:** the same steps and the same package layout as `release.yml`, with `NVF_OFFICIAL_BUILD=1`,
-  `NVF_CHANNEL=nightly`, `NVF_BUILD_ID`, `NVF_COMMIT`. To keep the two in step without
+  `NVF_CHANNEL=nightly`, `NVF_BUILD_ID`, `NVF_GIT_COMMIT`. To keep the two in step without
   touching `release.yml` now, phase 1 copies the build job; phase 3 (optional) moves both to
   one reusable `build.yml` (`workflow_call`) once the nightly has run a few weeks.
   `tools/release/check_workflows.py` (pinned SHAs, read-only build job) must pass for the new
@@ -208,8 +208,10 @@ Nightlies are official builds, and their reports are the most useful the project
 They send reports when the player said yes to reports, the same as stable; a player who
 said no sends nothing from either channel [design: owner 2026-12-10, #7279].
 
-- The `build` section gains `channel` and `build_id`; `X-NVF-Build` sends the full
-  `describe()` string.
+- The `build` section (and the hand report's fields) gains `channel: "nightly"` and
+  `build_id`, on a nightly only. `version` and the `X-NVF-Build` header stay the release
+  version, so the server's `min_build` check reads them as before; the server learns the
+  channel from the new fields (NVForever-Data's side, with the dashboard split below).
 - The dashboard (NVForever-Data) splits every chart by channel, so nightly crashes never
   lower Stable's crash-free rate.
 - `/v1/config` gains `kill` per channel, so a bad nightly can be silenced without touching
