@@ -2554,7 +2554,17 @@ pub(crate) fn make_temp() -> Result<PathBuf, String> {
     #[cfg(not(unix))]
     let builder = std::fs::DirBuilder::new();
     builder.create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(test)]
+    MADE_HERE.with(|m| m.borrow_mut().push(dir.clone()));
     Ok(dir)
+}
+
+// The temporary folders `make_temp` made on this thread (#7155). A test runs on a thread of
+// its own, so it can tell its own folders from the ones the tests beside it make at the same
+// time in the same process.
+#[cfg(test)]
+thread_local! {
+    static MADE_HERE: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The prefix of every install's temporary folder (`make_temp`).
@@ -4405,18 +4415,18 @@ mod tests {
         zip_of(&zip_path, &[("Mod/Mod.esp", b"TES4")]);
         let progress = Progress::default();
         progress.stop.store(true, Ordering::Relaxed);
-        let before: HashSet<PathBuf> = import_temps();
+        MADE_HERE.with(|m| m.borrow_mut().clear());
         let e = with_progress(&progress, || stage(&zip_path, no_facts())).err().unwrap();
         assert_eq!(e, STOPPED);
         assert!(is_stopped(&e));
-        assert!(import_temps().is_subset(&before), "a temporary folder was left");
+        // Only this test's own folders: the tests beside it make theirs in the same process
+        // at the same time (#7155).
+        let made = MADE_HERE.with(|m| std::mem::take(&mut *m.borrow_mut()));
+        assert!(!made.is_empty(), "the unpack made no temporary folder");
+        for dir in &made {
+            assert!(!dir.exists(), "a temporary folder was left: {}", dir.display());
+        }
         let _ = std::fs::remove_dir_all(&t);
-    }
-
-    /// This process's install folders in the system's temporary folder.
-    fn import_temps() -> HashSet<PathBuf> {
-        let mine = format!("nvforever-import-{}-", std::process::id());
-        std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&mine))).collect()
     }
 
     fn no_facts() -> FactsInput {

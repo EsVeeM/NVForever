@@ -254,6 +254,14 @@ change the AP cost [hypothesis].
   the player's spent AP comes back at `fActionPointsRestoreRate` (0.06, FalloutNV.esm) ×
   the AP maximum per game second: a full bar of 92 AP in ≈ 17 s. Nothing regenerated AP
   before this (nothing spent it). Not while marking or firing.
+  Nor while a menu, a conversation or a loading screen holds game logic (the Pip-Boy, a
+  container, barter; `crate::pause::game_logic_held`): under `--menu-pause living` the
+  virtual clock runs in those menus, which hold the runtime's active effects, radiation
+  and needs (`Game::tick`), so the AP waits with them; logged `vats mode: AP regeneration
+  held … / goes on at <n> of <max> AP (<spent> spent)` when AP is spent [design: issue
+  #7009; the original's menus stopped script time and the world clock, layer5-captures.md
+  §10.1 [observed]; the AP bar itself in the original's Pip-Boy is
+  [hypothesis], observer check `docs/handoff/observer-checks/7009-ap-regen-in-pipboy.md`].
 
 ### 7.3 The pure rules
 

@@ -855,10 +855,20 @@ All of it is in `GameSnapshot`.
   [observed: FalloutNV.esm, quest VNPCFollowers: FollowersWait (Boone's 0x000B16BD, ED-E's
   0x001579BC) sets the companion's Waiting and calls EvaluatePackage in its begin script,
   FollowersFiredYes runs SetPlayerTeammate 0 and more], so the first Goodbye offered can
-  be an order. When every Goodbye offered does something, Tab leaves without choosing
-  one: a topic list is left as #1595's, a line's own choices are broken off (no line is
-  said, no script runs) [design: Tab is the way out, never an order; how the original's
-  Tab chooses among several Goodbyes is not checked]. The data [observed:
+  be an order. When every Goodbye offered does something, Tab chooses none: a topic list
+  is left as #1595's [design: Tab is the way out, never an order; how the original's
+  Tab chooses among several Goodbyes is not checked]; at a line's own choices Tab is
+  refused, as at a forced conversation's choices without a Goodbye, and the player
+  chooses (#7006) [design; observer check 298]. Breaking off there would cut the quest's
+  line: Doc Mitchell's last choices after his Pip-Boy and jumpsuit lines (INFO 0x001057E5,
+  0x001057E6) are VCG01DocMitchellTopic083, 084 and 085; 083's and 084's lines follow up
+  into the farewell INFO 0x001057E7 (Goodbye, topic VCG01DocMitchellTopic076), and 085
+  has no line of its own but shares that one (Info Connection) [observed: `fnvtool
+  dialogue lines --quest VCG01` and `dialogue topics --topic 0x0015E136`, FalloutNV.esm,
+  2026-12-09]; its begin script runs `GSDocMitchellHouseIntDoorREF.SetDestroyed 0` and its
+  end script activates the casual/hardcore message and gives the controls back
+  (`EnablePlayerControls`) [observed: `fnvtool script decompile --form 0x001057E7`].
+  Broken off, the front door stayed destroyed (no activation) and the Pip-Boy held. The data [observed:
   `fnvtool dialogue lines --topic GOODBYE`, 2026-11-23, FalloutNV.esm with its add-ons
   and Fallout 3's six masters]: 2 of FalloutNV.esm's 274 lines have no flag (Keith's
   0x0014E019, Jerry the Punk's 0x0014C483), 31 of Fallout3.esm's 861 (17 of quest

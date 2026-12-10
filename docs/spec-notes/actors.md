@@ -2465,8 +2465,31 @@ Per prefix (length of equip / unequip in seconds; where the weapon hangs, §9.2)
   [observed: a player's report and log, R-8R8B33CL]. Rule
   (`first_person::model_is_own_addon`, `wears_weapon_addons_of`): when a weapon's
   first-person model is the biped model of one of its own addons, the first-person arms
-  wear its addons and the weapon model is not drawn there (nvforever `player_body`); the
-  third-person body is unchanged.
+  wear its addons and the weapon model is not drawn there (nvforever `player_body`).
+  **In third person and on NPCs** (#6595) the same model was still hung from the
+  `Weapon` node under `Bip01 R ForeTwist` while the body wore both gloves: a player saw
+  a third glove about a metre from the hands, and the rest check put the model's `Bip01
+  L Hand` part 105.7 units from its place [observed: a player's report, log and
+  screenshot, R-ZRDBEC83]. The model is a biped model, not a held one: one
+  `NiTriShape` with a `BSDismemberSkinInstance` skinned to `Bip01 L ForeTwist`, `Bip01 L
+  Hand` and `Bip01 L Thumb1` [documented: asset inspection, `fnvtool nif decode`]. The
+  WEAP has nothing else that sets it apart from the power fist or the brass knuckles:
+  ETYP Unarmed Weapon, DNAM flags1 0 and flags2 only Override - Action Points, as
+  theirs; MOD4 `boxingglove_GO.NIF` is its ground object [documented: record decode,
+  `fnvtool esm decode`]. Rule
+  (`first_person::is_own_addon_model`): a weapon whose model for the view is the biped
+  model of one of its own addons is not drawn in the hand in any view, the player's
+  third-person rig (`player_body`) and NPCs (`actors::arm_weapon`, which keeps the
+  weapon's stance with nothing under `Weapon`) alike; the addons on the body are the
+  gloves [hypothesis: the original draws only the two worn gloves, as the player's
+  report says of it; not seen in the original here]. Of the 496 WEAP of the ten
+  plugins, 51 have a BIPL and six a MODL that is one of their addons' models: the boxing
+  gloves, the golden gloves (`WeapNVBoxingGoldenGloves`, `ARMABoxingGoldGloves`), the
+  boxing tape (`WeapNVBoxingTape` and Dead Money's `NVDLC01WeapStarletFists`,
+  `ARMABoxingTape`) and the dog-tag fists (`WeapNVDogTagFist` and its unique variant,
+  `ARMANVDogTagF`) [documented: record decode of the ten plugins' WEAP, FLST and ARMA
+  records, 2026-12-09]; the rule covers all six [hypothesis: the other five showed the
+  same third copy; only the boxing gloves were seen].
 - That NPCs show holstered weapons at the pelvis or on the back is [hypothesis, from the
   holster clips]; an in-game screenshot of an NPC with a holstered pistol and one with a
   rifle would settle it.
@@ -3178,6 +3201,23 @@ turn is made against (§12.3): yaw to either side of straight ahead, pitch up an
   down; never narrower than upright, never past 75° up or 60° down against the bone
   (`fnv_actor::head_look::leaning_limits`) [design: owner report 2026-10-16, Doc
   Mitchell in the opening looked at the floor while speaking to the player].
+  The yaw limit narrows with the same lean, forward or back: whole up to 30° from
+  upright, then evenly to none at 70° (`leaning_yaw_limit`; log once per actor: `leans
+  N° from upright: its head turns at most M° to the side`). The yaw turns the head about
+  that bone's up axis, which a deep lean tips forward, so a full turn rolls the face to
+  the side rather than turning it [design, #7148: a barkeeper leaning on the bar of the
+  Atomic Wrangler had his head twisted sideways towards the player; observed in a player
+  report, 0.9.2]. `SpecialIdle_barkeeper03` leans that bone 30° to 55° over its loop, so
+  a barkeeper's turn narrows to about 22° at the deepest [observed in NVForever: smoke
+  `barkeepers-out-of-step`, the lean lines]. Whether the original lets a leaning actor head-track: [observer
+  check](../handoff/observer-checks/7148-barkeeper-idles.md).
+- **Lying down**: an actor whose bone above the chain leans more than 60° from upright
+  (in bed, on a bedroll, on the ground) tracks nothing, not even a forced look (a
+  conversation's, a script's `Look`); a turned head eases back to the animation, and
+  tracking resumes once the actor sits or stands up. Read from the pose each frame
+  (`head_look::lies_down`, the test of `dialogue_look::posture`) [design, #7071: as the
+  conversation turn since #6134, where a head turned in the actor's upright space
+  twisted a sleeping Chet's neck off his collar, observed in player screenshots].
 - **On top of the animation**: each frame, after `locomotion::drive` has posed the
   skeleton and before transforms are propagated, the animated direction of the head is
   read, the wanted direction (the target's, limited) gives the turn wanted on top of it,

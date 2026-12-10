@@ -48,7 +48,7 @@ use bevy::render::render_resource::{
     ShaderStages, ShaderType, TextureFormat, TextureSampleType,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderRef;
 use fnv_world::image_modifier::{combine, graded, image_modifier, Dof, ImageModifier, ScreenEffect, DOF_BACK, DOF_FRONT, DOF_NO_SKY};
@@ -75,7 +75,7 @@ pub struct ImageSpaceGrade {
     pub blur: f32,
     /// Seconds, for the swing of double vision.
     pub time: f32,
-    /// The blur leaves alone what is nearer than this depth (the depth prepass's value,
+    /// The blur leaves alone what is nearer than this depth (the scene depth's value,
     /// larger nearer) and does not take it into the blur of what is behind: 0 for none.
     /// The Pip-Boy keeps itself sharp over the blurred world so.
     pub sharp: f32,
@@ -93,7 +93,7 @@ pub struct ImageSpaceGrade {
     pub dof_mode: Vec4,
     /// Motion blur: the strength (set by `update_grade`; `update_motion` turns it into
     /// the exposure in frames, 0 for none), the depth nearer than which the player's own
-    /// body is left sharp (the depth prepass's value), the longest smear as a part of the
+    /// body is left sharp (the scene depth's value), the longest smear as a part of the
     /// screen height.
     pub motion: Vec4,
     /// Clip space of this frame to clip space of the last one (`update_motion`).
@@ -330,7 +330,8 @@ impl Plugin for ImageSpacePlugin {
             // A modifier's sounds: before sfx plays them.
             .add_systems(Update, update_grade.after(crate::sky::update_sky).before(nvf_play::sfx::SfxSet))
             .add_systems(PostUpdate, update_motion.after(bevy::transform::TransformSystems::Propagate).after(bevy::camera::CameraUpdateSystems))
-            .add_systems(PostUpdate, tile_menu_blur);
+            .add_systems(PostUpdate, tile_menu_blur)
+            .add_systems(PostUpdate, readable_scene_depth);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_blur)
@@ -975,23 +976,65 @@ fn prepare_blur(
     }
 }
 
+/// The depth the blur passes read (the depth of field, the Pip-Boy's and the body's sharp
+/// depth, the motion blur's reprojection, photo mode's lens blur): the main passes' own
+/// depth, after the blended shapes, where the view's depth texture can be bound
+/// (`TEXTURE_BINDING`, [`readable_scene_depth`]) and has the multisampling the pipelines
+/// were built for; otherwise the depth prepass's copy.
+///
+/// Why not the prepass's alone (#6598): Bevy's depth prepass holds the opaque and
+/// alpha-tested shapes only. Beards and brows are blended hair-shader shapes that write
+/// depth in the main pass where their alpha reaches `nif_spawn::HAIR_DEPTH_CUT` (the
+/// `nif_material` notes, "Depth of blended hair"), so in the prepass's copy a beard past
+/// the face's outline had the depth of the wall behind it, and the dialogue's depth of
+/// field (focused on the face, blurring only beyond it) blurred it with the background
+/// [observed: player report on Chomps Lewis's beard, 0.9.2]. The main depth puts it at its
+/// own depth, the speaker's whole head with it (hair, beard, brows, hat, eyes): what is drawn
+/// solid is in both, what is blended and writes depth only in the main one.
+fn reads_main_depth(usage: bevy::render::render_resource::TextureUsages, samples: u32, multisampled: bool) -> bool {
+    usage.contains(bevy::render::render_resource::TextureUsages::TEXTURE_BINDING) && (samples > 1) == multisampled
+}
+
+/// Lets the main passes' depth of a graded camera be read by the blur passes
+/// ([`reads_main_depth`]); Bevy's default depth texture is a render attachment only. Set
+/// once: the camera is changed only while the flag is missing.
+fn readable_scene_depth(mut cams: Query<&mut Camera3d, With<ImageSpaceGrade>>) {
+    let binding = bevy::render::render_resource::TextureUsages::TEXTURE_BINDING;
+    for mut cam in &mut cams {
+        let usage = bevy::render::render_resource::TextureUsages::from(cam.depth_texture_usages);
+        if !usage.contains(binding) {
+            cam.depth_texture_usages = (usage | binding).into();
+        }
+    }
+}
+
 /// Smear the picture by its motion while a motion blur is on, draw photo mode's lens blur
 /// while its Blur is up, then blur it across and down while a modifier blurs or a depth of
 /// field is on (a view without a depth prepass is not blurred).
+#[allow(clippy::type_complexity)]
 pub(crate) fn blur_pass(
-    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<ImageSpaceGrade>, &ImageSpaceGrade, &BlurPipelineIds, &ViewPrepassTextures)>,
+    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<ImageSpaceGrade>, &ImageSpaceGrade, &BlurPipelineIds, &ViewPrepassTextures, Option<&ViewDepthStencilTexture>)>,
     pipelines: Res<BlurPipelines>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<ImageSpaceGrade>>,
     device: Res<RenderDevice>,
+    mut depth_shown: Local<Option<bool>>,
     mut ctx: RenderContext,
 ) {
-    let (target, index, grade, ids, prepass) = view.into_inner();
+    let (target, index, grade, ids, prepass, main_depth) = view.into_inner();
     let (smear, bokeh, blur) = (grade.motion.x > 0.0, grade.bokeh.x > 0.0, grade.blur > 0.0 || grade.dof.x != 0.0);
     if !(smear || bokeh || blur) || crate::ssao::depth_multisampled(prepass) != Some(ids.1) || !crate::ssao::format_matches(target, ids.2) {
         return;
     }
-    let Some(depth) = prepass.depth_only_view() else { return };
+    // The main passes' depth where it can be read (`readable_scene_depth`), else the prepass's.
+    let main_depth = main_depth
+        .filter(|d| reads_main_depth(d.texture().usage(), d.texture().sample_count(), ids.1))
+        .and_then(|d| d.attachment.depth_stencil_views().depth_only_view());
+    if *depth_shown != Some(main_depth.is_some()) {
+        info!("image space blur depth: {}", if main_depth.is_some() { "the main passes' (blended shapes that write depth included)" } else { "the depth prepass's" });
+        *depth_shown = Some(main_depth.is_some());
+    }
+    let Some(depth) = main_depth.or_else(|| prepass.depth_only_view()) else { return };
     let wanted = [smear, bokeh, bokeh, bokeh, blur, blur];
     let mut passes = Vec::with_capacity(wanted.len());
     for (id, on) in ids.0.iter().zip(wanted) {
@@ -1074,6 +1117,43 @@ mod tests {
             assert_eq!(frame(&mut app, main, (own, 0.0), false).0, own, "{case}: closed, at once");
             assert_eq!(frame(&mut app, main, (own, 0.0), true).0, want, "{case}: reopened");
         }
+    }
+
+    /// #6598: the blur passes read the main passes' depth (where a blended beard or brow wrote
+    /// its own) when it can be bound with the pipelines' multisampling, else the prepass's.
+    #[test]
+    fn the_blur_reads_the_main_depth_where_it_can() {
+        use super::reads_main_depth;
+        use bevy::render::render_resource::TextureUsages as U;
+        let readable = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
+        assert!(reads_main_depth(readable, 1, false));
+        assert!(reads_main_depth(readable | U::COPY_SRC, 4, true));
+        assert!(!reads_main_depth(U::RENDER_ATTACHMENT | U::COPY_SRC, 1, false), "Bevy's default: not bindable");
+        assert!(!reads_main_depth(readable, 4, false), "multisampled texture, single-sampled pipelines");
+        assert!(!reads_main_depth(readable, 1, true), "the other way round");
+    }
+
+    /// A graded camera's depth is made bindable once; another camera is left alone.
+    #[test]
+    fn graded_cameras_get_a_readable_depth_once() {
+        use bevy::render::render_resource::TextureUsages as U;
+        #[derive(Resource, Default)]
+        struct Changes(usize);
+        fn count(cams: Query<(), Changed<Camera3d>>, mut changes: ResMut<Changes>) {
+            changes.0 += cams.iter().count();
+        }
+        let mut app = App::new();
+        app.init_resource::<Changes>().add_systems(Update, super::readable_scene_depth).add_systems(PostUpdate, count);
+        let graded = app.world_mut().spawn((Camera3d::default(), ImageSpaceGrade::default())).id();
+        let other = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        let usage = |app: &App, e: Entity| U::from(app.world().get::<Camera3d>(e).unwrap().depth_texture_usages);
+        assert!(usage(&app, graded).contains(U::TEXTURE_BINDING | U::RENDER_ATTACHMENT));
+        assert!(!usage(&app, other).contains(U::TEXTURE_BINDING));
+        app.world_mut().resource_mut::<Changes>().0 = 0;
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Changes>().0, 0, "set once, not touched every frame");
     }
 
     /// The Pip-Boy's near depth stays sharp under the menu's blur, and a scope's lens keeps its

@@ -1061,6 +1061,50 @@ fn a_teammate_reacts_as_if_in_the_player_faction() {
 }
 
 #[test]
+fn a_teammates_stray_hit_counts_as_the_players_friendly_fire() {
+    // #6310: the loafer, the player's teammate, fights the bandit; its stray shots hit the
+    // watchman (of the player's faction) and Own (a rat, neutral to the player and to the
+    // loafer's own factions). Neither turns at the first hit, nor do their kin; the
+    // neutral turns on the teammate only past iFriendHitCombatAllowed (3 by default).
+    let f = fixture();
+    let mut g = game(&f);
+    let (bandit, loafer, own, helper, watchman, player) =
+        (FormId(BANDIT_REF), FormId(LOAFER_REF), FormId(OWN_REF), FormId(HELPER_REF), FormId(WATCHMAN_REF), FormId::PLAYER_REF);
+    g.extra.entry(loafer).or_default().teammate = true;
+    fighting(&mut g, LOAFER_REF, BANDIT_REF);
+    assert!(!g.would_attack(own, player) && !g.would_attack(watchman, player));
+    for _ in 0..3 {
+        g.time += 1.0;
+        assert!(!g.attacked_by(own, loafer), "a stray hit passes");
+        assert!(!g.attacked_by(watchman, loafer));
+    }
+    assert!(!g.would_attack(own, loafer) && !g.would_attack(own, player) && !g.would_attack(helper, loafer));
+    assert!(!g.would_attack(watchman, loafer) && !g.would_attack(watchman, player));
+    let notes = g.provocations.take_notes();
+    assert!(notes.iter().any(|n| matches!(n, Note::Tolerated { actor, by, hits: 3, .. } if *actor == own && *by == loafer)));
+    assert!(!notes.iter().any(|n| matches!(n, Note::Assaulted { .. })));
+    // A fourth hit within fFriendHitTimer is one too many: Own fights the teammate.
+    g.time += 1.0;
+    assert!(g.attacked_by(own, loafer));
+    assert!(g.would_attack(own, loafer) && !g.provocations.holds(own, player));
+    assert!(g.provocations.take_notes().iter().any(|n| matches!(n, Note::Assaulted { actor, hits: 4, .. } if *actor == own)));
+    // A hit meant for its target is no stray: the bandit's grudge stands from the first.
+    let f2 = fixture();
+    let mut g2 = game(&f2);
+    g2.extra.entry(loafer).or_default().teammate = true;
+    fighting(&mut g2, LOAFER_REF, OWN_REF);
+    assert!(g2.attacked_by(own, loafer), "aimed at it");
+    assert!(!g2.attacked_by(bandit, loafer), "already its foe");
+    // The line of fire: the teammate holds fire for both bystanders, not for a foe of the
+    // player's; a non-teammate holds fire only for the player and its comrades.
+    let mut g3 = game(&f2);
+    g3.extra.entry(loafer).or_default().teammate = true;
+    assert!(g3.holds_fire_for(loafer, own) && g3.holds_fire_for(loafer, watchman) && g3.holds_fire_for(loafer, player));
+    assert!(!g3.holds_fire_for(loafer, bandit));
+    assert!(!g3.holds_fire_for(bandit, own) && g3.holds_fire_for(own, helper));
+}
+
+#[test]
 fn a_teammate_takes_up_only_the_fights_within_its_reach() {
     // #3456: a foe of the player's in another space, or in the same one but beyond
     // `ALARM_RADIUS` of both the teammate and the player, gives the teammate no alarm; a

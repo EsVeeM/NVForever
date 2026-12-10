@@ -218,7 +218,16 @@ pub fn wears_weapon_addons(w: &Weapon) -> bool {
 /// model, the right glove `ARMABoxingGlovesRT` the other [documented: record decode,
 /// #5859]. Paths are compared without case, slashes or a leading `meshes\`.
 pub fn model_is_own_addon(actors: &ActorForms, w: &Weapon) -> bool {
-    let Some(model) = w.model_for(true, 0) else { return false };
+    w.model_for(true, 0).is_some_and(|m| is_own_addon_model(actors, w, m))
+}
+
+/// Whether `model`, a model held weapon `w` would draw in the hand (a view's
+/// [`Weapon::model_for`] with its mods), is the biped model of one of its own addons, as
+/// [`model_is_own_addon`]. The body (and the first-person arms) already wear that addon,
+/// so the model is not drawn in the hand in either view, nor on an NPC: hung from the
+/// `Weapon` node, the boxing gloves' left glove showed as a third glove about a metre
+/// from the hands in third person (#6595, [observed: a player's report and log]).
+pub fn is_own_addon_model(actors: &ActorForms, w: &Weapon, model: &str) -> bool {
     let norm = |s: &str| {
         let s = s.replace('/', "\\").to_ascii_lowercase();
         s.strip_prefix("meshes\\").map(str::to_owned).unwrap_or(s)

@@ -2344,12 +2344,13 @@ pub(crate) fn fight(
                         want_post = Some(Post { at, kind: PostKind::BackOff, run: false });
                     }
                 }
-                // The line of fire: a comrade (or the player, when not its target) in the way.
+                // The line of fire: a comrade (or the player, when not its target) in the way;
+                // for the player's teammate, anyone who would not attack the player (#6310).
                 let blocker = places
                     .iter()
                     .filter(|(k, _)| **k != id && **k != target.0)
                     .map(|(k, p)| (*k, [p.0[0], p.0[1], p.0[2] + (p.1[2] - p.0[2]) * CHEST]))
-                    .find(|(k, p)| tactics::in_line_of_fire(eyes, tchest, *p, tactics::LINE_OF_FIRE_WIDTH) && (*k == FormId::PLAYER_REF.0 || g.comrades(me, FormId(*k))) && !g.would_attack(me, FormId(*k)));
+                    .find(|(k, p)| tactics::in_line_of_fire(eyes, tchest, *p, tactics::LINE_OF_FIRE_WIDTH) && g.holds_fire_for(me, FormId(*k)));
                 match blocker {
                     Some((k, p)) => {
                         hold_fire = true;

@@ -917,6 +917,13 @@ impl ClipInfo {
     }
 }
 
+/// The `Weapon` node's rest pose (what it takes where no clip keys it): in the hand,
+/// where the draw clip leaves it; holstered, where the holster clip holds it (`None`:
+/// the node's bind transform, its place under the right hand).
+fn weapon_rest(in_hand: bool, drawn: Option<Transform>, holstered: Option<Transform>) -> Option<Transform> {
+    if in_hand { drawn } else { holstered }
+}
+
 /// Which view a rig is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -1023,6 +1030,8 @@ struct Rig {
     holstered_weapon: Option<Transform>,
     /// The furniture clip [`pose_furniture`] last logged the weapon's place for.
     furniture_logged: Option<u32>,
+    /// The special idle [`pose_rig`] last logged the holstered weapon's place for.
+    idle_weapon_logged: Option<u32>,
     attached: Option<usize>,
     weapon_model: Option<Entity>,
     /// The weapon model's particle systems, when it has any: the holder carrying their
@@ -2094,7 +2103,7 @@ impl PlayerBody {
             animator: Animator::new(skel.clone(), vec![root], None),
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
-            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
@@ -2183,7 +2192,7 @@ impl PlayerBody {
                 animator: Animator::new(actor.skel, actor.nodes, None),
                 clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
                 eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None, script_used: None, translate: None,
-                weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+                weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
                 weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(),
                 idle_logged: false, sights_turned: None, muzzle: None, muzzle_entity: None,
                 casing: None, casing_entity: None, sighting: None, sighting_entity: None, scope_eye: None, sight_relief: None, sights_line: SightsLine::default(),
@@ -2870,12 +2879,14 @@ fn ensure_body(
         for p in rig.weapon_parts.drain(..).filter(|p| p.on_bone) {
             commands.entity(p.entity).despawn();
         }
-        // A weapon whose model is one of its own addons, worn by the arms in first person,
-        // is not drawn there a second time (the boxing gloves, #5859).
-        let worn_as_addon = rig.view == View::First && w.is_some_and(|w| fnv_actor::first_person::model_is_own_addon(&world.actors, w));
-        let model = w.and_then(|w| w.model_for(rig.view == View::First, weapon_mods)).filter(|_| !worn_as_addon);
+        // A weapon whose model is one of its own addons, worn by the arms in first person
+        // and by the body in third, is not drawn in the hand a second time (the boxing
+        // gloves: #5859 in first person, #6595 in third).
+        let model = w.and_then(|w| w.model_for(rig.view == View::First, weapon_mods));
+        let worn_as_addon = w.zip(model).is_some_and(|(w, m)| fnv_actor::first_person::is_own_addon_model(&world.actors, w, m));
+        let model = model.filter(|_| !worn_as_addon);
         if worn_as_addon {
-            info!("player weapon model (First person): not drawn, its model is one of its own addons the arms wear");
+            info!("player weapon model ({:?} person): not drawn, its model is one of its own addons the {}", rig.view, if rig.view == View::First { "arms wear" } else { "body wears" });
         }
         let (Some(path), Some(node)) = (model.map(fnv_actor::resolve::mesh_path), rig.weapon_node) else { continue };
         // In the arms rig's hands the weapon wears its `1stperson` textures where it has
@@ -3451,7 +3462,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         weapon_node,
         weapon_parent,
         holstered_weapon: None,
-        furniture_logged: None,
+        furniture_logged: None, idle_weapon_logged: None,
         attached: weapon_parent,
         weapon_model: None,
         weapon_emitter: None,
@@ -3772,10 +3783,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // movement clips of some types (`2hh`, `1hp`) do not drive it, and the draw, attack
     // and reload clips that do agree on the place [observed: animation.md §9.7;
     // hypothesis: the game leaves the node where the last clip put it].
-    if let Some(n) = rig.weapon_node {
-        let rest = draw.as_ref().filter(|_| f.hands.in_hand).and_then(|c| c.weapon_end(skel.locals[n]));
-        rig.animator.set_rest(n, rest);
-    }
+    let drawn_weapon = rig.weapon_node.and_then(|n| draw.as_ref().filter(|_| f.hands.in_hand)?.weapon_end(skel.locals[n]));
     // So do the weapon's parts the draw clip moves: the 9mm pistol's hammer stays cocked
     // while held, as its draw clip leaves it; the aim clip does not key it [observed:
     // animation.md §9.8, the game's 9mm cocked at idle in the owner's screenshot].
@@ -3799,6 +3807,14 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             rig.weapon_parent = Some(b);
         }
         rig.holstered_weapon = rig.weapon_node.and_then(|n| holster.as_ref()?.weapon_end(skel.locals[n]));
+    }
+    // Holstered, the `Weapon` node rests where the holster clip holds it: a special idle
+    // with no `Weapon` track (the drink from water, `3rdPersonActWater`) takes the place
+    // of the holster clip (below), and at the node's bind transform (its place under the
+    // right hand) a rifle on the back swung round to the front of the body [observed in
+    // NVForever: player report R-8543PPDX, #7149; the same fix as on furniture, #3612].
+    if let Some(n) = rig.weapon_node {
+        rig.animator.set_rest(n, weapon_rest(f.hands.in_hand, drawn_weapon, rig.holstered_weapon));
     }
 
     // The frame's clips.
@@ -4011,9 +4027,18 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         .or_else(|| want.iter().find(|(_, tag, _, _)| *tag == TAG_IDLE));
     rig.active_clip = main_clip.map(|(c, ..)| (c.path.clone(), c.clip.clone()));
     rig.pipboy_clip = pipboy.as_ref().map(|(c, _)| (c.path.clone(), c.clip.clone()));
+    let covered = special.covers();
+    // Once per idle that covers the rig with the weapon holstered: where the weapon hangs.
+    let idle_serial = special.cur.as_ref().filter(|_| covered && !f.hands.in_hand).map(|c| c.serial);
+    if let (Some(serial), Some(n)) = (idle_serial.filter(|s| rig.idle_weapon_logged != Some(*s)), rig.weapon_node) {
+        rig.idle_weapon_logged = Some(serial);
+        let on = rig.weapon_parent.and_then(|b| skel.names.get(b).cloned().flatten()).unwrap_or_default();
+        let rest = rig.animator.rest_pose(n);
+        let place = if rest.is_some() && rest == rig.holstered_weapon { "at the holster clip's place" } else { "at its bind transform" };
+        info!("player {:?} rig: during an idle, the holstered weapon hangs from {on} {place}", rig.view);
+    }
     let a = &mut rig.animator;
     a.begin();
-    let covered = special.covers();
     let is_aim = |tag: u32| (TAG_AIM..TAG_AIM + 3).contains(&tag);
     let is_move = |tag: u32| tag == TAG_IDLE || (TAG_MOVE..TAG_MOVE + 4).contains(&tag);
     // An aim clip coming in over another aim clip (the hold to the sights, to a block and
@@ -6365,6 +6390,21 @@ fn should_suppress_first_person(
 mod tests {
     use super::*;
 
+    /// #7149: holstered, the `Weapon` node rests at the holster clip's place, so an idle
+    /// with no `Weapon` track (the drink from water) leaves a rifle on the back instead of
+    /// at the node's bind transform under the right hand; in the hand it rests where the
+    /// draw clip leaves it.
+    #[test]
+    fn holstered_weapon_rests_at_the_holster_place() {
+        let drawn = Transform::from_xyz(1.0, 2.0, 3.0);
+        let holstered = Transform::from_xyz(-4.0, 5.0, 6.0).with_rotation(Quat::from_rotation_z(1.0));
+        assert_eq!(weapon_rest(false, None, Some(holstered)), Some(holstered), "holstered: the holster clip's place");
+        assert_eq!(weapon_rest(false, Some(drawn), Some(holstered)), Some(holstered), "holstered: never the draw clip's place");
+        assert_eq!(weapon_rest(true, Some(drawn), Some(holstered)), Some(drawn), "in the hand: the draw clip's place");
+        assert_eq!(weapon_rest(true, None, Some(holstered)), None, "in the hand with no draw clip: the bind transform");
+        assert_eq!(weapon_rest(false, None, None), None, "no holster clip: the bind transform");
+    }
+
     #[test]
     fn only_gameplay_overlay_preserves_look_after_first_person_camera_idle() {
         let mut player = Player {
@@ -6928,7 +6968,7 @@ mod tests {
             animator: Animator::new(skel, vec![third_root, bone], None),
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
-            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
@@ -6943,7 +6983,7 @@ mod tests {
             clip_info_by_path: HashMap::new(),
             variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
-            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
@@ -7014,7 +7054,7 @@ mod tests {
             animator: Animator::new(skel.clone(), vec![root], None),
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
-            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),

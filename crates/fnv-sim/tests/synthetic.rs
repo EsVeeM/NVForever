@@ -1441,6 +1441,39 @@ fn merchants_restock_at_a_midnight_crossed_by_frames_past_day_1000() {
 }
 
 #[test]
+fn merchants_restock_on_the_weekdays_the_settings_name() {
+    // iMerchantRespawnDay1/2 (#7070): by default 0 and 3 (day 1001 is a Sunday, 7 x 143;
+    // 1002 a Monday); both on Monday, once a week; both outside 0..=6, never.
+    use fnv_sim::settings::Setting;
+    use fnv_sim::world::is_merchant_restock_day;
+    assert!(is_merchant_restock_day(1001, [0, 3]) && is_merchant_restock_day(1004, [0, 3]));
+    assert!(!is_merchant_restock_day(1002, [0, 3]));
+    assert!(is_merchant_restock_day(1002, [1, 1]) && !is_merchant_restock_day(1001, [1, 1]));
+    assert!((990..1010).all(|d| !is_merchant_restock_day(d, [-1, 7])));
+    let f = fixture();
+    let safe = id(SAFE_REF);
+    let restocked = |days: Option<[i32; 2]>, midnight: f32| {
+        let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+        if let Some([a, b]) = days {
+            w.change_setting("iMerchantRespawnDay1", Setting::Int(a)).unwrap();
+            w.change_setting("iMerchantRespawnDay2", Setting::Int(b)).unwrap();
+        }
+        // Emptied, so it is materialised and a restock shows.
+        w.unlock(safe).unwrap();
+        w.transfer_all(safe, FormId::PLAYER_REF).unwrap();
+        w.set_global(id(GAME_DAYS_PASSED), midnight - 0.001).unwrap();
+        clock_frames(&mut w, 1.0 / 60.0, 300);
+        w.peek(safe).unwrap().last_restock == Some(midnight)
+    };
+    assert_eq!(World::new(&f.forms, &f.refs, SimConfig::default()).merchant_restock_days(), [0, 3]);
+    assert!(restocked(None, 1001.0));
+    assert!(!restocked(None, 1002.0));
+    assert!(restocked(Some([1, 1]), 1002.0));
+    assert!(!restocked(Some([1, 1]), 1001.0));
+    assert!(!restocked(Some([-1, 7]), 1001.0));
+}
+
+#[test]
 fn condition_and_ownership_travel_with_items() {
     use fnv_sim::inventory::Extra;
     let f = fixture();
@@ -1954,12 +1987,12 @@ fn merchant_restock_days_are_0_and_3_modulo_7() {
     use fnv_sim::world::is_merchant_restock_day;
     // Every day the in-game captures restocked on, and every day they passed over.
     for d in [7, 10, 14, 17, 21, 24, 28] {
-        assert!(is_merchant_restock_day(d), "{d}");
+        assert!(is_merchant_restock_day(d, [0, 3]), "{d}");
     }
     for d in [8, 9, 13, 15, 16, 18, 19, 20, 22, 23, 25, 26, 27] {
-        assert!(!is_merchant_restock_day(d), "{d}");
+        assert!(!is_merchant_restock_day(d, [0, 3]), "{d}");
     }
-    assert!(is_merchant_restock_day(0) && is_merchant_restock_day(-4));
+    assert!(is_merchant_restock_day(0, [0, 3]) && is_merchant_restock_day(-4, [0, 3]));
 }
 
 #[test]

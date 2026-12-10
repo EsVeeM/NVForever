@@ -1256,7 +1256,12 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   actor within 1000 units [stand-in] with a line says PLAYERFIREWEAPON,
   PLAYERTHROWGRENADE or PLAYERLAYMINE, at most once per `fCommentOnPlayerActionsTimer`
   (60 s) for the area [hypothesis: the setting's meaning]. Walking actors react too. Log
-  `… comments on the player (<topic>, <d> units away)`.
+  `… comments on the player (<topic>, <d> units away)`. PLAYERINIRONSITES ("used when
+  the player has an actor in their iron sights" [documented: Topics Tab, spelled
+  PLAYERIRONSITES there]; 13 quests have lines for it [observed: FalloutNV.esm, #6981]):
+  when the player aims down a gun's sights and the crosshair's first reference at any
+  range is a new actor, that actor (not the nearest) says it if it is within 1000 units
+  and has a line, on the same timer [hypothesis: who speaks and the timer].
 - **Observe Combat Behavior** (the ObserveCombat topic: "actors in 'spectator' mode --
   watching a combat but not joining in" [documented: Misc Tab]): an actor within 1000
   units of the player and 1500 of a fighter (a resident in Combat, or the player while

@@ -50,8 +50,17 @@ pub const DEFAULT_RESPAWN_HOURS: f32 = 72.0;
 /// game answers `GetGameSetting iHoursToRespawnCell`].
 pub const RESPAWN_SETTING: &str = "iHoursToRespawnCell";
 
-/// Whether merchant containers restock at the midnight that starts GameDaysPassed `day`:
-/// days that are 0 or 3 modulo 7, i.e. twice a week, 3 and 4 days apart.
+/// The game settings naming the two weekdays merchants restock on (GetDayOfWeek's
+/// numbering, 0 Sunday): `iMerchantRespawnDay1` and `iMerchantRespawnDay2`, by default 0
+/// and 3; "setting both of these values below 0 or above 6 will prevent merchants from
+/// ever restocking" [documented: GECK wiki Merchant Restocking; no master defines them
+/// [observed], so the built-in defaults hold, `crate::settings::builtin_default`] (#7070).
+pub const MERCHANT_RESTOCK_SETTINGS: [&str; 2] = ["iMerchantRespawnDay1", "iMerchantRespawnDay2"];
+
+/// Whether merchant containers restock at the midnight that starts GameDaysPassed `day`,
+/// given the two restock weekdays (`days`, [`MERCHANT_RESTOCK_SETTINGS`]; one outside
+/// 0..=6 is never a restock day): by default days that are 0 or 3 modulo 7, i.e. twice a
+/// week, 3 and 4 days apart.
 /// [observed in game, Ringo's cash box 0x001629C0 in two saves
 /// (docs/spec-notes/simulation.md §3): refills only ever came just after midnights 7, 10,
 /// 14, 17, 21, 24 and 28, and an emptied box was passed over at midnights 8, 9, 13, 15,
@@ -59,8 +68,9 @@ pub const RESPAWN_SETTING: &str = "iHoursToRespawnCell";
 /// emptied and whatever its last restock. That the schedule is global (GameDaysPassed
 /// modulo 7, the same for every merchant) rather than per container is hypothesis: both
 /// saves agree, other merchants are not captured]
-pub fn is_merchant_restock_day(day: i64) -> bool {
-    matches!(day.rem_euclid(7), 0 | 3)
+pub fn is_merchant_restock_day(day: i64, days: [i64; 2]) -> bool {
+    let weekday = day.rem_euclid(7);
+    days.iter().any(|&d| (0..=6).contains(&d) && d == weekday)
 }
 
 impl Default for SimConfig {
@@ -1468,7 +1478,8 @@ impl<'a> World<'a> {
     /// and GameHour (12) disagree by half a day, while saves keep them together]
     fn restock_merchants(&mut self, from: f64, to: f64) -> Result<(), SimError> {
         let (first, last) = (from.floor() as i64 + 1, to.floor() as i64);
-        let Some(day) = (first..=last).rev().take(7).find(|&d| is_merchant_restock_day(d)) else {
+        let days = self.merchant_restock_days();
+        let Some(day) = (first..=last).rev().take(7).find(|&d| is_merchant_restock_day(d, days)) else {
             return Ok(());
         };
         let due: Vec<(FormId, FormId)> = self
@@ -2578,6 +2589,12 @@ impl<'a> World<'a> {
     pub fn advance_real_seconds(&mut self, seconds: f64) -> Result<Calendar, SimError> {
         let scale = self.time_global(clock::TIME_SCALE)?.1 as f64;
         self.advance_hours(seconds * scale / 3600.0)
+    }
+
+    /// The two weekdays merchants restock on ([`MERCHANT_RESTOCK_SETTINGS`]), as the
+    /// settings hold them now (a plugin's or a run-time change, else the built-in 0 and 3).
+    pub fn merchant_restock_days(&self) -> [i64; 2] {
+        MERCHANT_RESTOCK_SETTINGS.map(|s| self.setting_f32(s).map_or(-1, |v| v as i64))
     }
 
     /// The respawn delay in game hours: the config's, else the `iHoursToRespawnCell`

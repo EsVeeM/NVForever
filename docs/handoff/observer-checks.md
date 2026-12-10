@@ -4349,3 +4349,39 @@ capture setup, so every part of a check that needs an interior is still open.
      the water and sky in view. Verify the tint is confined to the scope overlay:
      the water reflection itself receives zero `SuperRedFilter:0` tint and no
      mirror-only clouds leak into the scope pass. Capture aimed and unaimed frames.
+
+## Added 2026-12-09 (owned-cell trespass, Ringo's gas station, #6692)
+
+297. **Does an owner warn and then attack a player who stands in his owned, not public
+     interior, entered through an unlocked door, and does a running quest with him change
+     that?** (P2; #6692, crime-karma.md §3.3, check 10.) The base game never owns
+     GSGasStation (0x00109038): its CELL has no XOWN in any official master, no
+     base-game script calls SetCellOwnership on it [observed: FalloutNV.esm and the nine
+     add-on masters, 2026-12-09], and the 28 original saves in the owner's Saves folder
+     that hold the cell changed carry no owner for it [observed: fnv-save `Fos::cells`,
+     change flag 3 absent]. The player report's `GSGasStation (owned by
+     GoodspringsRingoFaction)` therefore came from that player's load order
+     [hypothesis]. Ours, once a cell is owned and not public: the owner's people who see
+     the player warn (GuardTrespass) twice 5 s apart, then attack, quest or not
+     [hypothesis, check 10]. In the original, on a fresh game, `coc GSGasStation`, run
+     `SetCellOwnership GSGasStation GoodspringsRingoFaction`, then stand 30 s about 300
+     units from Ringo with weapons holstered, reading `player.IsTrespassing` and
+     `RingoRef.GetTrespassWarningLevel` every 5 s: (a) before talking to him (VMS16 not
+     started), (b) after his greeting (VMS16 at stage 10), (c) after leaving and coming
+     back in through the door. Record any GuardTrespass line, weapon draw and attack.
+     The smoke scenario `ringo-gas-station-owned` is the same set-up in NVForever.
+
+## Added 2026-12-09 (Tab at a line's own choices, #7006)
+
+298. **What does Tab do at a line's own choices when every Goodbye offered runs a
+     script?** (P2; #7006, `docs/spec-notes/dialogue.md` §5 GOODBYE,
+     `docs/design/dialogue-play.md` §2.) On a new game, at VCG01 stage 115 Doc Mitchell
+     gives the Pip-Boy and the jumpsuit (INFO 0x001057E4, then 0x001057E5 or 0x001057E6)
+     and offers VCG01DocMitchellTopic083, 084 and 085; all three lead to his farewell
+     0x001057E7, whose begin script makes his front door usable again
+     (`GSDocMitchellHouseIntDoorREF.SetDestroyed 0`). Press Tab (and, separately, the
+     Pip-Boy key) at those choices and say whether the menu stays, a choice is taken
+     (which), or the conversation ends; if it ends, whether the front door can then be
+     used. Also Tab at one of the psych test's answers (Doc's chair, VCG01 stage 80).
+     Ours [design]: Tab is refused at a line's own choices unless a Goodbye that only
+     leaves is offered; the player chooses, so the farewell's scripts run.

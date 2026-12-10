@@ -506,8 +506,8 @@ pub struct TweakSettings {
     /// `bSkipVigorTesterSpecialPages`: the S.P.E.C.I.A.L. machine opens on its review
     /// page.
     pub vigor_review_first: bool,
-    /// `bScopeVisibilityDelay`: milliseconds a scope waits after the zoom is full before
-    /// it shows; 0 none.
+    /// `bScopeVisibilityDelay`: milliseconds a scope waits after the aim starts (#6972)
+    /// before it shows; 0 none.
     pub scope_delay_ms: f32,
     /// `bHideCursorInMessageMenu`: no mouse pointer over a message box.
     pub no_pointer_in_message_box: bool,
@@ -2266,7 +2266,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "no-land-clip", "No Landing Animation", "Your character does not play a landing movement after a jump or a fall. (Stewie's Tweaks bRemoveLandingAnim)", no_land_clip);
         switch!(app, "hide-unmapped-places", "Compass: Only Mapped Places", "A place you have not found yet shows on the compass only if it is already marked on your map. (Stewie's Tweaks bHideInvisibleUndiscoveredLocations)", hide_unmapped_places);
         switch!(app, "vigor-review-first", "S.P.E.C.I.A.L. Machine: Start on Summary", "The machine that sets your S.P.E.C.I.A.L. opens on its last page, all seven at once, instead of one page each. (Stewie's Tweaks bSkipVigorTesterSpecialPages)", vigor_review_first);
-        amount!(app, "scope-delay", "Scope Delay (ms)", "Milliseconds (to 1000) a scope waits once zoomed before covering the screen; 0 shows it at once. (Stewie's Tweaks bScopeVisibilityDelay)", 1000.0, f32, scope_delay_ms);
+        amount!(app, "scope-delay", "Scope Delay (ms)", "Milliseconds (to 1000) a scope waits after you aim before covering the screen; 0 shows it at once. (Stewie's Tweaks bScopeVisibilityDelay)", 1000.0, f32, scope_delay_ms);
         switch!(app, "no-pointer-message-box", "No Pointer Over Message Boxes", "The mouse pointer is hidden while a message box is up; choose with the keys or the controller. (Stewie's Tweaks bHideCursorInMessageMenu)", no_pointer_in_message_box);
         switch!(app, "no-pointer-dialogue", "No Pointer in Conversations", "The mouse pointer is hidden over a conversation's choices; choose with keys, the wheel or the controller. (Stewie's Tweaks bHideCursorInDialog)", no_pointer_in_dialogue);
         switch!(app, "levelup-wheel", "Level Up: Wheel Sets Skills", "On level-up screens the mouse wheel raises or lowers the stat under the pointer. (Stewie's Tweaks bLevelUpScrollWheelSupport)", levelup_wheel);
@@ -2861,7 +2861,7 @@ fn hold_breath_asked(hold_breath: bool, scope_on: bool, shift_held: bool, breath
 /// paying [`TweakSettings::breath_ap`] Action Points a second; with none left it is let
 /// go. In god mode nothing is paid.
 fn hold_breath(
-    time: Res<Time>,
+    (time, state): (Res<Time>, Res<State<crate::PlayState>>),
     tweaks: Res<TweakSettings>,
     keys: Res<ButtonInput<KeyCode>>,
     control: crate::bindings::ControlInput,
@@ -2877,7 +2877,10 @@ fn hold_breath(
         control.pressed(crate::bindings::Control::Activate),
     );
     let mut held = asked;
-    if asked && !crate::combat::god_mode() && tweaks.breath_ap > 0.0 {
+    // Nothing is paid while a menu holds game logic: its frames still carry seconds under
+    // `--menu-pause living` (`crate::pause::game_logic_held`, issue #7009).
+    let held_logic = crate::pause::game_logic_held_in(*state.get(), script.as_deref());
+    if asked && !held_logic && !crate::combat::god_mode() && tweaks.breath_ap > 0.0 {
         if let (Some(rt), Some(mut sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) {
             let cost = f64::from(tweaks.breath_ap * time.delta_secs());
             held = crate::script::with_world(rt, &mut sim, |rt| {

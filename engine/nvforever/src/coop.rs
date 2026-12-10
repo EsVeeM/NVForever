@@ -307,6 +307,9 @@ pub(crate) struct Coop {
     /// and whether this run handed the lobby to the run a load starts ([`connect::hand_over`]).
     secret: Option<String>,
     handed_off: bool,
+    /// A lobby for this PC only (split screen's) whose run a load is restarting: its link
+    /// ends without a goodbye ([`hand_over_on_load`]).
+    quiet_on_load: bool,
     /// The lobby browser ([`browse`]): the host's choices, the password typed to join, the
     /// Browse tab's request, its list and when it last asked, a report on its way (and its
     /// code) and the last one's answer, the favourite hosts, the host's place for its
@@ -468,6 +471,7 @@ impl Coop {
             awaiting_host: false,
             secret: None,
             handed_off: false,
+            quiet_on_load: false,
             host_options: HostOptions::default(),
             join_password: String::new(),
             joined_code: None,
@@ -1450,6 +1454,24 @@ fn track_place(world: &mut World) {
 fn hand_over_on_load(mut coop: ResMut<Coop>, handoff: Option<Res<crate::handoff::Handoff>>) {
     let Some(h) = handoff else { return };
     let coop = &mut *coop;
+    // Split screen's lobby, for this PC only, is not handed over: the new run opens it
+    // again itself (`crate::split`) on another port, which player 2's game follows. This
+    // run keeps it open until it ends, then goes without a goodbye, so player 2's game
+    // waits for the new run (the host lost, then back) instead of taking the lobby for
+    // ended and going to its main menu (#7090).
+    if coop.local_only() {
+        // Set as the load starts (`loading` is told only then), kept until this run is no
+        // longer leaving: it ends, or the new run failed and it stays.
+        let quiet = h.leaving() && (h.loading() || coop.quiet_on_load);
+        if quiet != coop.quiet_on_load {
+            coop.quiet_on_load = quiet;
+            if let Some(link) = coop.link.as_mut() {
+                link.set_quiet(quiet);
+            }
+            info!("{}", if quiet { "co-op: a load restarts the game: this PC's lobby ends without a goodbye, for the new run to open again" } else { "co-op: the new run did not take over: this PC's lobby says goodbye again when it ends" });
+        }
+        return;
+    }
     if h.leaving() && h.loading() && coop.is_host() && !coop.local_only() && !coop.handed_off {
         connect::hand_over(coop);
     } else if h.leaving() && h.loading() && coop.is_guest() && !coop.handed_off {

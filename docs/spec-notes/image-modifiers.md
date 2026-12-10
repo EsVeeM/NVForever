@@ -327,6 +327,14 @@ the point's distance `z` from the eye along the view, in game units:
   background keeps its edges.
 - Applied with the modifiers' blur (§5.1) where both are on; what is nearer than the
   Pip-Boy's sharp depth stays sharp.
+- The depth is the main passes' own, read after the blended shapes are drawn, not the
+  depth prepass's copy (which holds only the opaque and alpha-tested shapes) [design,
+  #6598]: blended head parts that write depth (beards, brows, the hair-shader shapes of
+  nif.md §6) then count at their own depth, so in a conversation the speaker's whole
+  head stays sharp; in the prepass's copy a beard past the face's outline took the depth
+  of the wall behind it and was blurred with it [observed: player report, Chomps Lewis].
+  Their faintest fragments, below the hair's depth cut, write no depth and blur with what
+  is behind them.
 
 Log line (smoke `imagespace-dof`, `vats-mode-dof`, `dialogue-zoom`): "depth of field: strength
 S, distance D, range R[, focus F][, front][, back][, no sky] (source)" when it changes (source:

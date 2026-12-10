@@ -23,6 +23,20 @@
 //!   out after fFriendHitTimer. GetFriendHit returns the count; an ally in combat never
 //!   counts above 1. SetIgnoreFriendlyHits makes a friend or ally ignore them all
 //!   [hypothesis: what the function's name says].
+//! - **The player's teammates' stray hits** (#6310) [documented: GECK wiki
+//!   SetPlayerTeammate, teammates "act and react as if in the player faction for the
+//!   purposes of combat"; the counts below are design]: a hit by the player's teammate
+//!   on an actor that is not its foe and not on its target list (a stray shot) is judged
+//!   as the player's friendly fire, by the victim's reaction to the **player**, not to the
+//!   teammate's own factions: an Ally lets iAllyHitCombatAllowed hits pass (never turns
+//!   with FalloutNV.esm's value), a Friend iFriendHitCombatAllowed, and a Neutral not
+//!   after the player the same as a Friend, always with the in-combat allowances, as the
+//!   teammate is fighting [design: safer than the player's own rule, where a Neutral or an
+//!   out-of-combat Friend turns at the first hit; how the original judges a teammate's
+//!   stray hit is not documented, observer-checks/6310]. Past the allowance the victim
+//!   holds a grudge against the teammate (not the player). The teammate's line of fire
+//!   is kept clear of everyone who would not attack the player too
+//!   (`Game::holds_fire_for`).
 //! - **Yielding** [documented: GECK wiki Yielding]: the player yields by putting the weapon
 //!   away within fCombatYieldTime (10 s) of the fight's start. Only actors fighting
 //!   because the player attacked them (a grudge, not their records or StartCombat)
@@ -391,21 +405,10 @@ impl Game<'_> {
                     return false;
                 }
                 let allowed = hits_allowed(&s, relation, in_combat).unwrap_or(0.0);
-                let list = self.provocations.friend_hits.entry((actor, by)).or_default();
-                list.retain(|t| now - t < s.friend_hit_timer);
-                if list.last().is_none_or(|t| now - t >= s.friend_min_last_hit) {
-                    list.push(now);
+                match self.count_friendly_hit(actor, by, relation, allowed, in_combat) {
+                    Some(hits) => hits,
+                    None => return false,
                 }
-                if allowed >= INFINITE_HITS {
-                    // "The count never goes above 1".
-                    list.drain(..list.len().saturating_sub(1));
-                }
-                let hits = list.len() as u32;
-                if allowed >= INFINITE_HITS || hits as f64 <= allowed {
-                    self.provocations.notes.push(Note::Tolerated { actor, by, relation, hits, allowed, in_combat });
-                    return false;
-                }
-                hits
             }
             _ => {
                 // The owner's exception: both already fighting someone else.
@@ -423,6 +426,51 @@ impl Game<'_> {
         self.player_assaulted(actor);
         self.detection_bark(actor, Some(by), "Assault");
         true
+    }
+
+    /// Count a friendly hit by `by` on `actor` (module notes, "Friendly fire"), with
+    /// `allowed` hits let pass. `None` when it is let pass (noted as [`Note::Tolerated`]),
+    /// else the hits counted: `actor` turns on `by`.
+    pub(crate) fn count_friendly_hit(&mut self, actor: FormId, by: FormId, relation: i64, allowed: f64, in_combat: bool) -> Option<u32> {
+        let s = self.provocation_settings();
+        let now = self.time;
+        let list = self.provocations.friend_hits.entry((actor, by)).or_default();
+        list.retain(|t| now - t < s.friend_hit_timer);
+        if list.last().is_none_or(|t| now - t >= s.friend_min_last_hit) {
+            list.push(now);
+        }
+        if allowed >= INFINITE_HITS {
+            // "The count never goes above 1".
+            list.drain(..list.len().saturating_sub(1));
+        }
+        let hits = list.len() as u32;
+        if allowed >= INFINITE_HITS || hits as f64 <= allowed {
+            self.provocations.notes.push(Note::Tolerated { actor, by, relation, hits, allowed, in_combat });
+            return None;
+        }
+        Some(hits)
+    }
+
+    /// The allowance for a stray hit by the player's teammate `by` on `actor` (module
+    /// notes, "The player's teammates' stray hits"): `None` when the rule does not apply
+    /// (the hit was meant for `actor`, or `actor` is the player's enemy), else `actor`'s
+    /// reaction to the player and the hits it lets pass.
+    pub(crate) fn teammate_stray_allowance(&mut self, actor: FormId, by: FormId) -> Option<(i64, f64)> {
+        if !self.is_teammate(by) || self.is_frenzied(by) || actor == FormId::PLAYER_REF {
+            return None;
+        }
+        // Meant for `actor`: its foe, or on its target list (taken up from the player).
+        let aimed = self.would_attack(by, actor) || self.awareness.get(by).is_some_and(|a| a.targets.contains_key(&actor));
+        if aimed || self.provocations.holds(actor, FormId::PLAYER_REF) || self.would_attack(actor, FormId::PLAYER_REF) {
+            return None;
+        }
+        let relation = self.reaction_to(actor, FormId::PLAYER_REF);
+        let s = self.provocation_settings();
+        match relation {
+            ALLY => Some((ALLY, s.ally_combat)),
+            FRIEND | NEUTRAL => Some((relation, s.friend_combat)),
+            _ => None,
+        }
     }
 
     /// The player attacked `victim` (a hit, or the kill, `Game::player_kills`): when it is

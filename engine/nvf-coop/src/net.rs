@@ -104,7 +104,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 199: the host's difficulty lock (`difficulty-lock`, and `difficulty-lock-custom` while it
 /// is Custom) is two more lobby rows; a 198 guest drops the keys it does not know, so a 198
 /// guest and a 199 host refuse each other.
-pub const VERSION: u8 = 199;
+/// 200: the party talk's actions (`nvf_play::coop_tables::game::PARTY`, a game rule), which a
+/// 198 guest cannot unpack. The host's Party mode choice itself is the `party-mode` row of the
+/// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
+pub const VERSION: u8 = 200;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -2355,6 +2358,14 @@ impl Link {
     pub fn abandon(mut self) {
         self.quiet = true;
     }
+
+    /// Whether dropping this link later says Bye: a host whose game is about to start
+    /// again (a load) and whose new run opens its own lobby leaves it on until it ends,
+    /// then goes without a Bye, so its guests wait for the new run (lost, not gone);
+    /// turned off again if the new run fails and this one stays.
+    pub fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
+    }
 }
 
 impl Drop for Link {
@@ -4102,6 +4113,33 @@ mod tests {
         let items: Vec<Vec<u8>> = seen[1].iter().filter_map(|e| if let Event::Reliable { item, .. } = e { Some(item.clone()) } else { None }).collect();
         assert_eq!(items, (0..5u8).map(|i| vec![2, i]).collect::<Vec<_>>(), "the new host's items, once and in order");
         assert!(seen[1].iter().any(|e| matches!(e, Event::RelReset { id: 0 })), "the guest starts the host's stream again");
+    }
+
+    /// A host link set quiet (its game restarting for a load, split screen's lobby) goes
+    /// without a Bye: its guest waits for it (lost, not gone); one set quiet and then not
+    /// (the new run failed) says Bye as any host link does (#7090).
+    #[test]
+    fn a_quiet_host_link_leaves_its_guest_waiting() {
+        for quiet in [true, false] {
+            let (mut host, mut g, _) = host_and(1);
+            let mut a = g.pop().unwrap();
+            let mut clock = Instant::now();
+            let step = Duration::from_millis(10);
+            host.set_state(state(5.0));
+            run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::State { .. })));
+            let mut link = Link::new(host).unwrap();
+            link.set_quiet(true);
+            link.set_quiet(quiet);
+            drop(link);
+            let mut seen = Vec::new();
+            for _ in 0..50 {
+                clock += step;
+                a.tick(clock);
+                seen.extend(a.take_events());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(seen.contains(&Event::HostGone), !quiet, "quiet {quiet}: {seen:?}");
+        }
     }
 
     /// A guest that stops hearing the host reports it lost, keeps saying Hello, and

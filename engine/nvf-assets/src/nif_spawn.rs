@@ -1755,7 +1755,10 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     }
     material.extension.add_whole = if adds_whole(props) { 1.0 } else { 0.0 };
     if let Some((e, cube, mask, mode)) = env {
-        (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, aids);
+        // Light by the final alpha mode: only a blended window shape (glass) keeps #2462's
+        // unscaled term (`EnvAids::light_for`, #6255).
+        let blended = matches!(alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
+        (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
         material.extension.env_cube = Some(cube);
         material.extension.env_mask = mask;
     }

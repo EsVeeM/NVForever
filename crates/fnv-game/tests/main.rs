@@ -258,6 +258,7 @@ mod coop_guest_panel_travel;
 mod coop_guest_trade_data;
 mod coop_host_story;
 mod coop_joint;
+mod coop_party;
 mod coop_prereqs_data;
 mod coop_quest_items_data;
 mod coop_companions_reach;
