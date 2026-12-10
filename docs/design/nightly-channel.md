@@ -103,7 +103,7 @@ A new file. It does not call, change or share state with `release.yml`.
 - **Publish:** a release in the nightly repository, tag `nightly-<build id>`, title
   "Nightly 10 Dec 2026 (b7a7d5c)", **not** marked pre-release there, so that repository's
   `/releases/latest` is always the newest nightly.
-- **Retention (server side):** keep the newest 7 nightly releases **[decide: 7 or 14]**;
+- **Retention (server side):** keep the newest 7 nightly releases [design: owner 2026-12-10, #7279];
   delete older releases and their tags in the nightly repository. Players' disks are handled
   by §5.
 
@@ -257,7 +257,7 @@ said no sends nothing from either channel [design: owner 2026-12-10, #7279].
    on a click, as on stable (§7).
 4. ~~Keep one previous nightly for Roll back, or none.~~ Decided 2026-12-10: keep one
    (§5).
-5. Nightly releases kept on GitHub: 7 or 14.
+5. ~~Nightly releases kept on GitHub: 7 or 14.~~ Decided 2026-12-10: the newest 7 (§4).
 6. ~~Reports from nightlies: on, split by channel.~~ Decided 2026-12-10: on, for players
    who said yes, split by channel on the dashboard (§8).
 7. Should the website's download page link the nightly repository, or only the launcher?
