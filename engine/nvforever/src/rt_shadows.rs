@@ -48,7 +48,8 @@
 //! light's left as it is: the room taken apart on the entry's worker (split.rs) into a static copy,
 //! the light fixtures (under a mask shadow rays skip) and each shape that may move (doors, other rigs,
 //! clutter physics moves, items), placed where its entity is now and built again when one moves.
-//! Aids for measuring it and a door check ([`S2Aids`]).
+//! Aids for measuring it and a door check ([`S2Aids`]), and one for taking the visibility pass apart
+//! on a driver that fails in it ([`PASS_AID`]).
 
 use bevy::prelude::*;
 use std::sync::OnceLock;
@@ -81,6 +82,63 @@ pub(crate) const REFUSE_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE";
 /// opens every closed door that opens in place S seconds after the effects' structure is built, and
 /// checks by rays that no door is left where it was captured (render.rs `DoorCheck`).
 pub(crate) const SCENE_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_SCENE";
+
+/// The visibility pass's aid (the hard arm's), for finding which part of it a driver fails on
+/// [design]: `create` makes the pass's pipeline and its group as always but never dispatches it;
+/// `stub` dispatches a kernel with no ray query and no structure, which writes constants (lit, no
+/// distance) to the same two textures in the same formats; `inline` the real kernel with its lamp
+/// loop replaced by one ray to slot 0's lamp, declared in the entry point and taking every
+/// candidate as solid, the probe's way; `norebuild` the real kernel without the top level built again
+/// in the frame's encoder (nor the timestamps around that build): the structure as first built.
+/// Unset (or in a build without the aids): the pass as it is.
+pub(crate) const PASS_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_PASS";
+
+/// What [`PASS_AID`] asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PassAid {
+    #[default]
+    Real,
+    Create,
+    Stub,
+    Inline,
+    NoRebuild,
+}
+
+impl PassAid {
+    /// For the lines.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            PassAid::Real => "the real kernel",
+            PassAid::Create => "the real kernel, never dispatched (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=create)",
+            PassAid::Stub => "the stub kernel, no ray query (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=stub)",
+            PassAid::Inline => "one inline ray to slot 0 (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=inline)",
+            PassAid::NoRebuild => "the real kernel, no top level built again (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=norebuild)",
+        }
+    }
+}
+
+/// The aid of its text; an unknown text is an error.
+pub(crate) fn pass_aid_of(text: Option<&str>) -> Result<PassAid, String> {
+    match text.map(str::trim) {
+        None | Some("") => Ok(PassAid::Real),
+        Some("create") => Ok(PassAid::Create),
+        Some("stub") => Ok(PassAid::Stub),
+        Some("inline") => Ok(PassAid::Inline),
+        Some("norebuild") => Ok(PassAid::NoRebuild),
+        Some(other) => Err(format!("{PASS_AID}={other:?} is none of create, stub, inline, norebuild")),
+    }
+}
+
+/// The run's [`PASS_AID`], read once (refused: the real pass).
+pub(crate) fn pass_aid() -> PassAid {
+    static PASS: OnceLock<PassAid> = OnceLock::new();
+    *PASS.get_or_init(|| {
+        pass_aid_of(crate::dev_aids::var(PASS_AID).as_deref()).unwrap_or_else(|why| {
+            warn!("rt shadows: {why}; the real pass");
+            PassAid::Real
+        })
+    })
+}
 pub(crate) const INSTANCES_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_INSTANCES";
 pub(crate) const TLAS_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_TLAS";
 pub(crate) const DOORS_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_OPEN_DOORS";

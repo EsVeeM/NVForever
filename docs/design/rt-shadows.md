@@ -288,6 +288,19 @@ worker (`rt_shadows/split.rs`).
   their number; 0 none) and `NVF_PLAY_DEBUG_RT_SHADOWS_TLAS=every` the top level built again every
   frame, for the build's cost at 0/50/200 instances; `NVF_PLAY_DEBUG_RT_SHADOWS_OPEN_DOORS=S` the door
   check below.
+- **The pass's aid** (with the hard arm, a build with the developer aids) [design], for finding
+  which part of the visibility pass a driver fails on (a native crash in AMD's Vulkan driver on a
+  Radeon 780M right after `the visibility pass runs` [observed 2026-12-10, the user's laptop]):
+  `NVF_PLAY_DEBUG_RT_SHADOWS_PASS=create` makes the pass's pipeline and its group but never dispatches
+  (the frame lit); `=stub` dispatches a kernel with no ray query and no structure that writes constants
+  (lit, no distance) to the same two textures in the same formats; `=inline` the real kernel with its
+  lamp loop replaced by one `RAY_FLAG_TERMINATE_ON_FIRST_HIT` ray to slot 0's lamp, its query declared
+  in the entry point and every candidate taken as solid (as the probe takes them); `=norebuild` the
+  real kernel without the top level built again in the frame's encoder, nor the timestamps around that
+  build. In every build two lines say how far the pass got: `rt shadows: the visibility pass's
+  pipeline made (<single-sampled|multisampled> prepass depth, <r32float|rg32float> distances, <kernel>)`
+  and, once, `rt shadows: the visibility pass's first dispatch recorded: <w>x<h> half res, ...`
+  (under `create`: `rt shadows: the visibility pass's group made, no dispatch (...)`).
 - **The door check** (a test aid's). Probed: each shape of a DOOR record placed on its own as a door
   that is a plate (its thinnest local side under half the others), at most 4: a ray through its
   captured box's centre along that side, 2 units past each face, under the shadow rays' own mask 0x1D.

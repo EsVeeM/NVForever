@@ -159,8 +159,83 @@ pub(crate) fn half_shader_text(multisampled: bool) -> String {
         .replace("vec4<f32>(dist, 0.0, 0.0, 0.0)", "vec4<f32>(dist, contact, 0.0, 0.0)")
 }
 
+/// The stub kernel of the pass's aid (rt_shadows.rs `PASS_AID=stub`) [design]: no ray query, no
+/// structure, nothing but the two textures in the pass's formats, written lit and with no distance
+/// (the main pass then finds no agreeing texel: fully lit). The pipeline's layout keeps every
+/// binding of the real pass (a layout may hold bindings a shader does not use).
+const STUB: &str = "// The RT shadows' pass's stub kernel (rt_shadows/pass.rs, a test aid's): no ray query.
+@group(0) @binding(6) var visibility: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(7) var distances: texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(8, 8)
+fn visibility_pass(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(visibility);
+    if id.x < size.x && id.y < size.y {
+        textureStore(visibility, vec2<i32>(id.xy), vec4<f32>(1.0));
+        textureStore(distances, vec2<i32>(id.xy), vec4<f32>(0.0));
+    }
+}
+";
+
+/// The line the lamp loop of pass.wgsl begins with, and the line its texel's visibility is written
+/// by (the inline kernel replaces what lies between them but the `if d > 0.0` block's close).
+const LOOP_START: &str = "for (var k = 0u; k < K; k = k + 1u) {";
+const VISIBILITY_STORE: &str = "textureStore(visibility, vec2<i32>(id.xy), vis);";
+
+/// The inline kernel's lamp part (rt_shadows.rs `PASS_AID=inline`) [design]: one ray to slot 0's lamp,
+/// its query declared here in the entry point, every candidate taken as solid (as the probe takes
+/// them), the other slots lit.
+const INLINE_LAMP: &str = "            // The pass's aid (inline): one ray to slot 0's lamp, every candidate solid.
+            let lamp = params.lamps[0];
+            let to = lamp.xyz - origin;
+            let len = length(to);
+            if lamp.w > 0.0 && len < lamp.w && len >= 1e-3 {
+                var rq: ray_query;
+                rayQueryInitialize(&rq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, 0.0, max(len - f32(params.room.w), 0.0), origin, to / len));
+                rays += 1u;
+                while rayQueryProceed(&rq) {
+                    rayQueryConfirmIntersection(&rq);
+                }
+                if rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE {
+                    vis.x = 0.0;
+                }
+            }
+";
+
+/// The start of the line holding byte `at` of `text`.
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+/// The inline kernel's text for a kind of depth: the direct kernel with its lamp loop replaced by
+/// [`INLINE_LAMP`] (none where pass.wgsl no longer has the loop's lines: the real kernel's text, which
+/// tests.rs rules out).
+pub(crate) fn inline_shader_text(multisampled: bool) -> String {
+    let text = shader_text(multisampled);
+    let (Some(a), Some(b)) = (text.find(LOOP_START), text.find(VISIBILITY_STORE)) else { return text };
+    // From the loop's line to the `if d > 0.0` block's closing line, which stays.
+    let (from, to) = (line_start(&text, a), line_start(&text, line_start(&text, b).saturating_sub(1)));
+    if from >= to {
+        return text;
+    }
+    format!("{}{INLINE_LAMP}{}", &text[..from], &text[to..])
+}
+
+/// The kernel's text for a kind of depth, a contact target or not, and the pass's aid: the real
+/// kernel's ([`shader_text`], [`half_shader_text`]) but for the stub and the inline kernels, whose
+/// distances take the contact target's format where it is (the contact itself left out).
+pub(crate) fn kernel_text(multisampled: bool, half_contact: bool, aid: super::PassAid) -> String {
+    let format = |t: String| if half_contact { t.replace("texture_storage_2d<r32float", "texture_storage_2d<rg32float") } else { t };
+    match aid {
+        super::PassAid::Stub => format(STUB.to_string()),
+        super::PassAid::Inline => format(inline_shader_text(multisampled)),
+        _ if half_contact => half_shader_text(multisampled),
+        _ => shader_text(multisampled),
+    }
+}
+
 impl PassPipeline {
-    pub(crate) fn new(device: &wgpu::Device, multisampled: bool, half_contact: bool) -> Result<PassPipeline, String> {
+    pub(crate) fn new(device: &wgpu::Device, multisampled: bool, half_contact: bool, aid: super::PassAid) -> Result<PassPipeline, String> {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
         let read = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None };
         let storage = |format| wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 };
@@ -177,7 +252,7 @@ impl PassPipeline {
             entry(9, read),
             entry(10, read),
         ];
-        let text = if half_contact { half_shader_text(multisampled) } else { shader_text(multisampled) };
+        let text = kernel_text(multisampled, half_contact, aid);
         nvf_rtgi_live::scoped(device, "the RT shadows' pass", || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_shadows_pass"), source: wgpu::ShaderSource::Wgsl(text.into()) });
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt_shadows_pass"), entries: &entries });
