@@ -103,8 +103,10 @@ and nothing is added where none was. A removal decided with the screen up (a ref
 passing, the render world ending the light, in entry.rs `entry`, which runs before the screen looks in
 the frame) waits for that look (entry.rs `Entry::removal`, run by the `uncovered` system after
 `LoadingFinish`, its commands applied in `Last` before the render world extracts): the screen still
-up, the request goes; come down in that very frame (its timeout; a settle takes at least three
-frames), the view keeps its bindings as above. A removal is only for the visit it was left for,
+up, the request goes; come down in that very frame (its timeout, or a settle already counting:
+after the pipelines' cap took the draw's wait off, the screen may settle while a volume is still
+published and not drawn, and the render world may end the light in the frame the settle ends), the
+view keeps its bindings as above. A removal is only for the visit it was left for,
 and leaving the visit drops it. [hypothesis] Before this, that case took the request away with
 the screen down, so the view lost its bindings in play and the room's pipelines were specialised
 again in front of the player; not measured (a log of the pipelines asked after such a screen would

@@ -211,12 +211,17 @@ fn a_removal_under_the_screen_waits_for_the_screens_look() {
     world.insert_resource(screen(false));
     world.run_system_once(uncovered).expect("the system runs");
     assert_eq!(request_key(&world), Some(Key { place: p, revision: GAVE_UP, solved: false }));
-    // Left for another visit (a stale place): the current visit's request is not touched.
+    // Left for another visit (a stale place): the current visit, stocked under the screen (so the
+    // phase alone would let a removal through), keeps its request; the removal is dropped.
     let mut v = visits();
     v.frame(&at(t0, 0, Some(p)));
+    let d = v.refused(p, ms(t0, 600), "the fit: NoReceivers").expect("refused");
     let mut world = World::new();
-    world.insert_resource(Entry { remove: Some(doc(9)), ..entry_of(v) });
+    world.insert_resource(entry_of(v));
     world.insert_resource(RtgiRequest::empty(p, WARM));
+    conclude_in(&mut world, d, true);
+    assert_eq!(world.resource::<Entry>().visits.visit().map(|v| v.phase), Some(Phase::Stock));
+    world.resource_mut::<Entry>().remove = Some(doc(9));
     world.insert_resource(screen(true));
     world.run_system_once(uncovered).expect("the system runs");
     assert_eq!((request_key(&world), world.resource::<Entry>().remove), (Some(warm), None));

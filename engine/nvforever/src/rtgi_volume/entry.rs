@@ -213,7 +213,7 @@ struct Entry {
     fading: Option<(Place, u32)>,
     /// A stock light decided with the screen up in `entry`, before the screen looks in the frame:
     /// its visit, whose request goes in [`uncovered`] once the screen has looked, where it is known
-    /// whether the screen came down in this very frame (its timeout) ([`Entry::removal`]).
+    /// whether the screen came down in this very frame ([`Entry::removal`]).
     remove: Option<Place>,
 }
 
@@ -585,7 +585,9 @@ impl Entry {
                 // published (in time with the screen down before its draw, a late one's draw not come
                 // in time, or the render world ended a late visit: visit.rs `GAVE_UP`), another empty
                 // one replaces it. Under the screen the request goes, but only once the screen has
-                // looked in this frame: it may come down in this very frame (its timeout).
+                // looked in this frame: it may come down in this very frame (its timeout, or a
+                // settle already counting: after the pipelines' cap took the draw's wait off, the
+                // screen may settle while a volume is still published and not drawn).
                 match v.stocked(screen) {
                     Stocked::Removed => self.remove = Some(v.place),
                     Stocked::Emptied => commands.insert_resource(RtgiRequest::empty(v.place, GAVE_UP)),
@@ -601,8 +603,11 @@ impl Entry {
 
     /// [design] The removal [`Entry::conclude`] left for after the screen looked in this frame
     /// (`screen`: a start's or a travel's screen up now): decided again on the screen as it is
-    /// now, so that a screen that came down in this very frame (its timeout; a settle takes at least
-    /// three frames) keeps the view's bindings as any stock light in play does (visit.rs
+    /// now, so that a screen that came down in this very frame (its timeout, or a settle already
+    /// counting: after the pipelines' cap, nvf_play loading.rs `cap_pipelines`, took the draw's wait
+    /// off, the screen may settle while a volume is still published and not drawn, and the render
+    /// world may end the light in the frame the settle ends) keeps the view's bindings as any stock
+    /// light in play does (visit.rs
     /// `Visit::stocked`), and one still up takes the request away. Only for the visit it was left
     /// for, stocked; a visit left meanwhile (`Do::Forget`) took its request and the removal with it.
     /// The commands are applied in `Last`, before the render world extracts this frame.
