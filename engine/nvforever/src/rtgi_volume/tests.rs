@@ -498,7 +498,7 @@ fn physically_hooked() -> (String, String) {
     (before, hooked)
 }
 
-/// Under Physical lighting without the reflection gate: the chain applies after the ambient
+/// Under Physical lighting, with no gate in the physical loop: the chain applies after the ambient
 /// occlusion's physical hook (whose names it does not use), each line it adds is there once, the cube's diffuse line and the flat
 /// ambient's are kept word for word without the def and replaced with it, the flat ambient of a
 /// view whose environment map has no cube is left alone (the cube's line runs before it there),
@@ -519,7 +519,7 @@ fn the_physical_hook_applies_and_each_variant_resolves() {
     }
     assert_eq!(hooked.matches("nvf_rtgi_physical(environment_light.diffuse, diffuse_color, nvf_ibl_diff_ao, view_bindings::view.exposure, in.world_position.xyz, in.N, in.V)").count(), 1);
     assert_eq!(hooked.matches("nvf_rtgi_physical(diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6), diffuse_color * (diffuse_occlusion * nvf_w.x), vec3(1.0),").count(), 1);
-    assert_eq!(hooked.matches(CUBELESS_LINE).count(), 1, "the cubeless view's flat ambient is not taken without the gate");
+    assert_eq!(hooked.matches(CUBELESS_LINE).count(), 1, "the cubeless view's flat ambient is not taken, with no gate in the physical loop");
     assert!(!hooked.contains("nvf_rtgi_physical(diffuse_color * nvf_env_fallback_lin"));
     assert_eq!(hooked.matches("environment_light.specular * nvf_ibl_spec_ao;").count(), 1, "the specular line is not touched");
     assert!(!hooked.contains("nvf_rtgi_light("), "no display-value light");

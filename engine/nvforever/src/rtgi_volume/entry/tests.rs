@@ -668,3 +668,32 @@ fn the_debug_line() {
     let no_lane = BounceShown { lane: false, off: false, gain: None };
     assert!(!debug_text(Mode::On, Some(&room), Some(no_lane)).contains("Pip-Boy"), "without the lane, nothing of it");
 }
+
+/// The word the RT effects' contact count waits for (rt_shadows/render.rs `may_count`): shared with
+/// the visit's admitted line alone, never with a screen let go before the light or the stock light.
+#[test]
+fn the_admitted_word_is_shared_with_the_lit_line_alone() {
+    use bevy::ecs::world::CommandQueue;
+    use bevy::prelude::{Commands, World};
+    let entry = || super::Entry { visits: visits(), worker: Worker::default(), link: super::Link::default(), budget: nvf_rtgi_live::Budget::default(), taken: None, again: None, travelled: None, mode: Mode::default(), fading: None };
+    let (world, mut queue) = (World::new(), CommandQueue::default());
+    let mut commands = Commands::new(&mut queue, &world);
+    let (t0, p, q) = (Instant::now(), doc(0), doc(1));
+    let mut e = entry();
+    e.visits.frame(&at(t0, 0, Some(p)));
+    let lifted = e.visits.frame(&at(t0, 1500, Some(p)));
+    assert_eq!(lifted, [Do::Lifted(p, "at the limit of 1.5 s".into())]);
+    e.conclude(&lifted[0], &mut commands);
+    assert_eq!(e.link.admitted(), None, "the screen let go before the light");
+    let refused = e.visits.refused(p, ms(t0, 1600), "a test's refusal").expect("the stock light");
+    assert!(matches!(refused, Do::Stock(..)));
+    e.conclude(&refused, &mut commands);
+    assert_eq!(e.link.admitted(), None, "the stock light");
+    let mut e = entry();
+    e.visits.frame(&at(t0, 0, Some(q)));
+    assert!(in_time(e.visits.solved(q, ms(t0, 400))));
+    let lit = e.visits.frame(&Frame { acked: Some((q, SOLVED)), ..at(t0, 450, Some(q)) });
+    assert_eq!(lit, [Do::Lit(q)]);
+    e.conclude(&lit[0], &mut commands);
+    assert_eq!(e.link.admitted(), Some(q), "said with the admitted line");
+}

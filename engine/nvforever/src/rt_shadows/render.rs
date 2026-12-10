@@ -1616,8 +1616,11 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
     // A visit's sample: the counts cleared where it begins.
     // A frame with contact rays counts only once the entry said the visit's admitted line, so the
     // contact line always follows it: the count's window starts later, what is drawn is the same.
+    // The sample is one buffer for the lamp shadows' rays and the contact rays, so with both rows on
+    // the lamp shadows' window (the "hard:" line, the debug line's rate) starts after the admitted
+    // line too; frames with lamp shadows alone before contact rays begin still count.
     let counting = pass.sample.map(|s| (s.visit, s.size));
-    let step = if may_count(frame.contact, link.as_ref().map(|l| l.admitted()), visit) { next_sample(counting, pass.sampled, visit, frame.half) } else { SampleStep::Drop };
+    let step = if may_count(frame.contact, || link.as_ref().map(|l| l.admitted()), visit) { next_sample(counting, pass.sampled, visit, frame.half) } else { SampleStep::Drop };
     match step {
         SampleStep::Keep => {}
         SampleStep::Drop => pass.sample = None,
@@ -1751,9 +1754,10 @@ pub(super) fn next_sample(counting: Option<(Place, UVec2)>, sampled: Option<(Pla
 /// Whether a dispatch may count toward `visit`'s sample: one with contact rays only once the entry
 /// has said the visit's admitted line (`admitted`: the visit it last said it for, rtgi_volume/entry.rs
 /// `conclude`; `None` without the entry), so that the contact line is always logged after it; one
-/// without contact rays always. A partial sample is dropped where it may not ([`SampleStep::Drop`]).
-pub(super) fn may_count(contact: bool, admitted: Option<Option<Place>>, visit: Place) -> bool {
-    !contact || admitted.is_none_or(|a| a == Some(visit))
+/// without contact rays always, and without asking `admitted` (no lock taken). A partial sample is
+/// dropped where it may not ([`SampleStep::Drop`]).
+pub(super) fn may_count(contact: bool, admitted: impl FnOnce() -> Option<Option<Place>>, visit: Place) -> bool {
+    !contact || admitted().is_none_or(|a| a == Some(visit))
 }
 
 /// Whether the main pass's drawn rectangle (its viewport's origin and size) lies in a depth texture

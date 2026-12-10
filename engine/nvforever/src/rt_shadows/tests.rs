@@ -680,11 +680,11 @@ mod hard {
     fn contact_frames_count_only_after_the_visits_admitted_line() {
         let doc = Place { cell: 1, travels: 0, game: Some(1) };
         let saloon = Place { cell: 2, travels: 1, game: Some(1) };
-        assert!(!may_count(true, Some(None), saloon), "not yet admitted");
-        assert!(!may_count(true, Some(Some(doc)), saloon), "the last visit's line, not this one's");
-        assert!(may_count(true, Some(Some(saloon)), saloon), "admitted");
-        assert!(may_count(false, Some(None), saloon), "no contact rays: the lamp shadows' count as before");
-        assert!(may_count(true, None, saloon), "no entry: as before");
+        assert!(!may_count(true, || Some(None), saloon), "not yet admitted");
+        assert!(!may_count(true, || Some(Some(doc)), saloon), "the last visit's line, not this one's");
+        assert!(may_count(true, || Some(Some(saloon)), saloon), "admitted");
+        assert!(may_count(false, || panic!("no lock without contact rays"), saloon), "no contact rays: the lamp shadows' count as before, the word not asked");
+        assert!(may_count(true, || None, saloon), "no entry: as before");
     }
 
     #[test]
