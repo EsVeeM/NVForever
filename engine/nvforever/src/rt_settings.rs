@@ -46,7 +46,7 @@ pub(crate) const SWITCHES: &str = "--graphics-only";
 
 /// The rows' notes (within the page's budget, `nvf_play::settings::NOTE_BUDGET`).
 pub(crate) const BOUNCE_NOTE: &str = "On: lamp and Pip-Boy light bounce around rooms. Needs ray tracing. Takes effect at the next start.";
-pub(crate) const LOOK_NOTE: &str = "Faithful keeps each room's balance. Softer and Pronounced deepen the shade under ledges, Pronounced most; with Physical lighting they make the bounce stronger instead. Takes effect at the next start.";
+pub(crate) const LOOK_NOTE: &str = "Softer and Pronounced deepen the shade under ledges; with Physical lighting they make the bounce stronger instead. Takes effect at the next start.";
 pub(crate) const LAMP_SHADOWS_NOTE: &str = "On: up to four lamps in view cast sharp shadows indoors, traced on the GPU. Actors do not cast them yet. Takes effect at the next start. Not in the original.";
 
 /// The bounce light's look (the Bounce light look row).

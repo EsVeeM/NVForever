@@ -1854,11 +1854,11 @@ below cover them all.
 
 ### `rt-bounce-look`: Bounce light look
 
-- On the page: Faithful keeps each room's balance. Softer and Pronounced deepen the shade
-  under ledges, Pronounced most; with Physical lighting they make the bounce stronger
-  instead. Takes effect at the next start.
-- In full: Faithful (the default) is the bounce light as first tuned. Softer and Pronounced
-  let sheltered surfaces lose more of the cell's ambient light, keep the bounced light's
+- On the page: Softer and Pronounced deepen the shade under ledges; with Physical lighting
+  they make the bounce stronger instead. Takes effect at the next start.
+- In full: Faithful (the default) is the bounce light as first tuned and keeps each room's
+  balance. Softer and Pronounced let sheltered surfaces lose more of the cell's ambient light,
+  keep the bounced light's
   hue, and add short ray-traced contact shadows under overhangs (the counter's lip, shelves),
   traced at half resolution; Pronounced traces five rays where Softer traces three, and
   makes the Pip-Boy light's bounce 40% stronger. The contact rays use the same traced scene
