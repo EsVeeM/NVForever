@@ -27,7 +27,7 @@ use crate::rtgi_collect::worker::{Polled, Worker};
 use crate::rtgi_collect::Disk;
 use crate::world::{Streamer, WorldData};
 use bevy::prelude::*;
-use device::Link;
+pub(crate) use device::Link;
 use nvf_assets::GameData;
 use nvf_rtgi::{FitOutcome, SceneLimits, MOST_THREADS};
 use nvf_rtgi_live::{enter_and_fit, Budget, EntryConfig, Poll, Tables, Timings, Waves, WgpuWaves};
@@ -563,6 +563,8 @@ impl Entry {
                         );
                     }
                 }
+                // Only now, the line said: the RT effects' contact count may begin (rt_shadows/render.rs `may_count`).
+                self.link.lock().admitted = Some(v.place);
             }
             Do::Stock(_, why) => {
                 self.worker.cancel();

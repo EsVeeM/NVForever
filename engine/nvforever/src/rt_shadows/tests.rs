@@ -499,7 +499,7 @@ mod list {
 
 mod hard {
     use super::super::pass::{half_contact_at, half_shader_text, half_size, lamp_words, nearer_neighbour, params_words, shader_text, texel_at, LampIn, RoomIn, ViewIn, END_GAP, LIFT, PARAMS_BYTES};
-    use super::super::render::{drawn_fits, next_sample, rt_pipelines, sample_rates, PipeState, RtPipelines, SampleStep};
+    use super::super::render::{drawn_fits, may_count, next_sample, rt_pipelines, sample_rates, PipeState, RtPipelines, SampleStep};
     use crate::rtgi_volume::Place;
     use super::super::spike::paired_sizes;
     use super::super::{arm_of, Arm, Mode};
@@ -672,6 +672,19 @@ mod hard {
         assert_eq!(next_sample(Some((doc, big)), Some((doc, s)), doc, s), SampleStep::Drop);
         assert_eq!(sample_rates(1200, 60, 120), Some((10.0, 0.5)));
         assert_eq!(sample_rates(1, 1, 0), None);
+    }
+
+    /// The contact line follows the entry's admitted line of its visit (rt-bounce-look-pronounced):
+    /// a frame with contact rays counts only once that line was said for the same visit.
+    #[test]
+    fn contact_frames_count_only_after_the_visits_admitted_line() {
+        let doc = Place { cell: 1, travels: 0, game: Some(1) };
+        let saloon = Place { cell: 2, travels: 1, game: Some(1) };
+        assert!(!may_count(true, Some(None), saloon), "not yet admitted");
+        assert!(!may_count(true, Some(Some(doc)), saloon), "the last visit's line, not this one's");
+        assert!(may_count(true, Some(Some(saloon)), saloon), "admitted");
+        assert!(may_count(false, Some(None), saloon), "no contact rays: the lamp shadows' count as before");
+        assert!(may_count(true, None, saloon), "no entry: as before");
     }
 
     #[test]

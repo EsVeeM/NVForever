@@ -1541,7 +1541,7 @@ fn update_debug_words(state: &RtState, mode: Mode, indices: &[u32; K]) {
 /// of the frame's half size, and the prepass depth holding the drawn rectangle; then, and only then,
 /// the frame's size goes into the view's uniform, so the main pass never takes another frame's
 /// visibility (without it: fully lit). The visit's sample of its counts taken.
-fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut state: ResMut<RtState>, (device, queue): (Res<RenderDevice>, Res<RenderQueue>), mut ctx: RenderContext) {
+fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut state: ResMut<RtState>, (device, queue, link): (Res<RenderDevice>, Res<RenderQueue>, Option<Res<crate::rtgi_volume::entry::Link>>), mut ctx: RenderContext) {
     let (entity, prepass) = view.into_inner();
     let state = &mut *state;
     if state.view.is_none_or(|v| v.entity != entity) || (state.frame_mode == Mode::Off && !state.half_visible) {
@@ -1614,8 +1614,11 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
     ];
     let group = wdevice.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt_shadows_pass"), layout: &pipeline.layout, entries: &entries });
     // A visit's sample: the counts cleared where it begins.
+    // A frame with contact rays counts only once the entry said the visit's admitted line, so the
+    // contact line always follows it: the count's window starts later, what is drawn is the same.
     let counting = pass.sample.map(|s| (s.visit, s.size));
-    match next_sample(counting, pass.sampled, visit, frame.half) {
+    let step = if may_count(frame.contact, link.as_ref().map(|l| l.admitted()), visit) { next_sample(counting, pass.sampled, visit, frame.half) } else { SampleStep::Drop };
+    match step {
         SampleStep::Keep => {}
         SampleStep::Drop => pass.sample = None,
         SampleStep::Start if pass.copy.is_none() && pass.mapping.is_none() => {
@@ -1743,6 +1746,14 @@ pub(super) fn next_sample(counting: Option<(Place, UVec2)>, sampled: Option<(Pla
         _ if sampled == Some((visit, size)) => if counting.is_some() { SampleStep::Drop } else { SampleStep::Keep },
         _ => SampleStep::Start,
     }
+}
+
+/// Whether a dispatch may count toward `visit`'s sample: one with contact rays only once the entry
+/// has said the visit's admitted line (`admitted`: the visit it last said it for, rtgi_volume/entry.rs
+/// `conclude`; `None` without the entry), so that the contact line is always logged after it; one
+/// without contact rays always. A partial sample is dropped where it may not ([`SampleStep::Drop`]).
+pub(super) fn may_count(contact: bool, admitted: Option<Option<Place>>, visit: Place) -> bool {
+    !contact || admitted.is_none_or(|a| a == Some(visit))
 }
 
 /// Whether the main pass's drawn rectangle (its viewport's origin and size) lies in a depth texture
