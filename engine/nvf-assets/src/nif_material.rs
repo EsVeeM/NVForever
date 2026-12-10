@@ -353,9 +353,26 @@ fn prepass_coverage_applies(mesh_key: MeshPipelineKey, samples: u32) -> bool {
 /// `COVERAGE_SAMPLES_<n>`, and `extra`) returns the share of the pixel the shape covers as
 /// a sample mask (coverage.wesl), instead of testing the alpha at the cutoff. The depth
 /// buffer then holds the shape on exactly the samples it covers, so the main pass
-/// (`PREPASS_COVERAGE`) neither tests the alpha nor uses alpha to coverage: it tests depth
-/// for equality and writes none ([`depth_equal`]). Returns whether it applies; a pipeline
-/// it does not apply to is left as it was.
+/// (`PREPASS_COVERAGE`) uses no alpha to coverage: it tests depth for equality and writes
+/// none ([`depth_equal`]). Returns whether it applies; a pipeline it does not apply to is
+/// left as it was.
+///
+/// Clear texels on a surface in the same plane (#5823): the main pass also drops a fragment
+/// the prepass covered no sample of, by the prepass's own rule (`sample_mask` of
+/// `edge_share`, the sample count passed to both passes). The equality alone does not: where
+/// another surface lies in the shape's plane, the depth the prepass holds under the shape's
+/// clear texels is that surface's, equal to the shape's own, and the clear texels were drawn.
+/// The Tops' grime drips (`architecture\strip\nv_thetops-casino01.nif`, shape
+/// `NV_TheTops-Casino01:10`: `textures\decals\GrimeDecals256.dds`, DXT5, 59 % of its texels
+/// at alpha 0 and near black there; NiAlphaProperty 0x12ED, threshold 70, so alpha-tested;
+/// no decal bit) lie in the plane of the plaster wall `:7` [observed: `fnvtool nif decode`].
+/// With 4x multisampling and without the offset that draws a shape over an earlier one it
+/// lies on (`model::draw_over_earlier`, #5798, which came after 0.9.0) they stood on a black
+/// panel, as in player report R-R8YJJG7Z [observed 2026-12-10: the smoke scenario
+/// `tops-grime-decal-cutout`'s frame with that offset switched off]; the offset hid it for
+/// shapes of one model, the drop covers surfaces of other models too. Where the depths
+/// differ the drop changes nothing: those fragments failed the equality already (the
+/// Prospector Saloon at noon was the same to the pixel with and without it).
 ///
 /// Why: with alpha to coverage in the main pass, the shader had to run for every layer of
 /// overlapping cut-outs nearer than the depth the prepass wrote (the transparent texels
@@ -372,22 +389,26 @@ fn prepass_coverage(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
     if !prepass_coverage_applies(mesh_key, samples) {
         return false;
     }
+    let samples_def = match samples {
+        2 => "COVERAGE_SAMPLES_2",
+        4 => "COVERAGE_SAMPLES_4",
+        _ => "COVERAGE_SAMPLES_8",
+    };
     if descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
         depth_prepass_fragment(descriptor, shader);
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push("COVERAGE_MASK".into());
-            fragment.shader_defs.push(match samples {
-                2 => "COVERAGE_SAMPLES_2",
-                4 => "COVERAGE_SAMPLES_4",
-                _ => "COVERAGE_SAMPLES_8",
-            }.into());
+            fragment.shader_defs.push(samples_def.into());
             if let Some(extra) = extra {
                 fragment.shader_defs.push(extra.into());
             }
         }
     } else {
+        // The main pass works out the prepass's samples again only to drop a fragment that
+        // has none (see "Clear texels on a surface in the same plane" above).
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push("PREPASS_COVERAGE".into());
+            fragment.shader_defs.push(samples_def.into());
         }
         depth_equal(descriptor, mesh_key);
     }
@@ -1988,6 +2009,16 @@ mod tests {
         assert!(has(&main, "PREPASS_COVERAGE") && !has(&main, "SOFT_EDGES"));
         assert!(!main.multisample.alpha_to_coverage_enabled);
         assert_eq!(depth_state(&main), EQUAL_DEPTH);
+        // The main pass knows the prepass's sample count, to drop what it covered none of (#5823).
+        for samples in [2, 4, 8] {
+            let mut prepass = prepass_pipeline(samples);
+            soft_edges(&mut prepass, key);
+            let mut main = main_pipeline(samples, None);
+            soft_edges(&mut main, key);
+            let def = ShaderDefVal::Bool(format!("COVERAGE_SAMPLES_{samples}").into(), true);
+            let defs = |d: &RenderPipelineDescriptor| d.fragment.as_ref().unwrap().shader_defs.clone();
+            assert!(defs(&prepass).contains(&def) && defs(&main).contains(&def), "{samples} samples");
+        }
         // Grass: the same, with its own share.
         let mut prepass = prepass_pipeline(8);
         assert!(grass_edges(&mut prepass, key));
@@ -2038,6 +2069,39 @@ mod tests {
         let n = (share * count as f32 + 0.5).clamp(0.0, count as f32) as u32;
         let start = (frag.0 + 2 * frag.1) % count;
         (0..n).fold(0, |mask, i| mask | 1 << ((order >> (4 * ((start + i) % count))) & 15))
+    }
+
+    /// coverage.wesl `edge_share`, in Rust (`width`: the alpha's change across a pixel).
+    fn edge_share(alpha: f32, cutoff: f32, width: f32) -> f32 {
+        ((alpha - cutoff) / width.max(0.0001) + 1.0).clamp(0.0, 1.0)
+    }
+
+    /// #5823: the main pass under prepass coverage drops a fragment the prepass covered no
+    /// sample of, by the prepass's own rule, so a clear texel never reaches a surface lying in
+    /// the shape's plane. The Tops' grime drips: NiAlphaProperty 0x12ED, threshold 70 (blend
+    /// and test GREATER, alpha-tested at 70.5/255), texels at alpha 0 and near black.
+    #[test]
+    fn prepass_coverage_main_pass_drops_what_the_prepass_left_uncovered() {
+        let cutoff = match crate::nif_spawn::alpha_mode(0x12ED, 70) {
+            AlphaMode::Mask(c) => c,
+            other => panic!("the grime drips are alpha-tested, not {other:?}"),
+        };
+        assert!((cutoff - 70.5 / 255.0).abs() < 1e-6);
+        let shader = include_str!("nif_material.wesl");
+        let drop = "if sample_mask(edge_share(pbr_input.material.base_color.a, pbr_input.material.alpha_cutoff), in.position.xy) == 0u";
+        assert!(shader.contains(drop), "the main pass tests the prepass's samples");
+        for count in [2u32, 4, 8] {
+            for frag in [(0, 0), (3, 1), (640, 400)] {
+                for width in [0.0, 0.01, 0.1] {
+                    // A clear texel, and one well below the cut: no sample, dropped.
+                    assert_eq!(sample_mask(edge_share(0.0, cutoff, width), frag, count), 0);
+                    assert_eq!(sample_mask(edge_share(cutoff - 0.2, cutoff, width), frag, count), 0);
+                    // At or above the cut: every sample, kept and shaded as before.
+                    assert_eq!(sample_mask(edge_share(cutoff, cutoff, width), frag, count), (1 << count) - 1);
+                    assert_eq!(sample_mask(edge_share(1.0, cutoff, width), frag, count), (1 << count) - 1);
+                }
+            }
+        }
     }
 
     #[test]

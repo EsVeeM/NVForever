@@ -476,7 +476,8 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
     outline, and the colour, normal and ORM inside it are the shifted texels'. The outline
     does not move with the relief: near the cut, the shifted colour may come from texels the
     cut leaves transparent (drawn opaque). A multisampled view whose prepass writes the soft
-    edge (`PREPASS_COVERAGE`) does no alpha test in the main pass at all and agrees already.
+    edge (`PREPASS_COVERAGE`) tests in the main pass only whether the prepass covered any
+    sample (#5823), from the same unshifted alpha, and agrees as well.
 - Checking it: `NVF_PBR_VIEW=height` draws the height as stored (white high, the original
   height, not the inverted depth), read at the unshifted coordinates, and dark blue on shapes
   without a depth map. The exit summary line adds the builds that applied a height-only

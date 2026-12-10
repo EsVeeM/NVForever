@@ -78,6 +78,7 @@ import bevy_pbr::{
     render::pbr_functions::alpha_discard,
 };
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(PREPASS_COVERAGE) import nvf_assets::coverage::{edge_share, sample_mask};
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint, terrain_pbr_standard};
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
@@ -1290,7 +1291,13 @@ fn nif_fragment(
     @if(SOFT_EDGES) pbr_input.material.base_color.a = 1.0;
     // PREPASS_COVERAGE (nif_material.rs `soft_edges`): the depth prepass has written the
     // shape, soft edge included, on the samples it covers, and the depth test is for
-    // equality with it: nothing is left to test here.
+    // equality with it. A fragment the prepass covered no sample of is dropped all the
+    // same: where another surface lies in the shape's plane, its depth in the prepass is
+    // the shape's own, and the equality would let the shape's clear texels through
+    // (#5823: the Tops' grime drips as a black panel over the wall under them).
+    @if(PREPASS_COVERAGE) if sample_mask(edge_share(pbr_input.material.base_color.a, pbr_input.material.alpha_cutoff), in.position.xy) == 0u {
+        discard;
+    }
     @if(PREPASS_COVERAGE) pbr_input.material.base_color.a = 1.0;
     @if(!SOFT_EDGES && !PREPASS_COVERAGE) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     // [design, #6502] NVF_BLENDED: a blended fragment that would leave the frame exactly as
