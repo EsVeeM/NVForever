@@ -4,12 +4,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// A folder sitting in `mods/` that is part of a mod, not a mod itself.
+/// A folder at the top of the mods folder that is not a mod: an asset or installer folder, a
+/// folder the game writes, a separator's (`fnv_install::plugins::not_a_mod_folder`).
 pub fn is_tool_dir(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "meshes" | "textures" | "meta" | "fomod" | "optional" | "docs" | "source" | "__macosx"
-    )
+    fnv_install::plugins::not_a_mod_folder(name)
 }
 
 /// A mod's priority as the Priority column shows it: 0 at the top, one more per mod down the
@@ -541,6 +539,11 @@ mod tests {
         assert!(is_tool_dir("fomod"));
         assert!(is_tool_dir("meta"));
         assert!(!is_tool_dir("A World of Pain"));
+        // Folders the game writes at the top of the mods folder, and a separator's folder.
+        assert!(is_tool_dir("Config"));
+        assert!(is_tool_dir("GameRoot"));
+        assert!(is_tool_dir("NVSE"));
+        assert!(is_tool_dir("Weapons_separator"));
     }
 
     #[test]

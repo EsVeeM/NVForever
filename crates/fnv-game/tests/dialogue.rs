@@ -2773,13 +2773,46 @@ fn leaving_cuts_the_line_without_its_end_script() {
     assert_eq!(out(&g), 1.0);
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { cut: true, .. })));
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason: "left", .. })));
-    // An actor that is gone ends it as well.
+    // An actor that is gone ends it as well: between lines at once (with a line being said,
+    // after it: `a_speaker_killed_by_its_own_line_finishes_the_line_with_its_end_script`).
     let mut h = game(&f);
     h.start_dialogue(actor(), None).unwrap();
+    listen(&mut h);
+    assert!(h.dialogue.as_ref().is_some_and(|c| c.line.is_none() && !c.choices.is_empty()));
     h.extra.entry(actor()).or_default().dead = true;
     h.tick();
     assert!(h.dialogue.is_none());
+    assert!(h.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason: "actor_gone", .. })));
     assert!(h.start_dialogue(actor(), None).is_err());
+}
+
+/// Issue #7220: a line whose begin script kills its own speaker (Benny's in the Tops
+/// suite, INFO 0x0014785A, `BennyREF.KillActor`) is still said to its end and its end
+/// script runs (there it is the only thing that lets the scene's blackout lift); then the
+/// conversation ends, with no choices or follow-up for the dead actor. Disabled the same.
+#[test]
+fn a_speaker_killed_by_its_own_line_finishes_the_line_with_its_end_script() {
+    let f = fixture();
+    for disabled in [false, true] {
+        let mut g = game(&f);
+        // The greeting's begin script ran (TestOut 1); the speaker goes as it starts.
+        g.start_dialogue(actor(), None).unwrap();
+        assert_eq!(out(&g), 1.0);
+        if disabled {
+            g.world.set_enabled(actor(), false).unwrap();
+        } else {
+            g.extra.entry(actor()).or_default().dead = true;
+        }
+        g.tick();
+        let ctx = if disabled { "disabled" } else { "killed" };
+        assert!(g.dialogue.as_ref().is_some_and(|c| c.line.is_some()), "{ctx}: the line goes on being said");
+        listen(&mut g);
+        assert!(g.dialogue.is_none(), "{ctx}: the conversation ends after the line");
+        assert_eq!(out(&g), 2.0, "{ctx}: the line's end script ran");
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { cut: false, .. })), "{ctx}: the line was not cut");
+        assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ChoicesOffered { .. })), "{ctx}: nothing offered to a speaker that is gone");
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason: "actor_gone", .. })), "{ctx}");
+    }
 }
 
 #[test]
@@ -3069,6 +3102,43 @@ fn a_speech_check_counts_a_success_or_a_failure() {
     listen(&mut g);
     pick(&mut g, T_SKILL);
     assert_eq!((g.misc_stat(SPEECH_SUCCESSES), g.misc_stat(SPEECH_FAILURES)), (0.0, 0.0));
+}
+
+/// A skill check whose condition runs on Reference PlayerREF instead of the target gives
+/// its level and counts as a Speech check too (#7218: Bill Ronte's Speech 50 showed a bare
+/// `[Speech]`); one run on the subject tests the speaker and gives none.
+#[test]
+fn a_skill_check_run_on_the_player_reference_gives_its_level() {
+    use fnv_game::cond::RunOn;
+    use fnv_game::misc_stats::SPEECH_SUCCESSES;
+    let mut f = fixture();
+    let set_run_on = |f: &mut Fixture, run_on: RunOn| {
+        for id in [H_PASS, H_FAIL] {
+            f.data.infos.get_mut(&FormId(id)).unwrap().conditions[0].run_on = run_on;
+        }
+    };
+    set_run_on(&mut f, RunOn::Reference(Some(FormId::PLAYER_REF.0)));
+    let mut g = at_topic_list(&f);
+    fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, SPEECH as u16, 20.0).unwrap();
+    pick(&mut g, T_TOP2);
+    listen(&mut g);
+    let c = g.dialogue_choices().iter().find(|c| c.topic == FormId(T_SKILL)).cloned().unwrap();
+    let ch = c.challenge.unwrap();
+    assert_eq!((ch.needed, ch.have, ch.skill), (Some(35.0), Some(20.0), Some(SPEECH as u16)));
+    assert_eq!(c.info, FormId(H_FAIL));
+    fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, SPEECH as u16, 50.0).unwrap();
+    pick(&mut g, T_TOP2);
+    listen(&mut g);
+    assert_eq!(pick(&mut g, T_SKILL), FormId(H_PASS));
+    assert_eq!(g.misc_stat(SPEECH_SUCCESSES), 1.0);
+    // Run on the subject: no level.
+    set_run_on(&mut f, RunOn::Subject);
+    let mut g = at_topic_list(&f);
+    pick(&mut g, T_TOP2);
+    listen(&mut g);
+    if let Some(c) = g.dialogue_choices().iter().find(|c| c.topic == FormId(T_SKILL)) {
+        assert_eq!(c.challenge.as_ref().unwrap().needed, None);
+    }
 }
 
 /// Issue #4919: a StartConversation from far off leaves the speaker to walk up to the

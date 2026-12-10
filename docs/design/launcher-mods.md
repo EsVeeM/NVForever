@@ -85,7 +85,12 @@ come from MO2; its code does not. Only this page changes.
 
   A tab whose feature has not landed yet says so.
 - **Buttons.** Install mod…, Add staged mod… and Catch new files. Dropping a file on
-  the list still installs it. No button reorders mods or plugins automatically.
+  the list still installs it. No button reorders mods or plugins automatically. Off
+  Windows, Install mod… opens the desktop's own file dialog (kdialog, zenity or yad, started as
+  a program; it asks for an archive) and installs the pick; when none of them is installed or it
+  fails, a small box opens where a full path (an archive or a folder) is typed or pasted, and OK
+  installs it as a pick would [design]. The zenity and yad options are [observed] from their own
+  `--help`; kdialog's are [hypothesis] (`docs/design/launcher.md`).
 - **An install runs in the background** (#5396). Unpacking an archive (Quick Install's OK
   or Manual) and copying a mod into the mods folder (OK, the wizard's Install, Manual's
   OK, the loose-file question, the folder pick) run on a thread of their own. A strip
