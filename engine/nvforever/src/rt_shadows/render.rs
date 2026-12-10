@@ -221,10 +221,6 @@ struct ShadowPass {
     mapping: Option<(Sample, Arc<Mutex<Option<bool>>>)>,
     sampled: Option<(Place, UVec2)>,
     rate: Option<(f64, f64)>,
-    /// Whether the first dispatch (or, under the pass's aid `create`, the first group made) was said;
-    /// whether the first build of the top level in the frame's encoder was said.
-    first_said: bool,
-    rebuild_said: bool,
 }
 
 impl ShadowPass {
@@ -249,8 +245,6 @@ impl ShadowPass {
             mapping: None,
             sampled: None,
             rate: None,
-            first_said: false,
-            rebuild_said: false,
         }
     }
 
@@ -1573,14 +1567,9 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
     pass.variant = Some(m);
     let wdevice = device.wgpu_device();
     let format = targets.half_contact as usize;
-    let aid = super::pass_aid();
     let slot = &mut pass.pipelines[format][m as usize];
     if slot.is_none() {
-        let made = PassPipeline::new(wdevice, m, targets.half_contact, aid);
-        if made.is_ok() {
-            let distances = if targets.half_contact { "rg32float" } else { "r32float" };
-            info!("rt shadows: the visibility pass's pipeline made ({} prepass depth, {distances} distances, {})", if m { "multisampled" } else { "single-sampled" }, aid.word());
-        }
+        let made = PassPipeline::new(wdevice, m, targets.half_contact);
         if targets.half_contact {
             if let Err(why) = &made {
                 warn!("rtgi contact: optional compute pipeline refused: {why}; keeping direct shadows without contact");
@@ -1600,15 +1589,8 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
     // its mask by the same rule), built again first where an instance changed; else the room's own.
     let mut scene = state.scene.as_mut().filter(|(p, _)| *p == place).and_then(|(_, r)| r.as_mut().ok());
     let encoder = ctx.command_encoder();
-    // The pass's aid `norebuild`: the structure traced as first built (no build, no timestamps here);
-    // `notimestamps` the build without them, `timestampsonly` them without the build.
-    if let Some(s) = scene.as_deref_mut().filter(|_| aid != super::PassAid::NoRebuild) {
-        let (build, stamps) = (aid != super::PassAid::TimestampsOnly, aid != super::PassAid::NoTimestamps);
-        if let (Some(timed), false) = (s.rebuild_due(every, stamps), pass.rebuild_said) {
-            pass.rebuild_said = true;
-            info!("rt shadows: the structure built again in the frame's encoder for the first time (build {}, timestamps {}; {})", if build { "yes" } else { "no" }, if timed { "yes" } else { "no" }, aid.word());
-        }
-        s.rebuild(encoder, every, build, stamps);
+    if let Some(s) = scene.as_deref_mut() {
+        s.rebuild(encoder, every);
     }
     let (tlas, firsts, housings): (&wgpu::Tlas, &wgpu::Buffer, &wgpu::Buffer) = match scene.as_deref() {
         Some(s) => (s.tlas(), &s.firsts, &s.housing_table),
@@ -1631,14 +1613,6 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
         wgpu::BindGroupEntry { binding: 10, resource: housings.as_entire_binding() },
     ];
     let group = wdevice.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt_shadows_pass"), layout: &pipeline.layout, entries: &entries });
-    // The pass's aid `create`: made, never dispatched (its frame stays lit).
-    if aid == super::PassAid::Create {
-        if !pass.first_said {
-            pass.first_said = true;
-            info!("rt shadows: the visibility pass's group made, no dispatch ({})", aid.word());
-        }
-        return;
-    }
     // A visit's sample: the counts cleared where it begins.
     // A frame with contact rays counts only once the entry said the visit's admitted line, so the
     // contact line always follows it: the count's window starts later, what is drawn is the same.
@@ -1662,10 +1636,6 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
         cpass.set_pipeline(&pipeline.pipeline);
         cpass.set_bind_group(0, &group, &[]);
         cpass.dispatch_workgroups(frame.half.x.div_ceil(8), frame.half.y.div_ceil(8), 1);
-    }
-    if !pass.first_said {
-        pass.first_said = true;
-        info!("rt shadows: the visibility pass's first dispatch recorded: {}x{} half res, {}x{} workgroups of 8x8, contact {} ({})", frame.half.x, frame.half.y, frame.half.x.div_ceil(8), frame.half.y.div_ceil(8), if frame.contact { "on" } else { "off" }, aid.word());
     }
     // This frame's size and origin into the view's uniform: the main pass may take the visibility.
     let size_words = [frame.half.x, frame.half.y, frame.origin.x, frame.origin.y];

@@ -288,31 +288,6 @@ worker (`rt_shadows/split.rs`).
   their number; 0 none) and `NVF_PLAY_DEBUG_RT_SHADOWS_TLAS=every` the top level built again every
   frame, for the build's cost at 0/50/200 instances; `NVF_PLAY_DEBUG_RT_SHADOWS_OPEN_DOORS=S` the door
   check below.
-- **The pass's aid** (with the hard arm, a build with the developer aids) [design], for finding
-  which part of the visibility pass a driver fails on (a native crash in AMD's Vulkan driver on a
-  Radeon 780M right after `the visibility pass runs` [observed 2026-12-10, the user's laptop]):
-  `NVF_PLAY_DEBUG_RT_SHADOWS_PASS=create` makes the pass's pipeline and its group but never dispatches
-  (the frame lit); `=stub` dispatches a kernel with no ray query and no structure that writes constants
-  (lit, no distance) to the same two textures in the same formats; `=inline` the real kernel with its
-  lamp loop replaced by one `RAY_FLAG_TERMINATE_ON_FIRST_HIT` ray to slot 0's lamp, its query declared
-  in the entry point and every candidate taken as solid (as the probe takes them); `=norebuild` the
-  real kernel without the top level built again in the frame's encoder, nor the timestamps around that
-  build; `=notimestamps` that build without the timestamps; `=timestampsonly` the timestamps, back to
-  back, without the build. Each of the next takes one thing away from the real kernel that `=inline`
-  (which runs on the 780M) does not have, and keeps the rest: `=oneslot` the lamp loop's body for slot 0
-  alone, straight-line (no loop, no `continue`); `=nomask` every lamp ray under the cull mask 0xff;
-  `=nocandidates` every candidate confirmed and none read; `=candidatekind` each candidate read, its
-  kind alone looked at; `=candidatefields` each candidate's custom data, geometry, primitive and
-  barycentrics read and kept, but no table read and no alpha test; `=noterminate` `RAY_FLAG_NONE` for
-  `RAY_FLAG_TERMINATE_ON_FIRST_HIT`; `=loopinline` `=inline`'s query (mask 0xff, every candidate
-  confirmed) inside the real loop over the four lamps with its `continue`s; `=untracked` the real
-  kernel made without naga's ray query initialization tracking (wgpu `ShaderRuntimeChecks`), which
-  otherwise wraps every query call in checks. Once, before the first such build is recorded: `rt shadows: the structure
-  built again in the frame's encoder for the first time (build yes|no, timestamps yes|no; <kernel>)`
-  (none under `NVF_PLAY_DEBUG_RT_SHADOWS_SCENE=room`, which has no structure of its own to build). In every build two lines say how far the pass got: `rt shadows: the visibility pass's
-  pipeline made (<single-sampled|multisampled> prepass depth, <r32float|rg32float> distances, <kernel>)`
-  and, once, `rt shadows: the visibility pass's first dispatch recorded: <w>x<h> half res, ...`
-  (under `create`: `rt shadows: the visibility pass's group made, no dispatch (...)`).
 - **The door check** (a test aid's). Probed: each shape of a DOOR record placed on its own as a door
   that is a plate (its thinnest local side under half the others), at most 4: a ray through its
   captured box's centre along that side, 2 units past each face, under the shadow rays' own mask 0x1D.

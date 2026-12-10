@@ -48,8 +48,7 @@
 //! light's left as it is: the room taken apart on the entry's worker (split.rs) into a static copy,
 //! the light fixtures (under a mask shadow rays skip) and each shape that may move (doors, other rigs,
 //! clutter physics moves, items), placed where its entity is now and built again when one moves.
-//! Aids for measuring it and a door check ([`S2Aids`]), and one for taking the visibility pass apart
-//! on a driver that fails in it ([`PASS_AID`]).
+//! Aids for measuring it and a door check ([`S2Aids`]).
 
 use bevy::prelude::*;
 use std::sync::OnceLock;
@@ -82,104 +81,6 @@ pub(crate) const REFUSE_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_REFUSE";
 /// opens every closed door that opens in place S seconds after the effects' structure is built, and
 /// checks by rays that no door is left where it was captured (render.rs `DoorCheck`).
 pub(crate) const SCENE_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_SCENE";
-
-/// The visibility pass's aid (the hard arm's), for finding which part of it a driver fails on
-/// [design]: `create` makes the pass's pipeline and its group as always but never dispatches it;
-/// `stub` dispatches a kernel with no ray query and no structure, which writes constants (lit, no
-/// distance) to the same two textures in the same formats; `inline` the real kernel with its lamp
-/// loop replaced by one ray to slot 0's lamp, declared in the entry point and taking every
-/// candidate as solid, the probe's way; `norebuild` the real kernel without the top level built again
-/// in the frame's encoder (nor the timestamps around that build): the structure as first built;
-/// `notimestamps` that build without the timestamps; `timestampsonly` the timestamps, back to back,
-/// without the build. Each of the next takes one thing away from the real kernel, which `inline`
-/// does not have, and keeps the rest (pass.rs `kernel_text`): `oneslot` the lamp loop's body for slot
-/// 0 alone, straight-line (no loop, no `continue`); `nomask` every lamp's ray under the cull mask 0xff;
-/// `nocandidates` every candidate confirmed, none read; `candidatekind` each candidate read, only its
-/// kind looked at, every triangle confirmed; `candidatefields` each candidate's fields the real loop
-/// reads (custom data, geometry, primitive, barycentrics) read and kept, but no table read and no
-/// alpha test; `noterminate` `RAY_FLAG_NONE` in place of `RAY_FLAG_TERMINATE_ON_FIRST_HIT`;
-/// `loopinline` `inline`'s query (mask 0xff, every candidate confirmed) in the real loop over the four
-/// lamps with its `continue`s; `untracked` the real kernel's text made without naga's ray query
-/// initialization tracking (wgpu `ShaderRuntimeChecks`), which wraps every query call in checks.
-/// Unset (or in a build without the aids): the pass as it is.
-pub(crate) const PASS_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_PASS";
-
-/// What [`PASS_AID`] asks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum PassAid {
-    #[default]
-    Real,
-    Create,
-    Stub,
-    Inline,
-    NoRebuild,
-    NoTimestamps,
-    TimestampsOnly,
-    OneSlot,
-    NoMask,
-    NoCandidates,
-    CandidateKind,
-    CandidateFields,
-    NoTerminate,
-    LoopInline,
-    Untracked,
-}
-
-impl PassAid {
-    /// For the lines.
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            PassAid::Real => "the real kernel",
-            PassAid::Create => "the real kernel, never dispatched (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=create)",
-            PassAid::Stub => "the stub kernel, no ray query (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=stub)",
-            PassAid::Inline => "one inline ray to slot 0 (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=inline)",
-            PassAid::NoRebuild => "the real kernel, no top level built again (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=norebuild)",
-            PassAid::NoTimestamps => "the real kernel, the top level built again without timestamps (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=notimestamps)",
-            PassAid::TimestampsOnly => "the real kernel, the timestamps without the build (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=timestampsonly)",
-            PassAid::OneSlot => "the real body for slot 0 alone, no loop (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=oneslot)",
-            PassAid::NoMask => "the real kernel, cull mask 0xff (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=nomask)",
-            PassAid::NoCandidates => "the real kernel, every candidate confirmed unread (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=nocandidates)",
-            PassAid::CandidateKind => "the real kernel, each candidate's kind alone read (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=candidatekind)",
-            PassAid::CandidateFields => "the real kernel, each candidate's fields read, no table or alpha test (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=candidatefields)",
-            PassAid::NoTerminate => "the real kernel, RAY_FLAG_NONE (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=noterminate)",
-            PassAid::LoopInline => "the inline query in the real loop (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=loopinline)",
-            PassAid::Untracked => "the real kernel without naga's ray query tracking (test aid NVF_PLAY_DEBUG_RT_SHADOWS_PASS=untracked)",
-        }
-    }
-}
-
-/// The aid of its text; an unknown text is an error.
-pub(crate) fn pass_aid_of(text: Option<&str>) -> Result<PassAid, String> {
-    match text.map(str::trim) {
-        None | Some("") => Ok(PassAid::Real),
-        Some("create") => Ok(PassAid::Create),
-        Some("stub") => Ok(PassAid::Stub),
-        Some("inline") => Ok(PassAid::Inline),
-        Some("norebuild") => Ok(PassAid::NoRebuild),
-        Some("notimestamps") => Ok(PassAid::NoTimestamps),
-        Some("timestampsonly") => Ok(PassAid::TimestampsOnly),
-        Some("oneslot") => Ok(PassAid::OneSlot),
-        Some("nomask") => Ok(PassAid::NoMask),
-        Some("nocandidates") => Ok(PassAid::NoCandidates),
-        Some("candidatekind") => Ok(PassAid::CandidateKind),
-        Some("candidatefields") => Ok(PassAid::CandidateFields),
-        Some("noterminate") => Ok(PassAid::NoTerminate),
-        Some("loopinline") => Ok(PassAid::LoopInline),
-        Some("untracked") => Ok(PassAid::Untracked),
-        Some(other) => Err(format!("{PASS_AID}={other:?} is none of create, stub, inline, norebuild, notimestamps, timestampsonly, oneslot, nomask, nocandidates, candidatekind, candidatefields, noterminate, loopinline, untracked")),
-    }
-}
-
-/// The run's [`PASS_AID`], read once (refused: the real pass).
-pub(crate) fn pass_aid() -> PassAid {
-    static PASS: OnceLock<PassAid> = OnceLock::new();
-    *PASS.get_or_init(|| {
-        pass_aid_of(crate::dev_aids::var(PASS_AID).as_deref()).unwrap_or_else(|why| {
-            warn!("rt shadows: {why}; the real pass");
-            PassAid::Real
-        })
-    })
-}
 pub(crate) const INSTANCES_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_INSTANCES";
 pub(crate) const TLAS_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_TLAS";
 pub(crate) const DOORS_AID: &str = "NVF_PLAY_DEBUG_RT_SHADOWS_OPEN_DOORS";
