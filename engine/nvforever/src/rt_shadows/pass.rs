@@ -145,8 +145,10 @@ pub(crate) struct PassPipeline {
 }
 
 /// The comment lines around pass.wgsl's lamp block, and the block's slot line [design]: the block is
-/// held once (slot 0's) and written once per slot by [`lamp_slots`], with no loop around it (pass.wgsl
-/// says why: a loop around the ray query crashed AMD's own Vulkan driver).
+/// held once (slot 0's) and written once per slot by [`lamp_slots`], with no loop around it. Why
+/// (pass.wgsl says more): [observed] AMD's own Vulkan driver crashed in every form of the lamp loop
+/// tried, and the same lines written once a slot ran; [hypothesis] its compiler fails on something
+/// in the lamp loop's shape, which part not known.
 pub(crate) const SLOTS_BEGIN: &str = "// LAMP_SLOTS_BEGIN";
 pub(crate) const SLOTS_END: &str = "// LAMP_SLOTS_END";
 const SLOT_LINE: &str = "let k = 0u;";
@@ -157,37 +159,42 @@ fn line_start(text: &str, at: usize) -> usize {
 }
 
 /// `text` (pass.wgsl) with its lamp block, the lines between [`SLOTS_BEGIN`] and [`SLOTS_END`],
-/// written once per slot, each with its slot's `let k = <slot>u;`; the marker lines kept. Panics
+/// written once per slot, each with its slot's `let k = <slot>u;`; the marker lines kept. An error
 /// where a marker or the block's slot line is not there exactly once: a kernel without its lamps is
 /// never made (tests.rs holds the file to it).
-fn lamp_slots(text: &str) -> String {
-    let once = |what: &str| {
-        assert_eq!(text.matches(what).count(), 1, "pass.wgsl: `{what}` not there exactly once");
-        text.find(what).unwrap_or_default()
+fn lamp_slots(text: &str) -> Result<String, String> {
+    let once = |what: &str| match text.matches(what).count() {
+        1 => text.find(what).ok_or_else(String::new),
+        n => Err(format!("pass.wgsl: `{what}` there {n} times, not once")),
     };
-    let (begin, end) = (once(SLOTS_BEGIN), once(SLOTS_END));
+    let (begin, end) = (once(SLOTS_BEGIN)?, once(SLOTS_END)?);
     let from = text[begin..].find('\n').map_or(text.len(), |i| begin + i + 1);
     let to = line_start(text, end);
-    assert!(from < to, "pass.wgsl: no lamp block between `{SLOTS_BEGIN}` and `{SLOTS_END}`");
+    if from >= to {
+        return Err(format!("pass.wgsl: no lamp block between `{SLOTS_BEGIN}` and `{SLOTS_END}`"));
+    }
     let block = &text[from..to];
-    assert_eq!(block.matches(SLOT_LINE).count(), 1, "pass.wgsl: the lamp block's `{SLOT_LINE}` not there exactly once");
+    if block.matches(SLOT_LINE).count() != 1 {
+        return Err(format!("pass.wgsl: the lamp block's `{SLOT_LINE}` not there exactly once"));
+    }
     let slots: String = (0..K).map(|k| block.replace(SLOT_LINE, &format!("let k = {k}u;"))).collect();
-    format!("{}{slots}{}", &text[..from], &text[to..])
+    Ok(format!("{}{slots}{}", &text[..from], &text[to..]))
 }
 
-/// The shader's text for a kind of depth: pass.wgsl with its lamp block written once per slot.
-pub(crate) fn shader_text(multisampled: bool) -> String {
-    lamp_slots(SHADER).replace("DEPTH_TEXTURE", if multisampled { "texture_depth_multisampled_2d" } else { "texture_depth_2d" })
+/// The shader's text for a kind of depth: pass.wgsl with its lamp block written once per slot (an
+/// error where the block's lines are not found, [`lamp_slots`]).
+pub(crate) fn shader_text(multisampled: bool) -> Result<String, String> {
+    Ok(lamp_slots(SHADER)?.replace("DEPTH_TEXTURE", if multisampled { "texture_depth_multisampled_2d" } else { "texture_depth_2d" }))
 }
 
 /// The optional kernel adds contact in depth G and uses the spare fourth counter.
-pub(crate) fn half_shader_text(multisampled: bool) -> String {
-    shader_text(multisampled)
+pub(crate) fn half_shader_text(multisampled: bool) -> Result<String, String> {
+    Ok(shader_text(multisampled)?
         .replace("// HALF_CONTACT_FUNCTIONS", include_str!("half_contact.wgsl"))
         .replace("// HALF: ", "")
         .replace("texture_storage_2d<r32float", "texture_storage_2d<rg32float")
         .replace("array<atomic<u32>, 3>", "array<atomic<u32>, 4>")
-        .replace("vec4<f32>(dist, 0.0, 0.0, 0.0)", "vec4<f32>(dist, contact, 0.0, 0.0)")
+        .replace("vec4<f32>(dist, 0.0, 0.0, 0.0)", "vec4<f32>(dist, contact, 0.0, 0.0)"))
 }
 
 impl PassPipeline {
@@ -208,7 +215,7 @@ impl PassPipeline {
             entry(9, read),
             entry(10, read),
         ];
-        let text = if half_contact { half_shader_text(multisampled) } else { shader_text(multisampled) };
+        let text = if half_contact { half_shader_text(multisampled)? } else { shader_text(multisampled)? };
         nvf_rtgi_live::scoped(device, "the RT shadows' pass", || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_shadows_pass"), source: wgpu::ShaderSource::Wgsl(text.into()) });
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt_shadows_pass"), entries: &entries });

@@ -259,13 +259,19 @@ fn visibility_pass(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
             // HALF: }
             let origin = world + n * (0.5 + dist * params.eye.w);
             // The lamps, one block a slot and no loop over them [observed]: on a Radeon 780M under AMD's
-            // own Vulkan driver (26.8.1 and 26.11.2, LLPC) the game crashed natively in amdvlk64.dll
-            // whenever this part was a loop around the ray query: as `for` with four `continue`s (7 of 7
-            // runs and more before), as `loop { } continuing { }` (3 of 3), as `for` with the
-            // `continue`s folded into one condition (1 of 3); with this block written once a slot it
-            // ran 18 of 18 (two rooms, the lamp shadows, a look's contact rays, both together).
-            // [hypothesis] the driver's shader compiler fails on a loop around the ray query. A `for` or
-            // `loop` must not come back here without running it on that driver.
+            // own Vulkan driver (26.8.1 and 26.11.2, LLPC) the game crashed natively in amdvlk64.dll in
+            // every form of this lamp loop tried (the unchanged `for` with four `continue`s 7 of 7 and
+            // more before, `loop`/`continuing` 3 of 3, the `for` with its exits folded into one
+            // condition 1 of 3). The diagnostic variant `unrolled` (a start-up rewrite of the kernel
+            // text behind a debug switch on a local branch; the same code lines as this block written
+            // once a slot) ran 18 of 18 (two rooms, the lamp shadows, the Pronounced look's contact
+            // rays, both together); this build's text has not run on that device yet. What was varied
+            // is the lamp loop alone: its `ray_query` declared in the loop's body, the slot index in
+            // the cull mask and in `vis[k]`. The contact kernel (half_contact.wgsl) has its own `for`
+            // around ray queries (`pairs` of them: 2 with the Pronounced look's values, rt_settings.rs
+            // `LOOKS`) and ran in those runs without a crash. [hypothesis] the driver's compiler fails
+            // on something in the lamp loop's shape; which part is not known. A `for` or `loop` must
+            // not come back here without running it on that driver.
             // pass.rs `shader_text` writes the block between the two marker lines once per slot
             // (`choose::K` of them), its `k` made the slot's own; the file as it stands is slot 0's alone.
             // LAMP_SLOTS_BEGIN
@@ -275,8 +281,9 @@ fn visibility_pass(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
                 let cone = params.lamps[2u * k + 1u];
                 let to = lamp.xyz - origin;
                 let len = length(to);
-                // The condition holds only where len >= 1e-3: every ray cast has `to / len`. (Where the
-                // reach or the length is NaN no ray is cast here; the old loop's `continue`s cast one.)
+                // The condition holds only where len >= 1e-3: every ray cast has `to / len`. A NaN
+                // length casts no ray; pass.rs `lamp_words` writes reach 0 for a non-finite or
+                // non-positive range or position, so only a NaN origin could give one.
                 let dir = to / max(len, 1e-3);
                 // In reach, not too near; conservative: only a surface clearly turned away is left lit
                 // (the lamp's own N.L takes it away there); in the spot's cone.

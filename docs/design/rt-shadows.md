@@ -106,15 +106,20 @@ natively in amdvlk64.dll when the visibility pass ran (the lamp shadows; a look'
 plain bounce light unaffected); in 24 runs of variant kernels it crashed with no candidate read,
 cull mask 0xff, no terminate flag and wgpu's ray-query tracking off, and ran 3 of 3 with the loop
 over the four lamp slots replaced by slot 0's body alone. Later variants on the same laptop (drivers
-26.8.1 and 26.11.2, both LLPC; 30 s runs), changing only the loop's shape: the kernel as it was
-crashed 7 of 7; the same body as `loop { } continuing { }` 3 of 3; the `for` kept with its four
-`continue`s folded into one condition 1 of 3; no loop at all, the folded body written once a slot
-in its own block, ran 18 of 18 (two rooms, the lamp shadows, the Pronounced look's contact rays,
-both together). [hypothesis] the driver's shader compiler (LLPC) fails on a loop around the ray
-query. The kernel is therefore written without the loop (pass.wgsl's lamp block, written once a
-slot by pass.rs `shader_text`); a `for` or `loop` there does not come back without a run on that
-driver. The cause is not pinned; the refusal stays until this kernel has run on the device, and
-comes out then.
+26.8.1 and 26.11.2, both LLPC; 30 s runs) changed only the lamp loop's shape: it crashed in every
+loop form tried (the unchanged `for` 7 of 7, `loop`/`continuing` 3 of 3, the `for` with its exits
+folded into one condition 1 of 3); the diagnostic variant `unrolled` (a start-up rewrite of the
+kernel text behind a debug switch on a local branch: no loop, the folded body written once a slot
+in its own block) ran 18 of 18 (two rooms, the lamp shadows, the Pronounced look's contact rays,
+both together). What was varied is the lamp loop alone (its `ray_query` declared in the loop's
+body, the slot index in the cull mask and in `vis[k]`); the contact kernel (half_contact.wgsl)
+has its own `for` around ray queries (two pairs with the Pronounced look's values, rt_settings.rs
+`LOOKS`) and ran in those runs without a crash. [hypothesis] the driver's shader compiler (LLPC)
+fails on something in the lamp loop's shape; which part is not known. The kernel is therefore
+written without the lamp loop (pass.wgsl's lamp block, written once a slot by pass.rs
+`shader_text`: the same code lines as `unrolled`); a `for` or `loop` there does not come back
+without a run on that driver. This build's kernel has not run on that device yet; the refusal
+stays until it has, and comes out then.
 
 **Persisted pipeline recipes.** A recipe with an acceleration structure in a layout, or a stage def
 beginning `NVF_RT_` (bevy_render `RAY_QUERY_DEF_PREFIX`), needs ray queries
