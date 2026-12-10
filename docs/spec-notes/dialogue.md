@@ -1031,6 +1031,22 @@ Cobb's line (8.80 s, its voice file's length), Trudy's answer (3.85 s), bArgumen
 package 0010663E chosen, the conversation ended `no_links` after 2 lines. Before this
 section StartConversation with an actor was a stub, so the argument was never heard.
 
+**When Trudy is there** (#7257) [observed: FalloutNV.esm, the same tools, `fnvtool ai
+day`/`ai show`]. The three references are placed Initially Disabled (record flags 0x0C00).
+INFO 0015F8B6 is Sunny's last line of Back in the Saddle (VCG02LastObjective), and every way
+out of her tutorial reaches it through follow-ups: declining the geckos (0010A1E2), the wells
+(0010A1E3) or the campfire (0015D980) through 0015D97C, the campfire finished (VCG03's
+0015D9BE). The only other way in is Sunny's death: her OnDeath (GSSunnySmilesScript) sets
+`VFreeformGoodsprings.bAllowEnableTrudy`, and three trigger scripts (GSSaloonExitTriggerScript,
+GSSaloonTriggerScript, SunnySmilesTriggerSCRIPT) enable the three when the player walks in.
+So a player who skips Sunny, or takes the campfire part and never brings the ingredients,
+finds no Trudy and Ghost Town Gunfight (her line 00104C54, VMS16 5) cannot start; NVForever
+keeps that rule (owner review; observer check 7257-trudy-before-sunny asks the original).
+Until `VFreeformGoodsprings.TrudyToBar` is 1 (her lines, Joe Cobb's package 0010663E) she has
+no valid package and stays where she is placed; then she keeps the bar 8-20 and is in
+GSHouseInterior01 20-8. Smoke `trudy-after-sunny-declined` and `trudy-after-sunny-night`
+play the chain by day and by night.
+
 **A Dialogue package's Say To line to another actor leads on** (issue #2229,
 `Game::say_package_line`): when the line is a Conversation line, once it ends and its
 SayToDone blocks ran the two go on as above (`Game::next_conversation_line`: its next
