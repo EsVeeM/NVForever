@@ -108,6 +108,9 @@ import bevy_pbr::{
 // The probe volume's bounce light (nvforever rtgi_volume.rs), only in the pipelines that read
 // it (nif_material.rs `reads_rtgi_volume`).
 @if(!PREPASS_PIPELINE && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::nvf_rtgi_face;
+// The screen-space skin split's fog (nvforever sss.wesl `nvf_skin_split_fogged`, #6854), only
+// in the skin pipelines that split their light (nif_material.rs `skin_split_applies`).
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_SPLIT) import nvforever::sss::{nvf_skin_split_post, nvf_skin_split_spec, nvf_skin_split_fogged};
 
 import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_material, holes_alpha, facegen_size, facegen_texel, base_color_texel, base_color_texel_level, base_color_size, normal_map_texel};
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::occlusion_texel;
@@ -1647,7 +1650,26 @@ fn nif_fragment(
     // original's 206 (nvf-play pipboy/device_screen.rs). Before the post-lighting step, which
     // tone maps here when the view has no HDR (the Glow setting off).
     @if(PIPBOY_SCREEN) out.color.r = min(out.color.r, 0.67);
-    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !BLEND_PREMULTIPLIED_ALPHA) out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !BLEND_PREMULTIPLIED_ALPHA && (!NVF_SKIN_SSS || !NVF_SKIN_SPLIT)) out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    // [design, #6854] The screen-space skin split (nvforever sss/hook.rs `SKIN_MARK_TEXT`, the
+    // mark alpha -1 that only its lighting writes): the colour here is the skin's diffuse
+    // share with its post-scatter colour divided out, which the pass multiplies back in and
+    // adds the specular light to (sss_screen.wesl `blur_v`). The fog goes on the whole colour
+    // and on the specular light, and the diffuse share leaves as their difference
+    // (nvforever sss.wesl `nvf_skin_split_fogged`), so the fog is applied once, to the
+    // recombined colour, and never multiplied by the skin's colour. A fragment without the
+    // mark (an unlit one) takes the step as above. The step here is the fog (and the
+    // occlusion debug view, a constant the difference keeps, though the pass still
+    // multiplies it by the hairline's shade beside hair): the split never runs with tone
+    // mapping or dithering in the shader (nif_material.rs `skin_split_applies` excludes
+    // TONEMAP_IN_SHADER), which the difference would not undo.
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !BLEND_PREMULTIPLIED_ALPHA && NVF_SKIN_SSS && NVF_SKIN_SPLIT) if out.color.a < -0.5 {
+        let skin_whole = main_pass_post_lighting_processing(pbr_input, vec4(out.color.rgb * nvf_skin_split_post + nvf_skin_split_spec, 1.0)).rgb;
+        let skin_spec = main_pass_post_lighting_processing(pbr_input, vec4(nvf_skin_split_spec, 1.0)).rgb;
+        out.color = vec4(nvf_skin_split_fogged(pbr_input.frag_coord, skin_whole, skin_spec), out.color.a);
+    } else {
+        out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    }
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) let blend_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = vec4(out.color.rgb * blend_colour_scale(out.color.a), out.color.a);

@@ -243,6 +243,10 @@ pub(super) struct Repl {
     /// and those the host's world took away (its own pickup or another player's).
     shared: HashMap<u32, (u32, i32)>,
     host_took: BTreeSet<u32>,
+    /// A guest's: every reference the host's world sent as a player's dropped item, or
+    /// named as its copy of this player's drop (`Loose::Made`), for this session. None of
+    /// them is this player's own drop to send ([`own_drops`]), whatever its number (#6098).
+    host_items: BTreeSet<u32>,
     /// Players' drops made, taken and refused (both sides).
     loose: u64,
     /// The object this guest's physics moves (held, or falling after it let go), the
@@ -1074,9 +1078,12 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             }
                         }
                         match c.value {
-                            // Not one this player has already taken (a digest sends it again).
-                            Value::Item { base, count, .. } if !sim.world.peek(FormId(c.reference)).is_some_and(|s| s.deleted()) => {
-                                r.shared.insert(c.reference, (base, count));
+                            Value::Item { base, count, .. } => {
+                                r.host_items.insert(c.reference);
+                                // Not one this player has already taken (a digest sends it again).
+                                if !sim.world.peek(FormId(c.reference)).is_some_and(|s| s.deleted()) {
+                                    r.shared.insert(c.reference, (base, count));
+                                }
                             }
                             Value::Enabled { deleted: true, .. } if r.shared.contains_key(&c.reference) => {
                                 r.host_took.insert(c.reference);
@@ -1438,6 +1445,7 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
                         }
                     }
                     r.shared.insert(host, (s.base.0, s.count));
+                    r.host_items.insert(host);
                     if !moved.contains(&host) {
                         moved.push(host);
                     }
@@ -1462,14 +1470,25 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
 
 /// A guest: its own drops that came to rest go to the host, and its pickups of the
 /// players' dropped items are asked of it (module notes).
-fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: Option<&nvf_play::phys::PhysState>, now: f32) {
-    type Mine = (FormId, u32, i32, u32, [f32; 3], [f32; 3]);
-    let mine: Vec<Mine> = sim
-        .world
+/// A guest's own drop not yet sent: (its reference, base, count, cell, pos, rot).
+type OwnDrop = (FormId, u32, i32, u32, [f32; 3], [f32; 3]);
+
+/// A guest's own dropped items lying here not yet sent to the host: created by this game
+/// ([`GUEST_CREATED`] and up), and none the host's world sent (`host_items`). A host's
+/// world can number its own created references in that range too (its counter is its
+/// save's), and before, each of its dropped items that came to a guest went back to the
+/// host as the guest's drop, made there again, and so on: a few drops became 40 after a
+/// rejoin (#6098).
+fn own_drops(world: &fnv_sim::World, drops_sent: &BTreeSet<u32>, host_items: &BTreeSet<u32>) -> Vec<OwnDrop> {
+    world
         .created()
-        .filter(|(k, s)| k.0 >= GUEST_CREATED && s.player_drop && !s.deleted() && s.enabled() && !r.drops_sent.contains(&k.0))
+        .filter(|(k, s)| k.0 >= GUEST_CREATED && s.player_drop && !s.deleted() && s.enabled() && !drops_sent.contains(&k.0) && !host_items.contains(&k.0))
         .map(|(k, s)| (k, s.base.0, s.count, s.cell.map_or(0, |c| c.0), s.pos, s.rot))
-        .collect();
+        .collect()
+}
+
+fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: Option<&nvf_play::phys::PhysState>, now: f32) {
+    let mine = own_drops(&sim.world, &r.drops_sent, &r.host_items);
     r.drops_waiting.retain(|k, _| mine.iter().any(|m| m.0 .0 == *k));
     for (k, base, count, cell, pos, rot) in mine {
         let (pos, rot, sleeping) = phys.and_then(|p| p.ref_pose_now(k.0)).unwrap_or((pos, rot, false));
@@ -2053,6 +2072,42 @@ mod tests {
             super::apply(&mut guest, &mut slow, c, None, &mut commands);
         }
         assert!(guest.world.peek(lying).is_some_and(|s| s.deleted()), "gone for the guest too");
+    }
+
+    /// #6098: a dropped item of the host's world that a guest's game makes (its
+    /// `Value::Item`) is never sent back as the guest's own drop, even when the host's
+    /// world numbers it where the guest numbers its own ([`GUEST_CREATED`] and up); the
+    /// guest's own drop is sent, once. Before, each such host item went back to the host
+    /// as a new drop and was made there again.
+    #[test]
+    fn a_hosts_dropped_item_is_never_sent_back_as_the_guests_drop() {
+        use fnv_sim::forms::{ArmorClass, BaseData, BaseForm, Item, ItemKind};
+        let mut forms = fnv_sim::forms::FormStore::default();
+        let base = FormId(0x0001_3DEA);
+        let item = Item {
+            kind: ItemKind::Weapon, value: None, money: None, weight: None, slots: None, projectile: None, health: None, non_playable: false, cant_drop: false,
+            armor_class: ArmorClass::Light, power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false,
+            not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None,
+        };
+        forms.bases.insert(base, BaseForm { id: base, sig: *b"WEAP", edid: None, name: None, script: None, prompt: None, voice_filter: false, data: BaseData::Item(item) });
+        forms.sigs.insert(base, *b"WEAP");
+        let forms = Box::leak(Box::new(forms));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut guest = nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
+        guest.world.number_created_from(GUEST_CREATED + 0x1000);
+        // The host's dropped item, numbered in the guest's range by the host's own counter.
+        let hosts = FormId(GUEST_CREATED + 0x300);
+        let heard = Change { reference: hosts.0, value: Value::Item { base: base.0, count: 1, cell: 0, pos: [1.0, 2.0, 3.0], rot: [0.0; 3] } };
+        let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        assert!(super::apply(&mut guest, &mut HashMap::new(), &heard, None, &mut commands));
+        let host_items = BTreeSet::from([hosts.0]);
+        // The guest's own drop.
+        let own = guest.world.place(base, None, [5.0; 3], [0.0; 3], 1).unwrap();
+        guest.world.get(own).unwrap().player_drop = true;
+        let sent: Vec<FormId> = own_drops(&guest.world, &BTreeSet::new(), &host_items).iter().map(|d| d.0).collect();
+        assert_eq!(sent, [own], "only the guest's own drop goes to the host");
+        assert!(own_drops(&guest.world, &BTreeSet::from([own.0]), &host_items).is_empty(), "once");
     }
 
     /// The snapshot lag over a host started again: its clock counts from zero, so without

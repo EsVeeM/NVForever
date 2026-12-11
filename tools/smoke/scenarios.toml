@@ -404,7 +404,7 @@ forbid = ["composed shaders: not saved", "pipeline cache: not saved", "pipeline 
 
 [[scenario]]
 name = "gpu-sheds-over-budget"
-source = "#2754 (an 8 GB card at 1440p held 7,037 of its 6,844 MB budget and stalled 1-2 s at a time; #3349 a lost device over budget): over 95 % of the GPU budget at two checks in a row the game gives memory back one step at a time, at most one every 10 s (shadow maps 4096 to 2048, then multisampling 8x to 4x, then 4x to 2x), logs the use before and after each step and tells the player (engine/nvforever/src/memory_budget.rs)"
+source = "#2754 (an 8 GB card at 1440p held 7,037 of its 6,844 MB budget and stalled 1-2 s at a time; #3349 a lost device over budget): over 95 % of the GPU budget at two checks in a row the game gives memory back one step at a time, at most one every 10 s (shadow maps 4096 to 2048, then multisampling 8x to 4x, then 4x to off), logs the use before and after each step and tells the player (engine/nvforever/src/memory_budget.rs). The last step goes to off, not 2x, because 2x is not a sample count every device supports and the view targets then fail validation and the game stops (#7298)"
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvforever/src/graphics.rs"]
 # The run starts at 2048 maps and 2x (`--msaa 2`), where no step is left to take, so nothing is lowered until the settings page sets 4096 maps and 8x (anti-aliasing 0.5 is the fourth of seven choices); those take it over, and each step follows while it stays over. It started at 4x before (#7088): Goodsprings held about 1,070 MB then (2026-11-25), under 95 % of the test aid's 1,150 MB, but 1,262-1,332 MB on 2026-12-10, so the 4x-to-2x step was taken before the page changed anything; what 4x gives back is not returned at once (1,340-1,420 MB after that step), so no one budget fits both ends.
@@ -414,7 +414,7 @@ run_seconds = 45
 expect = [
   { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: shadow resolution lowered to 2048 to give memory back', count = 1, label = "the shadow maps go to 2048 first" },
   { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: anti-aliasing lowered to 4x to give memory back', count = 1, label = "then 8x multisampling to 4x" },
-  { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: anti-aliasing lowered to 2x to give memory back', count = 1, label = "then 4x to 2x" },
+  { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: anti-aliasing lowered to off to give memory back', count = 1, label = "then 4x to off" },
   { re = 'memory budget: after shadow resolution lowered to 2048 this process holds \d+ of 1150 MB \(it held \d+ MB\)', label = "the use after the step is logged" },
 ]
 order = [[
@@ -423,9 +423,9 @@ order = [[
   { re = 'shadow resolution lowered to 2048 to give memory back', label = "the shadow step" },
   { text = "sun shadows: maps 2048 x 2048 texels", label = "the maps are 2048 again" },
   { re = 'anti-aliasing lowered to 4x to give memory back', label = "the first multisampling step" },
-  { re = 'anti-aliasing lowered to 2x to give memory back', label = "the second" },
+  { re = 'anti-aliasing lowered to off to give memory back', label = "the second" },
 ]]
-forbid = ["Caught rendering error", "Mismatched pop_error_scope", "lowered to 1024", "lowered to Off"]
+forbid = ["Caught rendering error", "Mismatched pop_error_scope", "lowered to 1024"]
 
 [[scenario]]
 name = "memory-budget-capped"
@@ -5570,6 +5570,16 @@ paths = ["engine/nvforever/src/furniture.rs", "engine/nvf-play/src/furniture.rs"
 args = ["--cell", "Goodsprings", "--npc-sit", "EasyPeteRef=0010634A:8", "--follow-npc"]
 run_seconds = 45
 expect = ["furniture summary: 1 of 1 actors sat down, 1 got up again"]
+
+[[scenario]]
+name = "sitting-cross-legged-faction"
+source = "issue #5844: Honest Hearts' cross-legged floor sit (IDLE NVDLC02CrossLeggedSit 0x0100DFE6, under IsCurrentFurnitureObj NVDLC02FloorSitCrossMarker; its getting-on group NVDLC02FloorSitCrossDown and loop group NVDLC02FloorSitCrossDynamicIdles ask GetInFaction NVDLC02TribalsFaction 0x0100F675 == 1) is chosen for a member of that faction, as the game answers the furniture idles' GetInFaction for the actor: a Dead Horse at the Dead Horses camp (NPC NVDLC02DeadHorseEV03, ref 0x0100B826, whose record lists the faction) sits on the cross-legged marker 0x0100B818, 52 units away, with sitfloorcrossenter.kf (sequence SpecialIdle_SitFloorCrossEnter) and sitfloorcrossdynamicidle.kf (DynamicIdle_SitFloorh) [observed: fnvtool esm decode, world refs and nif anim, 2026-12-10]; before, the generic floor sit"
+note = "HonestHearts.esm is load-order index 02 among the ten masters, so the refs read 0200B826 and 0200B818"
+areas = ["furniture"]
+paths = ["engine/nvforever/src/furniture.rs", "crates/fnv-actor/src/furniture.rs", "crates/fnv-game/src/functions/actor.rs"]
+args = ["--play", "--world", "NVDLC02ZionCanyon", "--pos=27700,-29000,5100", "--hour", "12", "--no-voice", "--no-messages", "--npc-sit", "0200B826=0200B818:20"]
+run_seconds = 40
+expect = [{ re = 'furniture: 0200B826 .*; clips SpecialIdle_SitFloorCrossEnter / DynamicIdle_SitFloorh', label = "the Dead Horse sits cross-legged, by the faction's own clips" }]
 
 # The issue's 180 s run, shortened: its stay of 90 s left 81 s after the release to watch;
 # here a stay of 60 s and 30 s or more of the wait are enough. The time ranges are
@@ -22987,6 +22997,40 @@ expect = [
 order = [[
   { re = 'nav: obstacles switched \[000F3EF2 on\]; [1-9]\d* triangles cut now', label = "the box car enabled cuts the navmesh" },
   { re = 'nav: obstacles switched \[000F3EF2 off\]; \d+ triangles cut now', label = "disabled, it frees it" },
+]]
+
+[[scenario]]
+name = "nav-obstacles-placed-enabled"
+kind = "tool"
+source = "issue #5341 (docs/spec-notes/navmesh.md §4c): an obstacle placed enabled under an enable parent cuts the navmesh while enabled only when the navmesh runs unbroken under the middle of its footprint in triangles at most 4 times its area"
+note = "Load order as the co-op pilot's (Lonesome Road at index 04). Lonesome Road's exit-barrier wrecks CarStack04 0x04008914 and Car01HulkBodyStatic 0x04003EFE (under NVDLC04Road01ExitBarrierWarhead01REF) cut; the Hoover Dam sandbag 0x00168F64 on Colonel Moore's way to the podium does not (a hole under its middle), nor SandbagStraight 0x0013BC20 (triangles 7.3 times its footprint) or the REPCONN basement's toxic barrel 0x000CEE03 (15.7); the BoxCar 0x000F3EF2, Initially Disabled, still cuts."
+areas = ["nav"]
+paths = ["crates/fnv-nav/src/obstacles.rs", "crates/fnvtool/src/nav_path.rs", "crates/fnvtool/src/nav_cmd.rs"]
+commands = [["nav", "obstacles", "{data}", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm", "--schema", "schemas/fnv"]]
+expect = [
+  { json = "list.?reference=0x04008914.ever_cuts", schema = "fnv.nav.obstacles/1", equals = true, count = 1, label = "Lonesome Road's CarStack04 at the exit barrier cuts" },
+  { json = "list.?reference=0x04003EFE.ever_cuts", schema = "fnv.nav.obstacles/1", equals = true, count = 1, label = "Lonesome Road's Car01HulkBodyStatic at the exit barrier cuts" },
+  { json = "list.?reference=0x00168F64.ever_cuts", schema = "fnv.nav.obstacles/1", equals = false, count = 1, label = "the Hoover Dam sandbag on Moore's way does not cut" },
+  { json = "list.?reference=0x0013BC20.ever_cuts", schema = "fnv.nav.obstacles/1", equals = false, count = 1, label = "a sandbag in triangles far larger than it does not cut" },
+  { json = "list.?reference=0x000CEE03.ever_cuts", schema = "fnv.nav.obstacles/1", equals = false, count = 1, label = "a toxic barrel in triangles far larger than it does not cut" },
+  { json = "list.?reference=0x000F3EF2.ever_cuts", schema = "fnv.nav.obstacles/1", equals = true, count = 1, label = "the Initially Disabled box car still cuts" },
+  { json = "list.?space=WastelandNV.cuts_at_start", schema = "fnv.nav.obstacles/1", equals = true, count = 0, label = "no Mojave obstacle cuts at the start (those placed enabled are at Hoover Dam)" },
+]
+
+[[scenario]]
+name = "nav-obstacles-warhead-blown"
+source = "issue #5341 (docs/spec-notes/navmesh.md §4c): Lonesome Road's exit-barrier wrecks cut the navmesh while their enable parent, the warhead, stands, and free it when it is disabled (as its script does when blown up)"
+note = "Needs the add-ons (Lonesome Road at index 04, as the co-op pilot's load order). The warhead NVDLC04Road01ExitBarrierWarhead01REF 0x04008916 is disabled by the console at 9 s, as NVDLC04WarheadSCRIPT disables it on its 30th hit; the switch is applied to the whole graph, loaded cells or not. Its children placed enabled (0x04008914 CarStack04 and others) go off, those set opposite come on."
+areas = ["ai", "nav"]
+paths = ["crates/fnv-nav/src/obstacles.rs", "crates/fnv-ai/src/carry.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/nav.rs"]
+env = { NVF_PLAY_TEST_CONSOLE = "9:04008916.disable;9.3:close" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { re = 'nav: \d+ obstacles that can be enabled or disabled stand on the navmesh, \d+ enabled as placed, ([1-9]\d*) triangles cut', range = [1, 100000], label = "obstacles placed enabled over unbroken navmesh cut at the start" },
+]
+order = [[
+  { re = 'nav: obstacles switched \[[^\]]*04008914 off[^\]]*\]; \d+ triangles cut now', label = "the warhead disabled takes its wrecks off the navmesh" },
 ]]
 
 [[scenario]]
@@ -41030,6 +41074,79 @@ forbid = [
 ]
 
 [[scenario]]
+name = "physical-skin-fog-screen"
+source = "#6854 (engine/nvf-assets/src/nif_material.wesl, the post-lighting step on the skin's mark; engine/nvforever/src/sss.wesl `nvf_skin_split_fogged`; docs/design/graphics-enhanced.md §3.26 \"The fog and the split\"): with --graphics-only physical-pbr,subsurface-scattering,taa (no multisampling, so the skin's light is split, NVF_SKIN_SPLIT) in Goodsprings at noon under the weather DLC01PittWthrBasic01 (thick near fog), Sunny Smiles is held (SetRestrained), moved north of the player, who faces north, to 300, 600 and 1,000 units and turned to face the camera (SetAngle z 180) half a second after each move, a still at each. The fog goes on the recombined skin colour once: her face and hands come out as fogged as her clothes and the ground at her feet, at every distance, not darker or skin-tinted. The split skin compiles and draws with the distance fog without a rendering error; the colours are checked by hand against physical-skin-fog (the same stills without the split)"
+note = "Run 2026-12-10 for #6854 (RTX 5070 Ti, 1280x720): both scenarios pass [observed]. Written first under HVDustStorm with moves to 300, 800 and 1,500 units and no turn, the stills showed no difference between upstream main and this branch: that weather's fog is 1 % at 1,000 units [observed: the engine's sky line], almost no fog at these distances, and Sunny stood with her back to the camera, no face seen [observed]; hence this weather, the nearer distances and the SetAngle turn. The weather is a record FalloutNV.esm carries [observed: `fnvtool esm inventory`] (editor ID DLC01PittWthrBasic01), used here only for its thick near fog: its fog is 23 % at 1,000 units [observed: the engine's sky line] [observed]. With it, at 600 units a build of upstream main showed her face and arms darker than her fogged armour and this branch shows them fogged like the rest (largest difference 23 to 26 of 255 levels on the skin, 263 pixels differ by more than 6) [observed]. 300 and 600 units are inside the distance at which the blur runs at 1280x720, 1,000 units is beyond it (the kernel's 8 mm over half a pixel, sss_screen.wesl `px_per_mm`: up to about 700 units of view depth with the default --fov 75, a vertical angle of 59.84 degrees, focal length 625.5 pixels over 720 lines, 43.74 pixels per millimetre at one unit, so 8 mm reach half a pixel at 700 units) [design: computed from the code (sss/screen.rs `prepare`, free_cam.rs `vertical_fov`), not measured]; at 1,000 units the blur is off and the pixel is the fogged colour, up to the 8-bit post-scatter colour. Outdoors under Physical lighting the fog here is, by the code, the aerial perspective LUT, affine in the colour, so the blurred stills at 300 and 600 units should match too [hypothesis: read from physical_aerial.rs]; the blurred still at 600 units does match the multisampled reference's fog [observed], but which fog path drew it the run does not show [hypothesis]; no scenario covers the linear interior fog"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sss.wesl", "engine/nvforever/src/sss/hook.rs", "engine/nvforever/src/sss/screen.rs", "engine/nvforever/src/sss_screen.wesl", "engine/nvf-assets/src/nif_material.wesl"]
+env = { NVFOREVER_HOME = "physical-skin-fog-screen-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2.5:call:SunnyRef:SetRestrained:1,3:moveto:SunnyRef:player:0:300:0,3.5:call:SunnyRef:SetAngle:z:180,8:moveto:SunnyRef:player:0:600:0,8.5:call:SunnyRef:SetAngle:z:180,13:moveto:SunnyRef:player:0:1000:0,13.5:call:SunnyRef:SetAngle:z:180", NVF_PLAY_TEST_SHOTS = "7:skin_fog_screen_300.png,12:skin_fog_screen_600.png,17:skin_fog_screen_1000.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--heading", "0", "--size", "1280x720", "--hour", "12", "--weather", "DLC01PittWthrBasic01", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,subsurface-scattering,taa"]
+run_seconds = 22
+manual = "skin_fog_screen_300.png, skin_fog_screen_600.png and skin_fog_screen_1000.png in the run's folder, beside physical-skin-fog's three: Sunny's skin as fogged as her clothes and the ground at her feet in each, the same in both runs; no dark or skin-tinted face or hands standing out of the fog, no bright unfogged highlight"
+expect = [
+  { text = "physical PBR: on", count = 1, label = "Physical lighting on, temporal anti-aliasing, the thick near fog" },
+  { text = "subsurface scattering: on", count = 1, label = "the skin row on, no multisampling, the thick near fog" },
+  { re = 'graphics: .*physical PBR lighting, subsurface scattering', label = "the graphics line names Physical lighting and the skin row, split" },
+  { text = "screen-space skin scattering: active (separable 17-tap diffusion profile blur after the opaque pass)", count = 1, label = "the skin's light is split and blurred after the opaque pass" },
+  { text = "lights: subsurface scattering hook installed", label = "the skin's light loop is in place, split" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 300\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 300 units north of the player, split" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 600\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 600 units north of the player, split" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 1000\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 1,000 units north of the player, split" },
+  { re = 'test aid: script Call\("SunnyRef", "SetAngle", \["z", "180"\]\)(?!:)', count = 3, label = "Sunny is turned to face the camera after each move, split" },
+  { re = 'test aid: screenshot .*skin_fog_screen_300\.png', label = "the still at 300 units is taken, split" },
+  { re = 'test aid: screenshot .*skin_fog_screen_600\.png', label = "the still at 600 units is taken, split" },
+  { re = 'test aid: screenshot .*skin_fog_screen_1000\.png', label = "the still at 1,000 units is taken, split" },
+]
+forbid = [
+  { re = 'test aid: script (Call|MoveTo)\(.*\): \S', label = "no placement step failed (SetRestrained, MoveTo, SetAngle), split" },
+  { re = 'screen-space skin scattering: \S+ pipeline compilation failed', label = "a screen-space pass that does not compile with the fog" },
+  { text = "Caught rendering error", label = "a rendering (validation) error in the fogged skin's draws, split" },
+  { text = "failed and will not be tried again", label = "a fogged skin shader, split, that does not compile" },
+  { text = "not as expected (Bevy changed?)", label = "a physical or skin patch's anchors missing, split" },
+  { text = "anchors not found (Bevy changed?)", label = "a lighting hook's anchors missing (sun visibility, occlusion, skin, reflection gate, light falloff), split" },
+  { text = "the fog stays linear", label = "the atmospheric fog patch missing, split" },
+  { text = "physical aerial perspective LUT disabled", label = "the aerial perspective LUT's hook missing, split" },
+  { text = "the desert haze's fog call not as expected", label = "the aerial edit the aerial perspective LUT's hook builds on missing, split" },
+  { text = "DeviceLost", label = "the GPU device lost with the fogged skin, split" },
+]
+
+[[scenario]]
+name = "physical-skin-fog"
+source = "#6854: physical-skin-fog-screen's stills with the default multisampling, so the skin keeps the pre-integration and its light is not split (no NVF_SKIN_SPLIT): the material's post-lighting step is the one it was, the reference the split's stills are compared with"
+note = "Run 2026-12-10 for #6854 (RTX 5070 Ti, 1280x720) beside physical-skin-fog-screen: it passes [observed]. The same weather (DLC01PittWthrBasic01, a record FalloutNV.esm carries [observed: `fnvtool esm inventory`], used here only for its thick near fog), moves, turns and shots as physical-skin-fog-screen; under HVDustStorm (1 % fog at 1,000 units) the stills showed no difference, which is why this weather is used (physical-skin-fog-screen's note) [observed]"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sss.wesl", "engine/nvforever/src/sss/hook.rs", "engine/nvforever/src/sss/screen.rs", "engine/nvforever/src/sss_screen.wesl", "engine/nvf-assets/src/nif_material.wesl"]
+env = { NVFOREVER_HOME = "physical-skin-fog-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2.5:call:SunnyRef:SetRestrained:1,3:moveto:SunnyRef:player:0:300:0,3.5:call:SunnyRef:SetAngle:z:180,8:moveto:SunnyRef:player:0:600:0,8.5:call:SunnyRef:SetAngle:z:180,13:moveto:SunnyRef:player:0:1000:0,13.5:call:SunnyRef:SetAngle:z:180", NVF_PLAY_TEST_SHOTS = "7:skin_fog_300.png,12:skin_fog_600.png,17:skin_fog_1000.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--heading", "0", "--size", "1280x720", "--hour", "12", "--weather", "DLC01PittWthrBasic01", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,subsurface-scattering"]
+run_seconds = 22
+manual = "skin_fog_300.png, skin_fog_600.png and skin_fog_1000.png in the run's folder: Sunny's skin as fogged as her clothes and the ground at her feet; physical-skin-fog-screen's stills match these in their fog"
+expect = [
+  { text = "physical PBR: on", count = 1, label = "Physical lighting on, multisampled, the thick near fog" },
+  { text = "subsurface scattering: on", count = 1, label = "the skin row on, multisampled, the thick near fog" },
+  { text = "lights: subsurface scattering hook installed", label = "the skin's light loop, without the split" },
+  { re = 'graphics: .*physical PBR lighting, subsurface scattering', label = "the graphics line names both rows, unsplit" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 300\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 300 units north of the player, multisampled" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 600\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 600 units north of the player, multisampled" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 1000\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 1,000 units north of the player, multisampled" },
+  { re = 'test aid: script Call\("SunnyRef", "SetAngle", \["z", "180"\]\)(?!:)', count = 3, label = "Sunny is turned to face the camera after each move, multisampled" },
+  { re = 'test aid: screenshot .*skin_fog_300\.png', label = "the still at 300 units is taken, multisampled" },
+  { re = 'test aid: screenshot .*skin_fog_600\.png', label = "the still at 600 units is taken, multisampled" },
+  { re = 'test aid: screenshot .*skin_fog_1000\.png', label = "the still at 1,000 units is taken, multisampled" },
+]
+forbid = [
+  { re = 'test aid: script (Call|MoveTo)\(.*\): \S', label = "no placement step failed (SetRestrained, MoveTo, SetAngle), multisampled" },
+  { text = "screen-space skin scattering: active", label = "the screen-space pass runs on the multisampled reference (its skin would be split)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error in the fogged skin's draws, multisampled" },
+  { text = "failed and will not be tried again", label = "a fogged skin shader, multisampled, that does not compile" },
+  { text = "not as expected (Bevy changed?)", label = "a physical or skin patch's anchors missing, multisampled" },
+  { text = "anchors not found (Bevy changed?)", label = "a lighting hook's anchors missing (sun visibility, occlusion, skin, reflection gate, light falloff), multisampled" },
+  { text = "the fog stays linear", label = "the atmospheric fog patch missing, multisampled" },
+  { text = "physical aerial perspective LUT disabled", label = "the aerial perspective LUT's hook missing, multisampled" },
+  { text = "the desert haze's fog call not as expected", label = "the aerial edit the aerial perspective LUT's hook builds on missing, multisampled" },
+  { text = "DeviceLost", label = "the GPU device lost with the fogged skin, multisampled" },
+]
+
+[[scenario]]
 name = "emote-wheel-hosted"
 source = "the emote wheel [design]: emotes from the game's idles played on the player's third-person body (engine/nvforever/src/emote_play.rs), the wheel and the loadout (engine/nvf-play/src/emotes.rs)"
 areas = ["coop", "animation"]
@@ -41200,6 +41317,32 @@ args = ["--explore", "--cell", "28,16", "--pos=116992,66816,2420", "--heading", 
 run_seconds = 14
 expect = [
   { re = 'sky: 06:0\d  climate NVDefaultClimate  weather NVWastelandClear .*grade: saturation 1\.0[0-5]', label = "at 06:00 the grade is well on to the sunrise's (1.01 here; the old keys gave 1.09-1.10 at 06:02)" },
+]
+forbid = ["Caught rendering error"]
+
+[[scenario]]
+name = "dawn-glow-waits-for-sunrise"
+source = "[documented + hypothesis] #5857 (player report R-R84VRK45: a bright band along the whole horizon at 05:53, NVWastelandClear, the volumetric medium on), docs/spec-notes/world.md §6 'Dawn glow and the climate's sunrise', engine/nvforever/src/sky.rs dawn_glow_share: NVDefaultClimate's TNAM begins the sunrise at 06:00, so under Physical lighting at 05:53 outside Goodsprings the twilight glow is held at 0 though its own gate is open (the sun about 3 degrees down), with the Volumetric light row on"
+areas = ["renderer", "sky"]
+paths = ["engine/nvforever/src/sky.rs", "engine/nvforever/src/atmo_luts.rs", "engine/nvforever/src/sky.wesl", "crates/fnv-world/src/sky.rs"]
+args = ["--explore", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "90", "--pitch", "2", "--hour", "5.88", "--weather", "NVWastelandClear", "--graphics-only", "physical-pbr,volumetric-light"]
+run_seconds = 16
+expect = [
+  { re = 'sky: 05:5\d  climate NVDefaultClimate  weather NVWastelandClear ', label = "05:5x, the Mojave's climate, clear weather" },
+  { re = 'sky: twilight glow x0\.00 \(gate 0\.[5-9]\d with the sun at -[2-4]\.\d°, dawn hold 0\.00, sunrise begins 06:00\)', label = "the glow's gate is open (the sun about 3 degrees down) but the dawn hold keeps it at 0 until the climate's sunrise (06:00)" },
+]
+forbid = ["Caught rendering error", { re = 'sky: twilight glow x(0\.0[1-9]|0\.[1-9]|1)', label = "any twilight glow before 06:00" }]
+
+[[scenario]]
+name = "dusk-glow-kept-after-sunset"
+source = "[observed + design] #5857's other side, docs/spec-notes/world.md §6 'Dawn glow and the climate's sunrise' (the original's dusk sky is still lit at 20:06, after sunset end): the dawn hold of engine/nvforever/src/sky.rs dawn_glow_share leaves the evening alone, so under Physical lighting at 20:10 outside Goodsprings the twilight glow is drawn (the sun about 3 degrees down, the hold 1)"
+areas = ["renderer", "sky"]
+paths = ["engine/nvforever/src/sky.rs", "engine/nvforever/src/atmo_luts.rs"]
+args = ["--explore", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "270", "--pitch", "2", "--hour", "20.17", "--weather", "NVWastelandClear", "--graphics-only", "physical-pbr"]
+run_seconds = 16
+expect = [
+  { re = 'sky: 20:1\d  climate NVDefaultClimate  weather NVWastelandClear ', label = "20:1x, the Mojave's climate, clear weather" },
+  { re = 'sky: twilight glow x0\.([1-9]\d) \(gate 0\.[3-9]\d with the sun at -[2-4]\.\d°, dawn hold 1\.00, sunrise begins 06:00\)', label = "the evening glow is drawn after sunset end, not held" },
 ]
 forbid = ["Caught rendering error"]
 
@@ -42675,6 +42818,26 @@ expect = [
   { re = 'VMS18WhiteGloveFloorManagerREF says \[GREETING\] 0x001602FB ', label = "the floor manager comes with the Small Fry comp at level 1" },
   { re = 'casino: UltraLuxeCasinoData at winnings level 2: its winnings quest VCasinoCompsUltraLuxe starts', label = "level 2 starts the winnings quest again after the Small Fry line stopped it" },
   { re = 'VMS18WhiteGloveFloorManagerREF says \[GREETING\] 0x001602FC ', label = "he comes again with the Big Winner comp at level 2" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "dlc-weather-mojave-ground"
+source = "issue #6054 (player report: a mod climate brought Dead Money's NVDLC01EastTownWeather to the Mojave, red sky and black ground at 09:15 by Ringo's gas station; docs/spec-notes/world.md §6 \"Dead Money's East Town weather in the Mojave\"): the weather forced at the report's place and hour with the masters' records. Its adapter NVDLC01EastTownIS (every time of day) gives the red grade; the ground under the dim purple light stays drawn, not black. The log names where the light and grade come from, with the plugins carrying each record, so a report shows which plugin changed them"
+note = "Two level views (north, then south under the gas station's canopy) with the sky's and the ground's mean colours (NVF_PLAY_TEST_SHOT_LEVELS). Ours on 2026-12-11 (owner's Data, masters only): sky about (100, 50, 52), ground (15, 1, 4) north and (12, 1, 3) south; how bright the original draws that ground is observer check 6054-dead-money-weather-in-the-mojave, so the ground's bound is only 'not black'"
+areas = ["sky"]
+paths = ["crates/fnv-world/src/imagespace.rs", "crates/fnv-world/src/sky.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/imagespace.rs", "engine/nvforever/src/eye_adapt.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_LOOK = "6:0:-8,12:180:-8", NVF_PLAY_TEST_SHOT_LEVELS = "1", NVF_PLAY_TEST_SHOTS = "10:dm_weather_mojave_north.png,16:dm_weather_mojave_south.png" }
+args = ["--play", "--world", "WastelandNV", "--pos=-74588,4647,8770", "--hour", "9.25", "--weather", "NVDLC01EastTownWeather", "--no-voice", "--no-messages", "--no-actors"]
+run_seconds = 20
+expect = [
+  { re = 'sky: sources: climate NVDefaultClimate [0-9A-F]{8} from FalloutNV\.esm  weather NVDLC01EastTownWeather [0-9A-F]{2}0124C5 from DeadMoney\.esm  adapters \(every time: NVDLC01EastTownIS [0-9A-F]{2}0126C6 from DeadMoney\.esm\)  image space NVDefaultExterior 0008809D from FalloutNV\.esm', label = "the log names the weather, its one adapter and the image space with the plugins that carry them" },
+  { re = 'sky: 09:1\d  climate NVDefaultClimate  weather NVDLC01EastTownWeather  fog 350\.\.15000 power 0\.34 .*grade: saturation 0\.71 contrast 1\.33 around 0\.34 brightness 0\.85 tint \(0\.96, 0\.44, 0\.29\) x0\.57', label = "the record's fog and the adapter's red grade (saturation x0.65, brightness x0.85, its tint at 0.57)" },
+  { re = 'test aid: dm_weather_mojave_\w+\.png: levels top \((?P<n>[\d.]+),', range = [50, 255], all = true, label = "a red sky in both views" },
+  { re = 'test aid: dm_weather_mojave_\w+\.png: levels top \((?P<n>[\d.]+),', above = 'test aid: dm_weather_mojave_\w+\.png: levels top \([\d.]+, (?P<n>[\d.]+),', label = "the sky's red above its green" },
+  { re = 'test aid: dm_weather_mojave_\w+\.png: levels .*ground \((?P<n>[\d.]+),', range = [6, 255], all = true, label = "the ground is drawn, not black (the report's picture); how bright waits on the observer check" },
 ]
 forbid = [
   { text = "panicked", label = "a panic" },

@@ -1368,8 +1368,9 @@ impl Ai {
             return None;
         }
         let mut blocked: Vec<FormId> = self.agents.iter().filter(|(_, a)| a.walker.follower.as_ref().is_some_and(|f| f.blocked(nav))).map(|(id, _)| *id).collect();
-        // Only one that cut opens a way: one placed enabled never cuts (`ObstacleCut::cuts_now`).
-        if changed.iter().any(|r| nav.obstacles.get(r).is_some_and(|o| !o.enabled && !o.placed_enabled)) {
+        // Only one that cut opens a way: one the navmesh was made with never cuts
+        // (`ObstacleCut::ever_cuts`).
+        if changed.iter().any(|r| nav.obstacles.get(r).is_some_and(|o| !o.enabled && o.ever_cuts())) {
             blocked.extend(game.unblock_packages());
             blocked.sort();
             blocked.dedup();
