@@ -406,6 +406,36 @@ pub(crate) fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec
     crate::atmo_luts::eval_physical_sky(dir, sun_dir, clearness)
 }
 
+/// Game hours after the climate's sunrise begin over which the dawn glow comes in
+/// ([`dawn_glow_share`]): a few minutes, so it does not switch on in one sky step [design].
+pub(crate) const DAWN_GLOW_RAMP_HOURS: f32 = 0.05;
+
+/// The share of the physical sky's twilight glow shown at `hour` (`SkyState::twilight_colours`):
+/// in the morning (before noon, the half in which the glow takes the sunrise colours) 0 until
+/// the climate's sunrise begins, rising to 1 over [`DAWN_GLOW_RAMP_HOURS`]; 1 otherwise, so
+/// the evening glow after sunset end is kept.
+///
+/// Why [documented: FalloutNV.esm CLMT NVDefaultClimate TNAM, sunrise begin 36 = 06:00;
+/// observed: observer job o35_uw_dawn, world.md §6 "Night key beyond sunrise and sunset":
+/// the original's sky 45° up over Lake Mead is (5, 6, 11) at night, (9, 10, 17) at 05:32 and
+/// (66, 60, 77) at 06:02, while at dusk it is still (59, 51, 59) at 20:06, after sunset end].
+/// The glow's gate (atmo_luts.rs `TWILIGHT_GATE`) opens with the sun 6.3° under the horizon,
+/// about 05:39 in the Mojave, and at 05:53 it drew a bright sunrise band along the whole
+/// horizon while the climate still says night (#5857). Whether the original shows any glow
+/// in the minutes just before 06:00 is an observer check
+/// (docs/handoff/observer-checks/5857-dawn-horizon-before-sunrise.md) [hypothesis: none].
+pub(crate) fn dawn_glow_share(c: &fnv_world::sky::Climate, hour: f32) -> f32 {
+    let h = hour.rem_euclid(24.0);
+    if h >= 12.0 || !h.is_finite() {
+        return 1.0;
+    }
+    let begin = c.sunrise.0;
+    if h < begin {
+        return 0.0;
+    }
+    ((h - begin) / DAWN_GLOW_RAMP_HOURS).clamp(0.0, 1.0)
+}
+
 /// The physical sky's twilight glow in the weather's colours (`atmo_luts::twilight_glow`,
 /// sky.wesl `twilight_glow`), added to [`eval_physical_sky`].
 pub(crate) fn twilight_glow(dir: Vec3, sun_dir: Vec3, clearness: f32, colours: crate::atmo_luts::TwilightColours) -> Vec3 {
@@ -432,9 +462,13 @@ pub struct SkyDisplay {
     #[texture(101)]
     #[sampler(102)]
     pub sun_texture: Option<Handle<Image>>,
-    /// The climate's sun glare texture (dome and clouds).
+    /// The climate's sun glare texture (dome and clouds). No sampler of its own: sky.wesl reads
+    /// it with the sun texture's (102), so the material keeps within 16 fragment samplers with
+    /// the view's (Metal's and WebGPU's limit) [design]. On the dome that is the same descriptor
+    /// (`TextureCache::get` with clamp: linear, clamp-to-edge). The cloud layers carry no sun
+    /// texture, so theirs is the fallback image's (linear, repeat); `sun_texel` reads at level 0
+    /// inside [0, 1], so only the bilinear taps at the outermost texels differ [observed].
     #[texture(103)]
-    #[sampler(104)]
     pub glare_texture: Option<Handle<Image>>,
     /// Packed 256×96 Rgba16Float Hillaire 2020 transmittance + multi-scattering LUT (atmo_luts.rs).
     #[texture(105)]
@@ -1322,11 +1356,17 @@ impl SkyState {
     /// re-evaluated every frame.
     pub fn follow_game_clock(&mut self, hour: f32, days_passed: f32) {
         self.clock_seen = true;
+        let h_now = hour.rem_euclid(24.0);
+        let day = days_passed.floor();
         let ahead = (hour - self.hour).rem_euclid(24.0);
+        let total_forward = (day - self.days_passed) * 24.0 + (h_now - self.hour);
+        // An exact whole-day wait (24h, 48h, ...) repeats `GameHour` so `ahead < 1/120`
+        // even though `days_passed` advanced by >= 1 full day [design, #5483].
+        let whole_day_wait = ahead < 1.0 / 120.0 && total_forward >= 24.0 - 1.0 / 120.0;
         // While the volume is drawn an ongoing fade also moves between the steps, by the
         // interval since the last clock reading, so the cloud field and its cached sunlight
         // move together.
-        if ahead < 1.0 / 120.0 {
+        if ahead < 1.0 / 120.0 && !whole_day_wait {
             let give = (ahead - self.clock_ahead).min(ahead - self.fade_given);
             if self.smooth_fade && give > 0.0 {
                 self.fade_given += give;
@@ -1334,18 +1374,22 @@ impl SkyState {
             }
             self.clock_ahead = ahead;
         }
-        if (1.0 / 120.0..12.0).contains(&ahead) {
-            self.days_passed = days_passed.floor();
+        if whole_day_wait {
+            self.days_passed = day;
+            self.advance_fade((total_forward - self.fade_given).max(0.0));
+            self.set_hour(hour, true);
+        } else if (1.0 / 120.0..12.0).contains(&ahead) {
+            self.days_passed = day;
             self.advance_fade((ahead - self.fade_given).max(0.0));
             self.set_hour(hour, false);
         } else if ahead >= 12.0 {
             // The game's clock was set back (or far on): a jump, not time passing.
-            self.days_passed = days_passed.floor();
+            self.days_passed = day;
             self.set_hour(hour, true);
         }
         // Between the steps the sun light still moves with the clock (`sun_hour`).
         let ahead = (hour - self.hour).rem_euclid(24.0);
-        self.sun_hour = (ahead < 1.0 / 120.0).then_some(hour.rem_euclid(24.0));
+        self.sun_hour = (ahead < 1.0 / 120.0).then_some(h_now);
     }
 
     /// The hour the sun light's direction is taken from: the game clock's own between the
@@ -1677,14 +1721,36 @@ impl SkyState {
     /// gives a blue upper sky (hue 226-242, saturation 0.26-0.39) and Fog a pale lilac one
     /// (hue 262-272, saturation 0.09-0.13) [hypothesis: worked from that simulation of our
     /// own shader].
+    ///
+    /// Before the climate's sunrise begins the glow is held off ([`dawn_glow_share`]), so the
+    /// dawn sky shows no sunrise colours while the climate still says night (#5857).
     pub(crate) fn twilight_colours(&self) -> crate::atmo_luts::TwilightColours {
         let c = &self.climate;
         let key = if self.hour.rem_euclid(24.0) < 12.0 { (c.sunrise.0 + c.sunrise.1) * 0.5 } else { (c.sunset.0 + c.sunset.1) * 0.5 };
-        let scale = self.sky_scale();
+        let scale = self.sky_scale() * dawn_glow_share(c, self.hour);
         crate::atmo_luts::TwilightColours {
             horizon: Vec3::from_array(self.color_at(ColorType::Horizon, key)) * scale,
             upper: Vec3::from_array(self.color_at(ColorType::Fog, key)) * scale,
         }
+    }
+
+    /// The physical sky's twilight glow at this hour, for the log (Physical lighting,
+    /// outdoors): `twilight glow x<g> (gate <a> with the sun at <e>°, dawn hold <d>, sunrise
+    /// begins hh:mm)`, g = a × d × the sky's clearness, the gate atmo_luts.rs
+    /// `twilight_gate` and the hold [`dawn_glow_share`] (#5857).
+    pub(crate) fn twilight_line(&self) -> String {
+        let sun_y = self.sun_dir().normalize_or(Vec3::Y).y;
+        let clearness = self.physical_sky_clearness();
+        let gate = crate::atmo_luts::twilight_gate(sun_y, 1.0);
+        let hold = dawn_glow_share(&self.climate, self.hour);
+        let begin = self.climate.sunrise.0.rem_euclid(24.0);
+        format!(
+            "twilight glow x{:.2} (gate {gate:.2} with the sun at {:.1}°, dawn hold {hold:.2}, sunrise begins {:02}:{:02})",
+            gate * hold * clearness.clamp(0.0, 1.0),
+            self.sun_elevation(),
+            begin as u32,
+            (begin.fract() * 60.0).round() as u32 % 60
+        )
     }
 
     /// The level direction at right angles to the sun's azimuth (Bevy axes; `sun_dir` the
@@ -1895,11 +1961,14 @@ impl SkyState {
 }
 
 /// Sample weather regions at cell entry or placement, using the camera point
-/// [design: `SkyState::place_outdoors`, #2531]. Indoors keep the list [hypothesis].
+/// [design: `SkyState::place_outdoors`, #2531]. Indoors (checked via [`indoors`] so
+/// interior cells without XCLL/template lighting do not sample exterior regions with
+/// interior coordinates [design, #5483]) keep the list [hypothesis].
 pub fn weather_region(
     world: Res<WorldData>,
     cam: Query<&Transform, With<FlyCam>>,
     mut sky: ResMut<SkyState>,
+    streamer: Option<Res<crate::world::Streamer>>,
     start_sky: Option<Res<crate::pilot::batch::StartSky>>,
 ) {
     // A reused worker has restored the destination sky while the old world is
@@ -1908,7 +1977,7 @@ pub fn weather_region(
         return;
     }
     let Ok(t) = cam.single() else { return };
-    if sky.interior.is_some() {
+    if indoors(streamer.as_deref(), Some(&sky)) {
         if !sky.placed {
             sky.place(None, true);
         }
@@ -2962,6 +3031,25 @@ pub fn interior_clip(sky: Res<SkyState>, mut cam: Query<&mut Projection, With<Fl
 /// [design: docs/design/tweaks.md].
 const NO_FOG_FAR: f32 = 1_000_000.0;
 
+/// Log where the outdoor light and grade come from (the climate, the weather, its adapters
+/// and the worldspace's image space, each with the plugins that carry it) whenever one of
+/// them changes outdoors: `sky: sources: ...` (`fnv_world::imagespace::grade_sources`). A
+/// player's report (#6054) showed a mod's climate and a weather whose fog and grade were
+/// not the record's, without the plugin that changed them.
+pub fn tell_grade_sources(world: Option<Res<WorldData>>, sky: Option<Res<SkyState>>, mut told: Local<Option<(u32, u32, Option<u32>)>>) {
+    let (Some(world), Some(sky)) = (world, sky) else { return };
+    if sky.interior.is_some() {
+        return;
+    }
+    let now = (sky.climate.form_id, sky.weather.form_id, sky.world_image_space_id);
+    if *told == Some(now) {
+        return;
+    }
+    *told = Some(now);
+    let climate = Some(now.0).filter(|&c| c != 0);
+    info!("sky: sources: {}", fnv_world::imagespace::grade_sources(world.lo, world.schema, climate, now.1, now.2));
+}
+
 /// The sky's colours now, for GetCurrentSkyColor (`fnv_game::nvse_jg9`); populated in
 /// interiors as well as exteriors [observed: `w6_t1_09_jg_sky_color_interior`,
 /// `docs/spec-notes/ext-jg9.md` §6].
@@ -3343,6 +3431,9 @@ pub fn update_sky(
             g.tint[2],
             g.tint_amount
         );
+        if nvf_assets::authored::physical_pbr() && sky.interior.is_none() {
+            info!("sky: {}", sky.twilight_line());
+        }
     }
 }
 
@@ -4947,5 +5038,65 @@ mod tests {
         }
         // Spot light (`SPOT_SHADOW_TEXEL_SIZE`) and non-world views stay unchanged.
         assert!((temporal_texels(SPOT_SHADOW_TEXEL_SIZE, true) - temporal_texels(SPOT_SHADOW_TEXEL_SIZE, false)).abs() < 1e-6);
+    }
+
+    /// #5857: the Mojave's climate (NVDefaultClimate TNAM: sunrise 06:00-08:00, sunset
+    /// 18:00-20:00) with NVWastelandClear's Horizon and Fog columns (FalloutNV.esm WTHR NAM0,
+    /// sunrise, day, sunset, night, high noon, midnight).
+    fn mojave_dawn_sky(hour: f32) -> SkyState {
+        let mut colors = vec![vec![[0u8; 3]; 6]; fnv_world::sky::COLOR_TYPES];
+        colors[ColorType::Fog as usize] = vec![[137, 119, 150], [150, 168, 190], [175, 163, 184], [13, 11, 17], [150, 168, 190], [0, 0, 0]];
+        colors[ColorType::Horizon as usize] = vec![[184, 156, 157], [221, 233, 236], [219, 192, 174], [71, 71, 88], [221, 233, 236], [43, 200, 213]];
+        SkyState {
+            climate: Climate { sunrise: (6.0, 8.0), sunset: (18.0, 20.0), ..Default::default() },
+            weather: Weather { colors, ..Default::default() },
+            hour,
+            ..Default::default()
+        }
+    }
+
+    /// #5857: the dawn glow is held off until the climate's sunrise begins (05:53 showed a
+    /// bright band along the horizon while TNAM still said night), comes in over a few
+    /// minutes from 06:00, and the evening's glow after sunset end is left as it was.
+    #[test]
+    fn dawn_glow_waits_for_the_climates_sunrise() {
+        let c = Climate { sunrise: (6.0, 8.0), sunset: (18.0, 20.0), ..Default::default() };
+        for h in [0.0, 4.5, 5.65, 5.883, 5.999, 6.0] {
+            assert_eq!(dawn_glow_share(&c, h), 0.0, "{h}");
+        }
+        assert!((dawn_glow_share(&c, 6.0 + DAWN_GLOW_RAMP_HOURS / 2.0) - 0.5).abs() < 1e-4);
+        for h in [6.0 + DAWN_GLOW_RAMP_HOURS, 6.5, 7.0, 11.9, 12.0, 19.0, 20.0, 20.2, 23.9, 24.0 + 20.1] {
+            assert_eq!(dawn_glow_share(&c, h), 1.0, "{h}");
+        }
+        assert_eq!(dawn_glow_share(&c, 5.883 - 24.0), 0.0, "the hour taken round the clock");
+        assert_eq!(dawn_glow_share(&c, f32::NAN), 1.0, "no number: the glow's own gate decides");
+        // Rising: never a step back while the dawn comes in.
+        let mut last = 0.0;
+        for i in 0..=200 {
+            let v = dawn_glow_share(&c, 5.9 + i as f32 * 0.001);
+            assert!(v >= last, "{v} after {last}");
+            last = v;
+        }
+        // The sky's glow colours: black at 05:53, the weather's sunrise colours from 06:03
+        // and its sunset colours at 20:10 (after sunset end, as the original's dusk sky).
+        let at = |h: f32| mojave_dawn_sky(h).twilight_colours();
+        assert_eq!(at(5.883).horizon, Vec3::ZERO);
+        assert_eq!(at(5.883).upper, Vec3::ZERO);
+        for h in [6.0 + DAWN_GLOW_RAMP_HOURS, 20.17] {
+            assert!(at(h).horizon.min_element() > 0.1 && at(h).upper.min_element() > 0.05, "{h}: {:?}", at(h));
+        }
+        // So the physical sky draws no glow toward the dawn horizon at 05:53 (the sun 3° under
+        // it, inside the glow's own gate).
+        let sky = mojave_dawn_sky(5.883);
+        let sun = sky.sun_dir().normalize();
+        assert!(crate::atmo_luts::twilight_gate(sun.y, 1.0) > 0.5, "the gate alone would draw it: {}", sun.y);
+        let east = Vec3::new(sun.x, 0.0, sun.z).normalize() + Vec3::Y * 0.02;
+        assert_eq!(twilight_glow(east, sun, 1.0, sky.twilight_colours()), Vec3::ZERO);
+        assert!(twilight_glow(east, sun, 1.0, mojave_dawn_sky(20.17).twilight_colours()).max_element() > 0.0);
+        // The log line the smoke scenarios read.
+        let line = sky.twilight_line();
+        assert!(line.starts_with("twilight glow x0.00 (gate 0.") && line.ends_with(", dawn hold 0.00, sunrise begins 06:00)"), "{line}");
+        let dusk = mojave_dawn_sky(20.17).twilight_line();
+        assert!(dusk.contains(", dawn hold 1.00, sunrise begins 06:00)") && !dusk.contains("(gate 0.00"), "{dusk}");
     }
 }

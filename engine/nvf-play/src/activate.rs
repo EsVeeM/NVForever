@@ -402,6 +402,9 @@ impl TargetPicker<'_,'_,'_>{
         let mut filter = p.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
         // Trigger volumes do not block the view [hypothesis].
         filter.exclude_layers.insert(layers::TRIGGER);
+        // Nor does what the player's grab holds in front of the eye: the crosshair names
+        // what is beyond it (#6943).
+        filter.exclude.extend(p.world.held_key());
         let far_hit = p.world.queries().ray(eye, dir, fnv_game::functions::senses::RETICLE_REACH, &filter);
         far = far_hit.as_ref().map(|h| h.distance);
         far_limb = far_hit.as_ref().and_then(|h| reticle_target_limb(h.owner, parts, combat));
@@ -460,6 +463,14 @@ impl TargetPicker<'_,'_,'_>{
     });
     // An actor's box is rough (`pick::choose_precise_first`, #3125).
     let bounds: Vec<pick::BoxSpan> = bounds.map(|(id, entry, exit)| (id, entry, exit, sim.is_actor(id))).collect();
+    // The crosshair reference and its prompt preview, published (OnCrosshairOff/On run)
+    // only once the prompt's target is known below, so a handler's
+    // GetIsActivationPromptShown answers for this frame's target, not the last frame's
+    // [hypothesis: Dynamic Interaction Prompts' `DIP_HandlerUDF.gek` (Nexus #91449) gates
+    // its prompt on `GetIsActivationPromptShown` inside its OnCrosshairOn handler, which
+    // only works if the original has the answer ready then. design: with the events first,
+    // a look from nothing to a door read last frame's 0 and the mod's prompt never showed].
+    let mut publish: Option<(Option<FormId>, Option<fnv_game::ui_hud::CrosshairPromptPreview>)> = None;
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|_| publish_crosshair) {
         rt.game.senses.reticle = Some(fnv_game::functions::senses::Reticle { start: eye, dir, hit: far, limb: far_limb });
         if rt.game.other.jip13.reticle_node != far_node {
@@ -504,7 +515,7 @@ impl TargetPicker<'_,'_,'_>{
                 figures: prompt.figures,
             })
         });
-        rt.game.set_crosshair_ref_with_prompt(now, preview.as_ref());
+        publish = Some((now, preview));
         rt.game.senses.crosshair_far = far_ref.map(FormId);
     }
     // Beds an actor lies on among the candidates, and who (`pick::to_occupant`, #3231):
@@ -657,6 +668,18 @@ impl TargetPicker<'_,'_,'_>{
         let empty = holds_nothing(game, sim, form_id, &action);
         Targeted { form_id, name, action, distance, source, crime, empty, through }
     });
+    if publish_crosshair {
+        if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
+            // [design, #6869] Track whether the HUD actually shows a prompt for the
+            // resolved target (covering promoted targets like door_behind/boxes/beds
+            // and excluding refused, culled, interaction-disabled, or hostile targets).
+            rt.game.senses.activation_prompt_shown = Some(chosen.as_ref().is_some_and(Targeted::prompted));
+            // The events after the flag (see `publish` above).
+            if let Some((now, preview)) = publish {
+                rt.game.set_crosshair_ref_with_prompt(now, preview.as_ref());
+            }
+        }
+    }
     (chosen, note)
     }
 }
@@ -692,6 +715,13 @@ fn actor_action(rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, id:
     // By the base for a reference made at run time, which has no placement (#3124).
     let creature = sim.is_creature(id);
     crate::script::with_world(rt, sim, |rt| actor_action_in(&mut rt.game, creature, id, talkers))
+}
+
+/// Whether `id`, shown by name only ([`Action::Name`]), is so because this co-op guest has
+/// nothing to trade, play or change with them ([`actor_action_in`]): a living person
+/// (not a creature, not another player) in a guest's game. Its E then says so.
+fn guest_cannot_talk(g: Option<&fnv_game::Game>, sim: &SimState, id: u32) -> bool {
+    g.is_some_and(|g| g.coop_guest && !g.is_coop_actor(FormId(id)) && !g.is_dead(FormId(id))) && sim.is_actor(id) && !sim.is_creature(id)
 }
 
 /// The player's Talk While Sneaking tweak: Shift held while sneaking talks instead of
@@ -736,7 +766,7 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
     }
     // A co-op guest talks only to trade, to play and to change chips at a cashier
     // (`fnv_game::Game::guest_lines`); the host's world runs the rest [design].
-    if g.coop_guest {
+    if g.coop_guest && !g.party.remote {
         let now = g.time;
         let talks = match talkers.get(&id) {
             Some(&(t, at)) if (now - at).abs() < TALKER_SECONDS => t,
@@ -1211,6 +1241,13 @@ pub(crate) fn activate(
                 return;
             }
         }
+        // A co-op guest's E on a person who has nothing for it (no trade, game or chips,
+        // `fnv_game::Game::guest_can_talk`) says why, rather than nothing (#6942).
+        if t.action == Action::Name && guest_cannot_talk(script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &rt.game), &sim, t.form_id) {
+            info!("activate 0x{:08X} {}: a co-op guest has nothing to trade or play with them; the host talks to them", t.form_id, t.name);
+            hud.show(trf("{name} has nothing to trade or play with you; the host talks to them", &[("name", &t.name)]));
+            return;
+        }
         info!("activate 0x{:08X} {}: nothing to do ({})", t.form_id, t.name, if t.action == Action::Hostile { "hostile" } else { "name only" });
         return;
     }
@@ -1323,7 +1360,11 @@ pub(crate) fn activate(
     };
     let a = match done {
         Ok(crate::script::ByHand::Default(a)) => {
-            sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+            // Locked: nothing opened, so no open or activation sound; the lock's own
+            // sound comes from the lockpicking menu (#6980).
+            if !matches!(a.outcome, Outcome::Locked { .. }) {
+                sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+            }
             if t.action == Action::Drink {
                 info!("activate 0x{:08X} {}: the player drinks from it", t.form_id, t.name);
             }

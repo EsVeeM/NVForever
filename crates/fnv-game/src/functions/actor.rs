@@ -71,13 +71,14 @@ pub fn av_code(g: &Game, name: &str) -> Result<u16, String> {
     AV_NAMES.iter().position(|n| squash(n) == want).map(|i| i as u16).ok_or_else(|| format!("no actor value named {name:?}"))
 }
 
-/// While the host runs a guest's companion line or command, the guest's own value stands for
-/// the player's where the guest told it (`crate::coop_companions::Traits`).
+/// While the host runs a guest's talk (Party mode) or a guest's companion line or command,
+/// the guest's own value stands for the player's where the guest told it
+/// (`crate::coop_party`, `crate::coop_companions::Traits`).
 fn acting_value(g: &Game, actor: FormId, code: u16) -> Option<f64> {
     if actor != FormId::PLAYER_REF {
         return None;
     }
-    g.coop_party.acting_stats()?.get(&code).copied()
+    g.party.stats.as_ref().or_else(|| g.coop_party.acting_stats())?.get(&code).copied()
 }
 
 /// The permanent modifier of an actor value (ModActorValue, ForceActorValue).
@@ -1566,7 +1567,11 @@ flag!(set_ignore_friendly_hits, get_ignore_friendly_hits, ignore_friendly_hits);
 /// (with the level-to-player flag `level` is a thousandths multiplier of the player's
 /// level, `round(pc_level * level / 1000)`, kept within min and max when given)
 /// [observed 2026-11-25: `w6d7p2_11b_setlevel_pct_and_faction_rank_diff`]. On the player
-/// only the number changes, not the stats [documented: catalogue notes, "alters the
+/// the experience becomes the total for that level, (N − 1)((N − 2)/2 · `iXPBumpBase` +
+/// `iXPBase`) from the settings as they are now (550 at 3, 2500 at 6, 200 going down to
+/// 2; 6500 at 6 with `iXPBase` 1000), and no level-up menu opens; Max Health follows the
+/// level (5 a level, `combat`'s health formula) [observed: observer batch
+/// o37 on #6977]. Skills and other stats stay [documented: catalogue notes, "alters the
 /// level number but no stats"]. On another actor only the level changes too: its
 /// inventory is not rolled again [observed: capture ac1, 2026-10-18: three Stimpaks
 /// given to Easy Pete were still carried after SetLevel 7, and his item count stayed 8
@@ -1583,6 +1588,7 @@ pub fn set_level(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
             return none();
         }
         g.player.level = Some(level);
+        g.player.xp = crate::experience::xp_for_level(g, level);
         g.sync_player_level();
         return none();
     }
@@ -1856,7 +1862,8 @@ fn disposition(g: &mut Game, actor: FormId, target: FormId) -> f64 {
     if let Some(v) = g.extra.get(&actor).and_then(|x| x.dispositions.get(&target)) {
         return *v;
     }
-    let base = g.base_data_def(actor).map_or(0, |d| d.disposition_base) as f64;
+    // Disposition Base is on the Traits tab, so the Traits source supplies it (#7059).
+    let base = g.traits_def(actor).map_or(0, |d| d.disposition_base) as f64;
     let cha = crate::actor_values::capped(crate::actor_values::CHARISMA, actor_value(g, target, crate::actor_values::CHARISMA).unwrap_or(5.0));
     let mult = crate::combat::setting(g, "fDispTargetCharMult", 10.0);
     (base + mult * (cha - 5.0)).clamp(0.0, 100.0).round()

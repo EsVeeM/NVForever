@@ -34,6 +34,7 @@ pub mod combat;
 pub mod compass;
 pub mod compass_strip;
 pub mod clipboard;
+pub mod codemods;
 pub mod console;
 pub mod soft_keyboard;
 pub mod editor;
@@ -47,6 +48,7 @@ pub mod coop_mates;
 pub mod coop_subtitles;
 pub mod coop_social;
 pub mod coop_tables;
+pub mod coop_party;
 pub mod darts_foes;
 pub mod match_lobby;
 pub mod minigames;
@@ -204,6 +206,7 @@ pub mod space;
 pub mod stance;
 pub mod terminal;
 pub mod tiles;
+pub mod book_menu;
 pub mod tutorial_menu;
 pub mod tweaks;
 pub mod ui_pointer;
@@ -576,6 +579,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(terminal::TerminalPlugin)
             .add_plugins((coop_hold::CoopHoldPlugin, coop_downed::CoopDownedPlugin, coop_mates::CoopMatesPlugin, coop_subtitles::CoopSubtitlesPlugin))
             .add_plugins(tutorial_menu::TutorialMenuPlugin)
+            .add_plugins(book_menu::BookMenuPlugin)
             .add_plugins(credits::CreditsPlugin)
             .add_plugins(lockpick::LockpickPlugin)
             .add_plugins(roulette::RoulettePlugin)
@@ -601,7 +605,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(lobby::LobbyPlugin)
             // Co-op's social layer: the interaction wheel, one conversation per NPC, name
             // tags and pings, emotes (nothing runs outside a session but the emote wheel).
-            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, lobby_settings::LobbySettingsPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, coop_party::CoopPartyPlugin, lobby_settings::LobbySettingsPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
             // Co-op matches: darts, pool, Five Finger Fillet (extra games, sessions only).
             .add_plugins((coop_tables::matches::MatchViewsPlugin, minigames::MinigamesPlugin, pool::PoolPlugin, match_lobby::MatchLobbyPlugin, table_spots::TableSpotsPlugin))
 

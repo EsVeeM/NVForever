@@ -142,6 +142,15 @@ them correctly.
   `_p` is judged by its header before it is loaded, so a refused one is never decoded or
   uploaded; one in an archive is judged by its own format once decoded [documented:
   `authored.rs` `orm_refusal`, `header_source`].
+- What the engine does with uncompressed members today, uncompressed 24-bit (`R8G8B8`)
+  among them [documented: nvf-assets `texture.rs` `dds_image_unguarded`, test
+  `uncompressed_24_bit_files_load_in_every_role_at_any_size`; `authored/tests.rs`
+  `uncompressed_24_bit_orm_and_normal_maps_apply_and_a_24_bit_height_map_is_refused`]: an
+  `_orm` in one of the colour layouts is drawn (above), at any size; an `_n` in one loads
+  as a three-channel normal map (X, Y, Z in red, green, blue, as BC7, BC1 and BC3 do) with
+  no warning, though the check refuses it; a `_p` in one is refused with one warning, as
+  the check refuses it. The rows of an uncompressed file are packed tight, whatever its
+  width (docs/spec-notes/dds.md §3).
 - [design] `_p` must be **unsigned**: signed BC4 (`BC4_SNORM`, FourCC `BC4S`) is refused,
   by `fnvtool pbr check` (an error) and by the engine (one warning; the rest of an authored
   set still applies). A height runs from 0 (lowest) to 1 (highest); a signed sample below 0
@@ -857,6 +866,17 @@ reflection); computed on the CPU from what the renderer already lights the room 
   1/128 or its place or radius past 8. Indoors against outdoors, another interior cell,
   another room marker and a new sky dome profile refill at once, without the quarter-second
   wait. A room fill takes 6,144 level-0 texels x the lamps plus the filter.
+- **How a refill shows** [design, #6954]. A refill of the same place (the eye's 64-unit
+  step, the lamps, the box, the light) blends in from what the cube shows over half a
+  second of real time (smoothstep), the blend written each frame; a first fill, a new
+  camera or cube, indoors against outdoors, another interior cell and a new or lost dome
+  profile are shown at once. A view that pairs the cube under Physical lighting keeps it while a
+  refill is written (the texture shows the previous fill until then). Before, each refill
+  was shown in one frame and the pairing dropped for that frame, so authored surfaces'
+  reflections jumped and flashed the sky's specular as the eye moved [observed: the
+  owner's playtest 2026-12-08, a PBR maps pack, DLSS Performance, Physical lighting:
+  shimmer in motion, gone with Reflections on authored materials off; 25 fills in 90 s,
+  17 for the eye's step and 7 for the lamps].
 - **Where the fill runs** [design, owner 2026-11-22, #3238: the maintainer asked for the
   fill off the main thread, since on the main thread it took up to 4.89 ms (9 lamps, Doc
   Mitchell's house) up to four times a second while walking indoors]. The main thread

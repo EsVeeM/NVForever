@@ -1996,6 +1996,27 @@ fn is_weapon_out_answers_for_undrawn_actors() {
     assert_eq!(call(&mut g, 0x1065, Some(ADULT_REF), &[]), 0.0);
 }
 
+/// #7059: GetDisposition starts from the Disposition Base of the actor supplying the
+/// traits (template flag "Traits"), not of the one supplying the base data.
+#[test]
+fn get_disposition_base_follows_the_traits_template() {
+    let cha = fnv_game::actor_values::CHARISMA;
+    // The adult (own base 10) templated on the child (base 35); the child's Charisma 5
+    // adds nothing.
+    for (traits, base_data, want) in [(true, false, 35.0), (false, true, 10.0)] {
+        let mut f = fixture();
+        f.data.actors.get_mut(&FormId(NPC_CHILD)).unwrap().disposition_base = 35;
+        let adult = f.data.actors.get_mut(&FormId(NPC_ADULT)).unwrap();
+        adult.disposition_base = 10;
+        adult.template = Some(FormId(NPC_CHILD));
+        adult.template_traits = traits;
+        adult.template_base = base_data;
+        let mut g = game(&f);
+        call(&mut g, 0x100F, Some(CHILD_REF), &[ArgValue::Enum(cha), n(5.0)]);
+        assert_eq!(call(&mut g, 0x104C, Some(ADULT_REF), &[r(CHILD_REF)]), want, "traits {traits}, base data {base_data}");
+    }
+}
+
 /// The second audit round (docs/design/script-function-coverage.md §4): what the function
 /// probes of 2026-10-17 observed in the original game.
 #[test]
@@ -2554,7 +2575,7 @@ fn kill_challenges_count_the_players_kills() {
 #[test]
 fn forced_reactions_vats_targets_and_water_objects() {
     use fnv_game::anim_state::AnimState;
-    use fnv_game::vats::{VatsShot, MODE_PLAYBACK};
+    use fnv_game::vats::{VatsShot, MODE_PLAYBACK, VATS_ACTION_ATTACK};
     let f = fixture();
     let mut g = game(&f);
     let adult = FormId(ADULT_REF);
@@ -2566,7 +2587,7 @@ fn forced_reactions_vats_targets_and_water_objects() {
     assert_eq!(call(&mut g, 0x1259, Some(ADULT_REF), &[]), 0.0);
     // GetVATSTargetHeight: the leaving shot's height, 0 with none.
     assert_eq!(call(&mut g, 0x10EB, None, &[]), 0.0);
-    g.set_vats(MODE_PLAYBACK, Some(VatsShot { weapon: FormId(WEAP), target: adult, distance: 300.0, condition: None, success: true, height: 42.5 }));
+    g.set_vats(MODE_PLAYBACK, Some(VatsShot { weapon: FormId(WEAP), target: adult, distance: 300.0, condition: None, success: true, height: 42.5, action: VATS_ACTION_ATTACK }));
     assert_eq!(call(&mut g, 0x10EB, None, &[]), 42.5);
     g.set_vats(0, None);
     assert_eq!(call(&mut g, 0x10EB, None, &[]), 0.0);

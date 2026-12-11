@@ -1213,10 +1213,10 @@ struct Resident {
     jumped: bool,
     /// Whether it cannot walk ([`cannot_walk`]), once looked up.
     rooted: Option<bool>,
-    /// It cannot walk and its base has the Flies flag: a perched bird, in nobody's way
-    /// ([`flies`]).
+    /// It cannot walk and it is flagged Flies: a perched bird, in nobody's way
+    /// (`Game::flies`).
     perched: bool,
-    /// Its base is flagged Immobile ([`ACBS_IMMOBILE`]): with a Turning Speed of 0 it
+    /// It is flagged Immobile (`Game::is_immobile`): with a Turning Speed of 0 it
     /// never turns either ([`never_turns`]).
     immobile: bool,
     /// The space its walker was in at the last frame (the space of a door it has just
@@ -1354,18 +1354,6 @@ impl FirstSteps {
 /// to 21 frames past 10° while such fighters turned back at the turn rate (#1162).
 const LOCK_HOLD: f32 = 10.0 * std::f32::consts::PI / 180.0;
 
-/// ACBS flag bits 5, "Flies", and 23, "Immobile" [documented: xEdit wbDefinitionsFNV.pas
-/// CREA ACBS, schema `gameplay.json`].
-const ACBS_FLIES: u32 = 1 << 5;
-const ACBS_IMMOBILE: u32 = 1 << 23;
-
-/// Whether the base form's ACBS flags have `bit`.
-fn acbs_flag(world: &WorldData, base: u32, bit: u32) -> bool {
-    let Some((plugin, r)) = fnv_world::fields::winner(world.lo, base) else { return false };
-    let Ok(f) = fnv_world::fields::Fields::new(r, plugin, world.schema) else { return false };
-    &f.sig == b"CREA" && f.raw(b"ACBS").and_then(|s| s.data.get(..4)).is_some_and(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) & bit != 0)
-}
-
 /// An Immobile creature whose Turning Speed (CREA TNAM, `Game::creature_turning_speed`)
 /// is 0 never turns: a screen, not a turret. In FalloutNV.esm the Immobile creatures
 /// with 0 are MrHouse, MrHouseOFFLINE, YesManMainframe (the penthouse screens) and
@@ -1376,11 +1364,6 @@ fn acbs_flag(world: &WorldData, base: u32, bit: u32) -> bool {
 /// (`creature_pace::creature_turn_rate`).
 fn never_turns(immobile: bool, turning_speed: Option<f32>) -> bool {
     immobile && turning_speed == Some(0.0)
-}
-
-/// Whether the base form's ACBS flags have "Flies".
-fn flies(world: &WorldData, base: u32) -> bool {
-    acbs_flag(world, base, ACBS_FLIES)
 }
 
 /// A creature whose skeleton's folder has no movement animation (no `Forward` or
@@ -2266,21 +2249,21 @@ fn brought_onto_navmesh(game: &mut Game, nav: &NavGraph) {
 impl Core {
     /// Look up who of the listed creatures cannot walk ([`cannot_walk`], or flagged
     /// Immobile), before they are handed to the AI.
-    fn check_rooted(&mut self, world: &WorldData, data: &nvf_assets::GameData, actors: Option<&ActorWorld>) {
-        let mut by_base: HashMap<u32, (bool, bool, bool)> = HashMap::new();
+    fn check_rooted(&mut self, game: &Game, world: &WorldData, data: &nvf_assets::GameData, actors: Option<&ActorWorld>) {
+        let mut by_base: HashMap<u32, bool> = HashMap::new();
         for r in self.list.iter_mut().filter(|r| r.rooted.is_none()) {
             let reference = r.actor.0;
-            let (rooted, perched, immobile) = *by_base.entry(r.base).or_insert_with(|| {
-                // An Immobile creature (the turrets, Mr. House's screens) is held too:
-                // the flag "prevents movement" [documented: GECK wiki Animation Tab].
-                // A leveled template's pick is the first resident's of that base
-                // [hypothesis: the picks of one base share a skeleton family].
-                let immobile = acbs_flag(world, r.base, ACBS_IMMOBILE);
-                let rooted = cannot_walk(world, data, actors, r.base, reference) || immobile;
-                (rooted, rooted && flies(world, r.base), immobile)
-            });
+            // A leveled template's pick is the first resident's of that base
+            // [hypothesis: the picks of one base share a skeleton family].
+            let walkless = *by_base.entry(r.base).or_insert_with(|| cannot_walk(world, data, actors, r.base, reference));
+            // An Immobile creature (the turrets, Mr. House's screens) is held too: the
+            // flag "prevents movement" [documented: GECK wiki Animation Tab]. The two
+            // flags are each resident's own, through its leveled list's pick and its
+            // templates (`Game::is_immobile`, `Game::flies`), not its base record's (#7069).
+            let immobile = game.is_immobile(r.actor);
+            let rooted = walkless || immobile;
             r.rooted = Some(rooted);
-            r.perched = perched;
+            r.perched = rooted && game.flies(r.actor);
             r.immobile = immobile;
         }
     }
@@ -3074,8 +3057,8 @@ impl Core {
     /// The scripts' navmesh switches (EnableNavMesh, DisableNavmesh) and the game's door
     /// locks on the nav graph; actors whose way crossed a navmesh disabled or a door
     /// locked now plan again, and those that set a package aside as out of reach choose
-    /// again when a door was unlocked (`fnv_ai::Ai::apply_navmesh_switches`,
-    /// `apply_door_locks`).
+    /// again when a door was unlocked, a navmesh enabled or an obstacle disabled (#7051)
+    /// (`fnv_ai::Ai::apply_navmesh_switches`, `apply_door_locks`, `apply_obstacles`).
     fn switch_navmeshes(&mut self, game: &mut Game, nav: &mut NavState) {
         use crate::profile::{ai_count, AiCount};
         ai_count(AiCount::NavPolls, 1);
@@ -4525,7 +4508,7 @@ pub fn drive(
                 let _span = info_span!("ai::take_cells").entered();
                 res.core.take_cells(&world, &streamer, staged, game.world.placed);
             }
-            res.core.check_rooted(&world, &models.data, actor_world.as_deref());
+            res.core.check_rooted(game, &world, &models.data, actor_world.as_deref());
             res.core.take_moved(game, all, &nav.graph, None);
             if all {
                 res.core.take_placed_elsewhere(game);
@@ -4556,12 +4539,15 @@ pub fn drive(
                 let _span = info_span!("ai::take_cells").entered();
                 res.core.take_cells(&world, &streamer, staged, sim.refs);
             }
-            res.core.check_rooted(&world, &models.data, actor_world.as_deref());
             let remote = res.remote.as_ref();
             let core = &mut res.core;
             let (phys, blocks) = (phys.as_deref_mut(), blocks.as_deref_mut());
             let (world_ref, streamer_ref) = (&*world, &*streamer);
+            let (assets, actors_ref) = (&models.data, actor_world.as_deref());
             nvf_play::script::with_world(rt, sim, |rt| {
+                // In the played world, where the residents' leveled picks are read at their
+                // level (`Game::is_immobile`, `Game::flies`, #7069).
+                core.check_rooted(&rt.game, world_ref, assets, actors_ref);
                 let mut phys = phys;
                 let span = info_span!("ai::take_moved").entered();
                 core.take_moved(&mut rt.game, all, &nav.graph, phys.as_deref_mut());
@@ -5519,6 +5505,47 @@ pub(crate) mod tests {
         assert!(heading_delta(drawn, want).abs() < 1e-5);
         assert_eq!(agent.walker.heading, want);
         assert_eq!(game.world.peek(actor).unwrap().rot[2], want);
+    }
+
+    /// A fleeing actor runs away from the attacker behind it: no lock on the attacker
+    /// (`npc_combat::runs_off`), so it is drawn at its walker's heading along its way and
+    /// does not strafe (its step is drawn forward, `nav::step_motion`). Locked as a flight
+    /// to cover was before, it was drawn turning to the attacker and strafing: backwards
+    /// [observed in NVForever 2026-12-10, a Freeside thug fleeing to cover].
+    #[test]
+    fn a_fleeing_actor_is_drawn_facing_its_way_not_its_attacker() {
+        use super::{BodyTurn, Clock, Residents};
+        use crate::outfits::tests::{actor_forms, empty_world_data, game, OTHER};
+        use fnv_game::combat_group::{FleeBy, Flight};
+        use fnv_nav::follow::{heading_delta, heading_of};
+
+        let forms = Box::leak(Box::new(actor_forms(vec![])));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut game = game(fnv_sim::World::new(forms, refs, Default::default()));
+        let cell = FormId(0x200);
+        let feet = [0.0; 3];
+        let actor = game.world.place(OTHER, Some(cell), feet, [0.0; 3], 1).unwrap();
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(0.0), rate: 0.0 }, 100.0, true).unwrap();
+        residents.core.add_resident(actor, OTHER.0, false, 1.0, feet, actor.to_string(), false);
+        residents.core.ai.add(&game, actor).unwrap();
+        // Its way runs to -y; the attacker chasing it is behind, at +y.
+        let way = heading_of([0.0, -100.0]);
+        let attacker = [0.0, 400.0, 0.0];
+        residents.core.ai.agents.get_mut(&actor).unwrap().walker.heading = way;
+        let fleeing = Flight { from: FormId(0x4E00_0EC3), from_at: attacker, since: 1.0, spot: Some(([0.0, -1700.0, 0.0], FleeBy::Cover)), arrived: None, forced: false };
+        let lock = (!crate::npc_combat::runs_off(Some(fleeing))).then_some((0x4E00_0EC3, attacker));
+        assert!(lock.is_none(), "fleeing to cover, on its way: no lock on its attacker");
+        let dt = 1.0 / 60.0;
+        let agent = &residents.core.ai.agents[&actor];
+        let resident = &mut residents.core.list[0];
+        resident.aim_heading = None;
+        let heading = resident.drawn_heading(agent, feet, BodyTurn { lock, ..Default::default() }, dt);
+        assert!(heading_delta(heading, way).abs() < 1e-5, "drawn along its way");
+        assert!(resident.aim_heading.is_none(), "not strafing: its run is drawn forward");
+        // The former lock on the attacker: drawn turning to it, strafing.
+        let heading = resident.drawn_heading(agent, feet, BodyTurn { lock: Some((0x4E00_0EC3, attacker)), ..Default::default() }, dt);
+        assert!(resident.aim_heading.is_some());
+        assert!(heading_delta(heading, heading_of([0.0, 400.0])).abs() < heading_delta(way, heading_of([0.0, 400.0])).abs());
     }
 
     #[test]

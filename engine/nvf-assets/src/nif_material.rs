@@ -234,15 +234,27 @@ fn depth_prepass_fragment(descriptor: &mut RenderPipelineDescriptor, shader: Han
     descriptor.fragment = Some(FragmentState { shader, shader_defs, targets, ..default() });
 }
 
-/// Draw both sides of a shape in the shadow maps only ([`NifSurface::shadow_both_sides`]).
+/// Draw both sides of a shape in the shadow maps only: in every shadow map with
+/// `every_map` ([`NifSurface::shadow_both_sides`]), else in the orthographic ones (the
+/// sun's cascades, and the arms' shade light's) alone.
 /// A shadow view's key says its projection (bevy_pbr light.rs
 /// `check_views_lights_need_specialization`: the sun's orthographic, lamps' perspective); a
 /// camera's prepass key says none (prepass/mod.rs `check_prepass_views_need_specialization`),
 /// and its depth has to hold the same faces as the main pass, so it keeps its culling.
-fn shadow_both_sides(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
+///
+/// Every NIF shape is drawn from both sides in the sun's maps (#7153) [design]: a building
+/// shell modelled only from the street, with no back or roof for the sun to meet, was culled
+/// whole when the sun stood behind it, and only its few faces toward the sun cast: Freeside's
+/// stores (`architecture\urban\georgetown\*.nif`, e.g. reference 0x00113508) at 17:40 threw
+/// two bars across the street where their bodies should shade it [observed, 2026-12-10, the
+/// player report's spot; docs/design/graphics-enhanced.md §3.2]. A closed shape casts as before: its
+/// faces toward the sun lie nearer it than those away. Lamps keep their culling (their
+/// maps are many and redrawn often; light shadows have their own cost rules).
+fn shadow_both_sides(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, every_map: bool) {
     let shadow = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
         && mesh_key.intersects(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS);
-    if shadow {
+    let sun = mesh_key & MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS == MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC;
+    if shadow && (every_map || sun) {
         descriptor.primitive.cull_mode = None;
     }
 }
@@ -758,8 +770,8 @@ pub struct NifSurface {
     /// arrays hold filterable textures, and the offsets are Rgba16Float, which is.
     #[texture(53)]
     pub facegen_offset: Option<Handle<Image>>,
-    /// Drawn from both sides in the shadow maps, whatever its culling elsewhere
-    /// ([`shadow_both_sides`]): an actor's head, whose mesh is open at the eyes and the mouth
+    /// Drawn from both sides in every shadow map, lamps' included, whatever its culling
+    /// elsewhere (every shape is in the sun's, [`shadow_both_sides`]): an actor's head, whose mesh is open at the eyes and the mouth
     /// and whose parts behind those openings cast no shadow (#5423). CPU only.
     pub shadow_both_sides: bool,
     /// World units per texture repeat of a landscape material (module notes, "Landscape
@@ -1076,9 +1088,7 @@ impl MaterialExtension for NifSurface {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         nif_prepass(descriptor, key.mesh_key);
-        if key.bind_group_data.shadow_both_sides {
-            shadow_both_sides(descriptor, key.mesh_key);
-        }
+        shadow_both_sides(descriptor, key.mesh_key, key.bind_group_data.shadow_both_sides);
         // HDR output (nvforever hdr.rs): hot light keeps the strength it emits above white.
         if key.bind_group_data.hdr {
             if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -1927,17 +1937,26 @@ mod tests {
     #[test]
     fn both_sides_are_drawn_in_the_shadow_maps_only() {
         use bevy::render::render_resource::Face;
-        let culled = |mut d: RenderPipelineDescriptor, key| {
+        let culled_with = |mut d: RenderPipelineDescriptor, key, every_map| {
             d.primitive.cull_mode = Some(Face::Back);
-            shadow_both_sides(&mut d, key);
+            shadow_both_sides(&mut d, key, every_map);
             d.primitive.cull_mode == Some(Face::Back)
         };
+        let culled = |d, key| culled_with(d, key, true);
         let prepass = MeshPipelineKey::DEPTH_PREPASS;
-        assert!(!culled(prepass_pipeline(1), prepass | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE), "a lamp's map");
-        assert!(!culled(prepass_pipeline(1), prepass | MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC | MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO), "the sun's map");
+        let sun = prepass | MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC | MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO;
+        let lamp = prepass | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE;
+        assert!(!culled(prepass_pipeline(1), lamp), "a lamp's map");
+        assert!(!culled(prepass_pipeline(1), sun), "the sun's map");
         assert!(culled(prepass_pipeline(1), prepass), "the camera's depth prepass");
         assert!(culled(prepass_pipeline(1), prepass | MeshPipelineKey::MOTION_VECTOR_PREPASS), "with motion vectors");
-        assert!(culled(main_pipeline(1, None), prepass | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE), "the main pass");
+        assert!(culled(main_pipeline(1, None), lamp), "the main pass");
+        // Every other shape (#7153): both sides in the sun's maps only; a lamp's map, the
+        // camera's prepass and the main pass (also an orthographic camera's) keep culling.
+        assert!(!culled_with(prepass_pipeline(1), sun, false), "the sun's map, any shape");
+        assert!(culled_with(prepass_pipeline(1), lamp, false), "a lamp's map keeps its culling");
+        assert!(culled_with(prepass_pipeline(1), prepass, false), "the camera's depth prepass keeps its culling");
+        assert!(culled_with(main_pipeline(1, None), prepass | MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC, false), "an orthographic camera's main pass keeps its culling");
         let mut surface = NifSurface::default();
         assert!(!NifSurfaceKey::from(&surface).shadow_both_sides);
         surface.shadow_both_sides = true;
