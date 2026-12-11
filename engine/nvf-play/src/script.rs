@@ -3261,7 +3261,7 @@ pub(crate) fn run_scripts(
                 if let Some(b) = bindings.as_deref() {
                     note.text = crate::lockpick::help::expand_keys(&note.text, b);
                 }
-                info!("on screen: {}", note.text.trim().replace('\n', " / "));
+                info!("on screen: {}{}", note.text.trim().replace('\n', " / "), note.log_tag());
                 if !note.already_queued {
                     rt.game.notify_corner_message(
                         &note.text,

@@ -4216,7 +4216,7 @@ expect = [
 
 [[scenario]]
 name = "player-fire-comment"
-source = "GECK wiki Topics Tab: PLAYERFIREWEAPON is \"used when the player fires their weapon near an actor\"; the package's Fallout behaviour Reaction To Player Actions allows it (fnv-ai social.rs, packages.md §7.7): the player fires the 10mm pistol into the sky beside Easy Pete, who says one of his PLAYERFIREWEAPON lines (\"What in tarnation?\" or \"What in blazes?\")"
+source = "GECK wiki Topics Tab: PLAYERFIREWEAPON is \"used when the player fires their weapon near an actor\"; the package's Fallout behaviour Reaction To Player Actions allows it (fnv-ai social.rs, packages.md §7.7): the player fires the 10mm pistol into the sky beside Easy Pete, who says one of his PLAYERFIREWEAPON lines (two short startled lines)"
 areas = ["ai", "dialogue"]
 paths = ["crates/fnv-ai/src/social.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:200:0:0", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:30", NVF_PLAY_TEST_CONTROL = "4:weapon,9:fire" }
@@ -4269,7 +4269,7 @@ expect = [
 
 [[scenario]]
 name = "observe-combat-comment"
-source = "GECK wiki Misc Tab: ObserveCombat is said by \"actors in 'spectator' mode -- watching a combat but not joining in\"; the package's Fallout behaviour Observe Combat allows it (fnv-ai social.rs, packages.md §7.7): a cazador fights the player (god mode) beside Easy Pete, who says one of his ObserveCombat lines (\"Look at 'em go!\" or \"Get 'em! Yeah!\"); 300 units from the player in the fight, he runs from it (spectators \"run away if they get too close\" [documented: GECK wiki Packages], #960)"
+source = "GECK wiki Misc Tab: ObserveCombat is said by \"actors in 'spectator' mode -- watching a combat but not joining in\"; the package's Fallout behaviour Observe Combat allows it (fnv-ai social.rs, packages.md §7.7): a cazador fights the player (god mode) beside Easy Pete, who says one of his ObserveCombat lines (two short cheers); 300 units from the player in the fight, he runs from it (spectators \"run away if they get too close\" [documented: GECK wiki Packages], #960)"
 areas = ["ai", "dialogue"]
 paths = ["crates/fnv-ai/src/social.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:300:0:0,4:call:player:PlaceAtMe:NVCrCazador:1:600:0,4.5:combat:0xFF000000:player" }
@@ -5032,7 +5032,7 @@ run_seconds = 36
 expect = [
   "wait menu: open as sleep",
   { re = 'sleep: hour', count = 3 },
-  "on screen: You are now Well Rested!",
+  { re = 'on screen: .* \[message 00062747\]$', label = "the Well Rested message (AbilityWellRestedStartMsg)" },
   { re = 'wait summary.*\b1 sleeps told to a bed.s script' },
 ]
 
@@ -6298,7 +6298,7 @@ expect = [
   { text = "pointer: hidden (an idle drives the view)", label = "no mouse pointer while the wake-up drives the view (owner 2026-10-16)" },
   # owner 2026-10-18 (idles.md §3, §10): the mirror is in Doc Mitchell's hand, moved by the idle's track, and handed over once.
   { text = "anim object: 00104C0F VAODocGiveReflectron node ##Dummy01_Reflectron01 follows the idle's track", label = "the mirror follows the give-mirror clip's track" },
-  { re = 'idle: DocMitchellREF plays VCG01DocGiveMirror .* again: not started over \(Speaker\)', label = "the speaker idle of \"How'd I do?\" does not start the hand-over again" },
+  { re = 'idle: DocMitchellREF plays VCG01DocGiveMirror .* again: not started over \(Speaker\)', label = "the speaker idle of his line asking how the mirror went does not start the hand-over again" },
   { re = 'anim object: 00104C0F holds .*nvpropreflectron\.nif', count = 1, label = "the mirror drawn once" },
   # owner 2026-10-16: let go at the start marker after the stand-up, the character rose onto the bed frame (z 7381); the floor is at 7361.
   { re = 'player view: a second after the idle the character stands at \(-?\d+, -?\d+, (?P<n>-?\d+)\)', range = [7355, 7366], label = "on the floor beside the bed after the stand-up, not on the bed frame" },
@@ -6507,16 +6507,16 @@ expect = [
 
 [[scenario]]
 name = "intercom-goodbye-line"
-source = "docs/spec-notes/talking-activators.md §2 (fnv_game::talking_activators): a Goodbye greeting through a talking activator opens a conversation that the line ends [owner statement 2026-10-22]; owner playtest 2026-10-22, Come Fly With Me: Chris Haversam's \"I'm letting you in\" from the REPCONN intercom was never heard, the next try said \"Stop messing around with the intercom\" and the door stayed locked"
-note = "The first activation is the Say Once \"Hey! Over here!\" conversation (left); the second sets the intercom's UsingUpstairsIntercom and Chris (upstairs, in RocketLabTop) says the Goodbye greeting through it in a conversation; its end script unlocks the door beside it, which the third activation then opens. intercom_goodbye.png is the dialogue screen while the line is said"
+source = "docs/spec-notes/talking-activators.md §2 (fnv_game::talking_activators): a Goodbye greeting through a talking activator opens a conversation that the line ends [owner statement 2026-10-22]; owner playtest 2026-10-22, Come Fly With Me: Chris Haversam's Goodbye greeting that lets the player in (INFO 000CD87E), through the REPCONN intercom, was never heard, the next try got his line telling the player off for playing with the intercom, and the door stayed locked"
+note = "The first activation is the Say Once greeting conversation (INFO 000CD87D, left); the second sets the intercom's UsingUpstairsIntercom and Chris (upstairs, in RocketLabTop) says the Goodbye greeting through it in a conversation; its end script unlocks the door beside it, which the third activation then opens. intercom_goodbye.png is the dialogue screen while the line is said"
 areas = ["dialogue"]
 paths = ["crates/fnv-game/src/talking_activators.rs", "crates/fnv-game/src/dialogue.rs", "engine/nvf-play/src/dialogue_look.rs", "engine/nvf-play/src/dialogue.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "000CD684", NVF_PLAY_TEST_TALK = "8:REPCONMidToTopDoorIntercom=leave;24:REPCONMidToTopDoorIntercom;40:0x00082FF9", NVF_PLAY_TEST_SHOTS = "27:intercom_goodbye.png" }
 args = ["--cell", "RocketLabMid", "--play", "--hour", "12"]
 run_seconds = 50
 expect = [
-  { re = 'dialogue: .* says \[GREETING\] .*000CD87D', label = "first: Chris's \"Hey! Over here!\" through the intercom" },
-  { re = 'dialogue: ChrisHaversamREF says \[GREETING\] 0x000CD87E', label = "second: the Goodbye greeting \"I'm letting you in\", said in a conversation" },
+  { re = 'dialogue: .* says \[GREETING\] .*000CD87D', label = "first: Chris's Say Once greeting through the intercom" },
+  { re = 'dialogue: ChrisHaversamREF says \[GREETING\] 0x000CD87E', label = "second: the Goodbye greeting that lets the player in, said in a conversation" },
   { re = 'a Goodbye line: no conversation', count = 0, label = "not said at the player outside the dialogue" },
   { re = 'voice: .*000CD87E .*out of hearing', count = 0, label = "its voice is not out of hearing" },
   { re = 'script: .* ended line .*000CD87E', label = "the line ends, not cut" },
@@ -6702,11 +6702,11 @@ args = ["--cell", "GSHouseInterior03", "--play", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 20
 order = [[
-  'corner message: "You are still dressed as a member of the NCR." for 2 s, icon glow_message_vaultboy_ncr.dds',
-  'corner message: "You are now Well Rested!" for 10 s, icon default',
+  { re = 'corner message: "[^"]+" for 2 s, icon glow_message_vaultboy_ncr\.dds \(\d+ waiting\) \[message 00173898\]$', label = "FactionReminderNCR, its icon and 2 s" },
+  { re = 'corner message: "[^"]+" for 10 s, icon default \(\d+ waiting\) \[message 00062747\]$', label = "AbilityWellRestedStartMsg, no icon and 10 s" },
 ]]
 expect = [
-  { gap = ['corner message: "You are still dressed', 'corner message: "You are now Well Rested!"'], range = [1.68, 2.82], label = "about 2.25 s apart" },
+  { gap = [{ re = 'corner message: .*\[message 00173898\]$' }, { re = 'corner message: .*\[message 00062747\]$' }], range = [1.68, 2.82], label = "about 2.25 s apart" },
 ]
 
 [[scenario]]
@@ -7891,7 +7891,7 @@ expect = [
   "container take all: UIItemTakeAll",
   "inventory item used: NPCHumanUsingStimpak",
   { text = "dialogue menu: [Tab] Goodbye shown at the left of the choices", label = "the Goodbye hint while Chet offers a Goodbye choice (list 5 item 62)" },
-  { text = "wait slider moved: UIMenuPrevNext", known_failing = "main 2026-10-15 (since crime in play, #242, 2026-10-12): the menu aid's Take All from Chet's cash register at 44 s is a theft Chet sees, so he turns on the player and the wait menu at 61 s is refused (You cannot wait when enemies are nearby.), as it should be; the slider is never moved. The slider sound is checked in wait-residents instead" },
+  { text = "wait slider moved: UIMenuPrevNext", known_failing = "main 2026-10-15 (since crime in play, #242, 2026-10-12): the menu aid's Take All from Chet's cash register at 44 s is a theft Chet sees, so he turns on the player and the wait menu at 61 s is refused (the enemies-near line), as it should be; the slider is never moved. The slider sound is checked in wait-residents instead" },
   "settings switch flipped: UIMenuPrevNext",
   { re = 'ui sounds summary:.*\b24 played', known_failing = "claude/smoke-regressions 2026-10-12: 23 played with every step done (the start-up boxes no longer swallow the menu aid's inventory pass); one UIPipBoyScroll short of the 24 of 2026-10-11: since the Pip-Boy ITEMS page (#213) the menu aid's inventory pass lists the Weapons tab, whose first row is the weapon it puts on and is already selected, so no selection move is heard (before: the Vault 13 jumpsuit, further down one list). Not a sound the engine loses. Main 2026-10-15: 20 played, the refused wait menu's three (UIMenuMode, UIMenuPrevNext, UIMenuOK, all heard in wait-residents) on top; see the wait slider line" },
   { re = 'ui sounds summary:.*\b0 sounds not found' },
@@ -8477,7 +8477,7 @@ messages = true  # its checks read message boxes: no --no-messages added (smoke/
 run_seconds = 22
 expect = [
   { re = 'script: trigger 0x0015834D has 1 trigger volume\(s\) in its model', label = "the bear trap's model box is its trigger" },
-  { re = 'script: message .*"You have disarmed the trap\."', label = "the first trap is disarmed" },
+  { re = 'script: message TrapDisarmMsg ', label = "the first trap is disarmed (its disarmed message)" },
   { re = 'xp: \+2 XP from a script', label = "its script's RewardXP gives TrapXPRewardVeryEasy (requirement 0, below iLockLevelMaxEasy; playtest list 7 item 23)" },
   { text = "playgroup: 0x00165495 plays Forward", label = "the disarmed trap springs shut" },
   { text = "script: player entered trigger 0x0015834D", label = "the player steps into the second trap" },
@@ -8488,14 +8488,14 @@ expect = [
 [[scenario]]
 name = "trigger-seconds-passed"
 source = "B-29 spot check 2026-10-24: GetSecondsPassed in an OnTrigger block counts from the previous frame's OnTrigger run when the script has no GameMode (Game::trigger_frame); VMS15's detonator spot (SCPT 0x0014F50D) beeps when its timer is 0 and resets it after 0.5 s, and beeped every frame before"
-note = "Lake Mead: VMS15 started and objective 45 shown at 1-2 s; at 5 s the player is moved onto the Ballast Detonator (one SCRIPT list, so after the objective) (0x0010063C), inside the spot's trigger box: OnTriggerEnter shows 'Loyal's detonator begins to beep.', then OnTrigger plays WPNMineTick (0x00040D4F) about twice a second for the rest of the run (about 15 s: some 30 beeps; every frame was some 1,000)"
+note = "Lake Mead: VMS15 started and objective 45 shown at 1-2 s; at 5 s the player is moved onto the Ballast Detonator (one SCRIPT list, so after the objective) (0x0010063C), inside the spot's trigger box: OnTriggerEnter shows its message, then OnTrigger plays WPNMineTick (0x00040D4F) about twice a second for the rest of the run (about 15 s: some 30 beeps; every frame was some 1,000)"
 areas = ["scripts"]
 paths = ["engine/nvf-play/src/script_trigger.rs", "crates/fnv-game/src/functions/misc.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "1:start:VMS15,2:objective:VMS15:45,5:moveto:player:0x0010063C" }
 args = ["--play", "--world", "WastelandNV", "--pos=75252,58527,1320", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 25
 expect = [
-  { text = "on screen: Loyal's detonator begins to beep.", label = "the player is in the detonator spot with objective 45 shown" },
+  { re = 'on screen: .* \[message 0015897D\]$', label = "the player is in the detonator spot with objective 45 shown (vms15LoyalDetonatorBeep)" },
   { text = "world sounds: a script plays 0x00040D4F", min = 10, max = 60, label = "the beep comes about twice a second, not every frame" },
 ]
 
@@ -8510,7 +8510,7 @@ args = ["--cell", "NiptonHouse8Paranoid", "--play", "--hour", "12", "--no-voice"
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 29
 expect = [
-  { re = 'script: message .*"[^"]*disarm[^"]*"', label = "the second tripwire is disarmed" },
+  { re = 'script: message TrapTripwireDisarmMsg ', label = "the second tripwire is disarmed (its disarmed message)" },
   { re = 'xp: \+2 XP from a script', label = "its script's RewardXP gives TrapXPRewardVeryEasy (requirement 0, below iLockLevelMaxEasy; playtest list 7 item 23)" },
   { text = "script: player entered trigger 0x00139522", label = "the player walks into the armed tripwire" },
   { re = 'script: activate parent 0x00139522 sets off 0x0013951E after 0\.00 s', label = "the tripwire sets off its shotgun" },
@@ -8963,7 +8963,7 @@ order = [[
 [[scenario]]
 name = "terminal-submenu-back"
 source = "[design] #1328 review: Back from a terminal's sub menu lists the parent's own items again, with their lines (MenuView.labels, engine/nvf-play/src/terminal.rs `list`)"
-note = "V21SheldonTerminal (0011E3BF, unlocked) placed as 0011E3C3 in 2EOMichaelAngelo: one item, Sheldon Weintraub's Mail, opening V21SheldonTerminalMail (Messages, Sent Mail) [observed: FalloutNV.esm TERM records]"
+note = "V21SheldonTerminal (0011E3BF, unlocked) placed as 0011E3C3 in 2EOMichaelAngelo: one item, Sheldon Weintraub's Mail, opening V21SheldonTerminalMail (two entries: his inbox and his sent mail) [observed: FalloutNV.esm TERM records]"
 areas = ["terminal"]
 paths = ["crates/fnv-game/src/terminal.rs", "engine/nvf-play/src/terminal*", "engine/nvf-play/src/terminal/**"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TERMINAL = "20:open:0011E3C3,22:item:0,24:back,26:exit" }
@@ -8971,7 +8971,7 @@ args = ["--cell", "2EOMichaelAngelo", "--play", "--no-voice"]
 run_seconds = 30
 expect = [
   { text = "menu of V21SheldonTerminal (1 of 1 items listed): \"Sheldon Weintraub's Mail\"", count = 2, label = "the terminal's own line, when opened and again after Back" },
-  { text = 'menu of V21SheldonTerminalMail (2 of 2 items listed): "Messages", "Sent Mail"', count = 1, label = "the sub menu's lines" },
+  { re = 'menu of V21SheldonTerminalMail \(2 of 2 items listed\): "[^"]+", "[^"]+"$', count = 1, label = "the sub menu's two lines" },
 ]
 order = [[
   'menu of V21SheldonTerminal (1 of 1 items listed)',
@@ -8997,14 +8997,14 @@ order = [["note V21SarahOutMail01", "terminal: note turned to line 16", "termina
 [[scenario]]
 name = "terminal-image-note"
 source = "#6147: a terminal item whose note is an image note (NOTE DATA 2) shows the note's picture (its XNAM texture) on the screen, not its name; a picture that cannot be read leaves the name; Back returns to the list (docs/spec-notes/hacking.md section 6)"
-note = "Placed by the console (neither is placed in FalloutNV.esm): genericMetroProtectronTerminalSubMenu01 (000C0C7F, unlocked) as FF000000, whose 'View/Download Metro Map' opens MetroMapNote01 (000C0C7E, Image, XNAM Architecture\\Urban\\MetroMap.dds, in Fallout - Textures.bsa); LOBESecurityTerminal (0005C6C7, unlocked) as FF000001, whose Security System Login, then 'Saved Feed Still: 8:14am', opens LOBsecurityPhoto01 (0005C6DE, Image, XNAM Clutter\\LOBEcam01.dds, in no archive of the game) [observed: FalloutNV.esm TERM and NOTE records, fnvtool bsa list, 2026-12-07]"
+note = "Placed by the console (neither is placed in FalloutNV.esm): genericMetroProtectronTerminalSubMenu01 (000C0C7F, unlocked) as FF000000, whose map entry opens MetroMapNote01 (000C0C7E, Image, XNAM Architecture\\Urban\\MetroMap.dds, in Fallout - Textures.bsa); LOBESecurityTerminal (0005C6C7, unlocked) as FF000001, whose Security System Login, then 'Saved Feed Still: 8:14am', opens LOBsecurityPhoto01 (0005C6DE, Image, XNAM Clutter\\LOBEcam01.dds, in no archive of the game) [observed: FalloutNV.esm TERM and NOTE records, fnvtool bsa list, 2026-12-07]"
 areas = ["terminal"]
 paths = ["engine/nvf-play/src/terminal*", "engine/nvf-play/src/terminal/**"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "8:player.placeatme 000C0C7F 1;8.3:player.placeatme 0005C6C7 1;8.6:close", NVF_PLAY_TEST_TERMINAL = "20:open:FF000000,22:item:0,25:back,27:exit,30:open:FF000001,32:item:0,34:item:2,36:back,38:exit", NVF_PLAY_TEST_SHOTS = "24:terminal-image-note.png" }
 args = ["--cell", "2EOMichaelAngelo", "--play", "--no-voice"]
 run_seconds = 42
 expect = [
-  { re = 'terminal: chose "View/Download Metro Map" of genericMetroProtectronTerminalSubMenu01: result .*, note MetroMapNote01', label = "the map is chosen and opens its image note" },
+  { re = 'terminal: chose "[^"]+" of genericMetroProtectronTerminalSubMenu01: result .*, note MetroMapNote01', label = "the map entry is chosen and opens its image note" },
   { re = 'terminal: note MetroMapNote01 shows its picture textures\\architecture\\urban\\metromap.dds', count = 1, label = "the screen shows the note's picture" },
   { re = 'terminal: note LOBsecurityPhoto01: its picture textures\\clutter\\lobecam01.dds could not be read; its name is shown', count = 1, label = "a picture the game lacks leaves the note's name" },
 ]
@@ -9095,8 +9095,8 @@ forbid = [{ re = 'activate 0x000D702[EF] .*destroyed or prevented' }]
 
 [[scenario]]
 name = "terminal-from-message-box"
-source = "#2459: EastPumpStationTerminal's script (SCPT 0x000E8FA3) shows EastPumpStationTermMsg on activation and its GameMode block answers the button \"Activate the terminal.\" (2) with a bare Activate. An answered box closes after that frame's scripts (ScriptState::answer, Runtime::finish_answer), the player is back in the world in the next frame (hold_player), and only there does the GameMode block read the button: the terminal's screen opens. A box closed before the frame's scripts instead lets the block run while the box still holds PlayState::Menu, and the request is dropped (the quest pilot's own answer did that, #2365)"
-note = "East Pump Station (interior 1EEastPumpStation 000E8F6F), the terminal REFR 000FAA48 (base EastPumpStationTerminal 000E8FA2, not locked) [observed: FalloutNV.esm, fnvtool world refs / script decompile]. Activated at 6 s by the script aid, as the player's own activation; at 8 s the real key 2 picks the second button drawn (script_hud.rs menu_keys, the path of a click too): the record's button 2, since \"Repair the network connection.\" is hidden below Science 50; the terminal left at 12 s. Used by the quest Hard Luck Blues (VES34Vault)"
+source = "#2459: EastPumpStationTerminal's script (SCPT 0x000E8FA3) shows EastPumpStationTermMsg on activation and its GameMode block answers button 2 (the one that turns the terminal on) with a bare Activate. An answered box closes after that frame's scripts (ScriptState::answer, Runtime::finish_answer), the player is back in the world in the next frame (hold_player), and only there does the GameMode block read the button: the terminal's screen opens. A box closed before the frame's scripts instead lets the block run while the box still holds PlayState::Menu, and the request is dropped (the quest pilot's own answer did that, #2365)"
+note = "East Pump Station (interior 1EEastPumpStation 000E8F6F), the terminal REFR 000FAA48 (base EastPumpStationTerminal 000E8FA2, not locked) [observed: FalloutNV.esm, fnvtool world refs / script decompile]. Activated at 6 s by the script aid, as the player's own activation; at 8 s the real key 2 picks the second button drawn (script_hud.rs menu_keys, the path of a click too): the record's button 2, since button 1 (the repair) is hidden below Science 50; the terminal left at 12 s. Used by the quest Hard Luck Blues (VES34Vault)"
 areas = ["terminal", "scripts"]
 paths = ["engine/nvf-play/src/terminal.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/script_events.rs", "engine/nvf-play/src/script_hud.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "6:activate:0x000FAA48", NVF_PLAY_TEST_KEYS = "8:2", NVF_PLAY_TEST_TERMINAL = "12:exit" }
@@ -9104,7 +9104,7 @@ args = ["--play", "--cell", "1EEastPumpStation", "--no-voice", "--no-messages"]
 run_seconds = 18
 order = [[
   { re = 'script: message EastPumpStationTermMsg .*buttons', label = "the terminal's script shows its box" },
-  { re = 'script: menu \d+ \(message EastPumpStationTermMsg\) answered \(button 2\)', label = "\"Activate the terminal.\" answered" },
+  { re = 'script: menu \d+ \(message EastPumpStationTermMsg\) answered \(button 2\)', label = "button 2, the terminal turned on, answered" },
   { text = "script: terminal 000FAA48 opens (a script's Activate)", label = "the script's Activate, once the box has closed" },
   { text = "terminal: open 0x000FAA48 EastPumpStationTerminal: its menu", label = "the terminal's screen opens" },
   { text = "terminal: closed (Esc)", label = "and is left" },
@@ -9113,7 +9113,7 @@ forbid = [{ text = "terminal: request for 000FAA48 ignored", label = "the reques
 
 [[scenario]]
 name = "rhonda-repaired"
-source = "#2925: the Broken Mr. Handy's script (SCPT 0x000E9483) shows BMRhondaBrokenMsg on activation; its GameMode block takes button 1 (\"[Science] Check the robot's circuitry.\"), shows BMRhondaFixMsg (MESG 0x000E9551, no buttons: the box shows OK) and, once GetButtonPressed reads 0 for that OK, resurrects the robot (ResurrectActor, SetActorFullName, MoveTo, health 500) and sets repairedstate to 1. Before the fix a box without buttons had no Game::message_box, so the OK answered nothing and GetButtonPressed read -1 for good: the robot stayed dead on its table"
+source = "#2925: the Broken Mr. Handy's script (SCPT 0x000E9483) shows BMRhondaBrokenMsg on activation; its GameMode block takes button 1 (the Science check of the robot), shows BMRhondaFixMsg (MESG 0x000E9551, no buttons: the box shows OK) and, once GetButtonPressed reads 0 for that OK, resurrects the robot (ResurrectActor, SetActorFullName, MoveTo, health 500) and sets repairedstate to 1. Before the fix a box without buttons had no Game::message_box, so the OK answered nothing and GetButtonPressed read -1 for good: the robot stayed dead on its table"
 note = "Black Mountain treasure room (interior BlackMountainTreasure), REFR 0x000E84A4 (BMRhonda, \"Broken Mr. Handy\", a dead actor) [observed: the player's events file in #2925; FalloutNV.esm records as the issue gives them]. Science set to 60 at 3 s (the box with the Science button, 0x000E9557); script boxes close themselves after 1 s (NVF_PLAY_TEST_SCRIPT_MENUS), so the start-up boxes of a new game with messages on (the four pre-order packs' and the add-ons' load messages, ten boxes from about 5 s) are gone by about 16 s; activated at 20 s by the script aid, as the player's own activation; button 1 at 20.6 s, frames later and before the 1 s close: with 15 s and 15.1 s both steps came in one frame (frames were 0.26 s apart on a loaded machine, 2026-11-17) and the box's answer was logged before its message line, which is logged from the frame's events after the tick. The second box is closed by that auto-close, which answers it through ScriptState::answer(None), the path of the player's OK. At 25 s the console (on the world aids' clock, which delay_late_aids does not move) reads GetDead and the robot's script variables"
 areas = ["scripts"]
 paths = ["crates/fnv-game/src/functions/misc.rs", "engine/nvf-play/src/script.rs"]
@@ -9124,7 +9124,7 @@ run_seconds = 28
 order = [[
   { re = 'script: message BMRhondaBroken\w* .*buttons', label = "the robot's script shows its first box" },
   { re = 'script: menu \d+ \(message BMRhondaBroken\w*\) answered \(button 1\)', label = "[Science] Check the robot's circuitry." },
-  { re = 'script: message BMRhondaFixMsg ', label = "the box without buttons: \"the robot jumps to life\"" },
+  { re = 'script: message BMRhondaFixMsg ', label = "the box without buttons: the robot fixed" },
   { re = 'script: menu \d+ \(message BMRhondaFixMsg\) answered \(OK\)', label = "its OK" },
   { re = 'console: GetDead on .+ >> 0\.00', label = "the robot is alive (GetDead 0; it stayed 1 before #2925)" },
   { re = 'console: +(?i:repairedstate) = 1$', label = "its script's repairedstate is 1: the chain after button 0 ran" },
@@ -9144,7 +9144,7 @@ expect = [
   { re = 'test aid: screenshot .*hacking\.png', label = "the hacking frame is saved for the glass and block comparison" },
   "the password, access granted",
   { text = "xp: +30 XP from a hacked terminal", label = "the Easy terminal's iXPRewardHackComputerEasy (experience.md §2)" },
-  'menu of DefaultUnlockTermDESK1Easy (1 of 1 items listed): "Disengage Lock"',
+  { re = 'menu of DefaultUnlockTermDESK1Easy \(1 of 1 items listed\): "[^"]+"$', label = "its one entry, the unlock" },
   "result script",
   "terminal summary: 1 opened (0 refused), 1 hacking games (1 hacked, 0 locked out)",
   { text = "terminal view: the monitor drawn (", label = "the monitor model around the screen (owner 2026-10-16)" },
@@ -9270,7 +9270,7 @@ run_seconds = 36
 order = [[
   'lockpick: 0x00105229 Safe refused (Lockpick 30): on screen: "You need a Lockpick skill of 50 to pick this lock."',
   "lockpick: open 0x00105229 Safe: Average lock (Lockpick 55, 3 bobby pins)",
-  'lockpick: help message 0x0000017C "Lockpicking" shown (first use): "WSAD: Apply torque with the screwdriver"',
+  { re = 'lockpick: help message 0x0000017C "Lockpicking" shown \(first use\): "[^"]+"$', label = "the help message's first line logged" },
   "lockpick view: the lock drawn",
   "lockpick: help message closed",
   "lockpick: the bobby pin broke, 2 left",
@@ -9408,7 +9408,7 @@ args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hou
 run_seconds = 40
 order = [[
   "fast travel: over-encumbered, but Has Fast Travel Always (Long Haul) lets the player travel",
-  'fast travel: asks "Travel to Primm?" (0x000CDF46)',
+  { re = 'fast travel: asks "[^"]+" \(0x000CDF46\)', label = "travel to Primm's marker asked" },
   { re = 'fast travel: to Primm \(0x000CDF46\): arrive at its linked reference', label = "and goes" },
 ]]
 forbid = [{ re = 'fast travel: to Primm .* refused \(Encumbered\)', label = "refused for the load" }]
@@ -10823,7 +10823,7 @@ args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12", "--no-m
 run_seconds = 35
 order = [[
   "--no-messages: message boxes without a choice close at once; scripts' never open",
-  "message box shown: Classic Pack items added to inventory.",
+  { re = 'message box shown: .*\[message 00174777, buttons \[\]\]$', label = "the Classic Pack's items-added box (PreorderMessageInventoryClassic), no buttons" },
   "--no-messages: answered message box",
 ]]
 expect = [
@@ -12137,7 +12137,7 @@ messages = true  # its checks read message boxes: no --no-messages added (smoke/
 run_seconds = 12
 order = [[
   { re = 'script: message GSChemistrySetMsg .* \(hidden by their conditions: \[1, 2\]\)' },
-  { re = 'message box shown: .* \["Leave it alone\."\]$' },
+  { re = 'message box shown: .* \["[^"]+"\] \[message 00105237, buttons \[0\]\]$', label = "GSChemistrySetMsg drawn with its first button only" },
   { re = 'script: message GSBrokenSMGMsg .* \(hidden by their conditions: \[1\]\)' },
 ]]
 
@@ -12215,7 +12215,7 @@ expect = [
 [[scenario]]
 name = "cc-explorers-halt"
 kind = "tool"
-source = "issue #2548: at Cottonwood Cove three of the four Legion explorers force-greeted with the generic \"Move along.\" (0x00175608): the Halt line 0x0013AC97 names the AAM explorer as fixed speaker (ANAM) and was refused to the others, although its condition is the faction all four are in. A condition on the speaker naming a group now decides (docs/spec-notes/dialogue.md §4)"
+source = "issue #2548: at Cottonwood Cove three of the four Legion explorers force-greeted with the generic dismissal line (0x00175608): the Halt line 0x0013AC97 names the AAM explorer as fixed speaker (ANAM) and was refused to the others, although its condition is the faction all four are in. A condition on the speaker naming a group now decides (docs/spec-notes/dialogue.md §4)"
 note = "each command is a headless new game talking to one explorer (NVCCExplorer2REF 0x00138A92, 3 0x00138A91, 4 0x00138A93); each prints its trace on one line. The Mark of Caesar choice (Topic001) is not offered: the new-game player has no Mark"
 areas = ["dialogue"]
 paths = ["crates/fnv-game/src/dialogue.rs"]
@@ -12230,7 +12230,7 @@ expect = [
   { json = "events.?kind=line_started.speaker", equals = "0x00138A91", count = 1, label = "Explorer 3 (AM) speaks" },
   { json = "events.?kind=line_started.speaker", equals = "0x00138A93", count = 1, label = "Explorer 4 (CM) speaks" },
   { json = "events.?kind=choices_offered.choices.*.topic_edid", equals = "VFreeformCottonwoodCoveNVCCLegionaryGuardAAMExplorerTopic000", count = 3, label = "each offers the Halt line's choices (the Speech check among them)" },
-  { json = "events.?kind=line_started.info", equals = "0x00175608", count = 0, label = "none says the generic \"Move along.\"" },
+  { json = "events.?kind=line_started.info", equals = "0x00175608", count = 0, label = "none says the generic dismissal line 0x00175608" },
 ]
 
 [[scenario]]
@@ -12468,7 +12468,7 @@ expect = [
 [[scenario]]
 name = "wait-enemies-near"
 source = "playtest list 5 item 44 (2026-10-16): the Wait menu refused with a hostile actor near shows its line as a top-left corner message (docs/spec-notes/corner-messages.md §5, wait-menu.md)"
-note = "the Very Aggressive geckos 0x00157B3D and 0x00157B3E at creature-names' spot; god mode so that they do not kill the player before the Wait key at 10 s; 30 s because the start-up tutorial corner message (\"To enter VATS, V.\", 15 s) is shown first and the refusal waits behind it"
+note = "the Very Aggressive geckos 0x00157B3D and 0x00157B3E at creature-names' spot; god mode so that they do not kill the player before the Wait key at 10 s; 30 s because the start-up tutorial corner message (the VATS hint, 15 s) is shown first and the refusal waits behind it"
 areas = ["wait", "corner-messages", "hud"]
 paths = ["engine/nvf-play/src/wait.rs", "engine/nvf-play/src/wait/**", "engine/nvf-play/src/corner_messages.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_FACE = "5:00157B3D", NVF_PLAY_TEST_WAIT = "10:open" }
@@ -12476,7 +12476,7 @@ args = ["--play", "--pos=-69100,-17219,9000", "--hour", "12", "--no-voice", "--n
 run_seconds = 30
 order = [[
   { re = 'wait menu: refused \(wait\): .* is hostile and within', label = "the wait refused: a hostile actor near" },
-  { text = 'corner message: "You cannot wait when enemies are nearby."', label = "the refusal as a top-left corner message (list 5 item 44)" },
+  { re = 'corner message: "[^"]+" for .*\[setting sNoWaitHostilActorsNear\]$', label = "the refusal as a top-left corner message (list 5 item 44), sNoWaitHostilActorsNear's line" },
 ]]
 
 [[scenario]]
@@ -15031,7 +15031,7 @@ order = [["pipboy mod: 10mm Pistol +", "combat: Weap10mmPistol shoots its silenc
 
 [[scenario]]
 name = "item-stacks"
-source = "owner 2026-10-15: the two 9mm stacks on the Goodsprings gas station counter hold 20 rounds each (AMMO Clip Rounds, GECK wiki Ammo; fnv-sim Item::placed_count); a stack of more than 5 asks \"How many?\" (menu::model::Quantity) and a dropped stack is one reference holding the count"
+source = "owner 2026-10-15: the two 9mm stacks on the Goodsprings gas station counter hold 20 rounds each (AMMO Clip Rounds, GECK wiki Ammo; fnv-sim Item::placed_count); a stack of more than 5 asks for the quantity (menu::model::Quantity) and a dropped stack is one reference holding the count"
 areas = ["menu", "items"]
 paths = ["crates/fnv-sim/src/forms.rs", "engine/nvf-play/src/menu.rs", "engine/nvf-play/src/menu/**", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/dropped*", "engine/nvf-play/src/pipboy.rs", "engine/nvf-play/src/console.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GIVE = "0008ED03:20", NVF_PLAY_TEST_CONSOLE = "18:prid 0010ABA6;18.5:prid 0010ABA7;19:close", NVF_PLAY_TEST_DROP = "21:0008ED03:7" }
@@ -18429,7 +18429,7 @@ order = [[
 expect = [
   { re = 'knockout: Sunny Smiles \S+ knocked out \(essential\)', label = "Sunny is knocked out as an essential actor" },
   { re = 'knockout: Sunny Smiles \S+ stays down: a fight goes on near it', label = "she stays down while Ringo fights" },
-  { re = 'corner message: "Sunny Smiles is unconscious\.?"', label = "the corner says she is unconscious" },
+  { re = 'corner message: "Sunny Smiles [^"]+" .*\[setting sNoTalkUnConscious\]$', label = "the corner says she is unconscious (her name, then sNoTalkUnConscious)" },
   { re = 'knockout: [0-9A-F]{8} falls \(ragdoll\)', label = "she drops as a ragdoll" },
   { re = 'knockout: Sunny Smiles \S+ gets up', label = "she gets up again" },
   { re = 'knockout: [0-9A-F]{8} gets up face (up|down) \([\d.]+ s clip\)', label = "with the get-up clip of her side" },
@@ -18716,7 +18716,7 @@ expect = [
   { re = 'knockout: [0-9A-F]{8} falls \(ragdoll\)', label = "he drops as a ragdoll, as a corpse does" },
   { re = 'knockout: [0-9A-F]{8} gets up face (up|down) \([\d.]+ s clip\)', label = "he plays the get-up clip of his side" },
   { re = 'knockout: [0-9A-F]{8} is up: it may move again \(moved (?P<n>[\d.]+) units while getting up\)', range = [0.0, 1.0], label = "he does not move until his get-up clip is over" },
-  { re = 'corner message: ".* is unconscious', count = 0, label = "no corner message for a fatigue knockout" },
+  { re = 'corner message: .*\[setting sNoTalkUnConscious\]$', count = 0, label = "no corner message for a fatigue knockout" },
   { re = 'knockout: Easy Pete \S+ gets up \(fatigue knockout over\)', label = "he gets up after his 30 s" },
   { re = 'combat: Easy Pete \S+ killed', count = 0, label = "he is not killed" },
 ]
@@ -18923,9 +18923,9 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "6:call:-:Sh
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 45
 order = [[
-  { re = 'fast travel: to Primm \(0x000CDF46\) refused \(Script\); the box says "Fast travel is currently unavailable from this location\."', label = "refused while a script blocks it (sNoFastTravelScriptBlock, FalloutNV.esm's text)" },
+  { re = 'fast travel: to Primm \(0x000CDF46\) refused \(Script\); the box says "[^"]+"', label = "refused while a script blocks it" },
   'fast travel: answered "OK"',
-  'fast travel: asks "Travel to Primm?" (0x000CDF46)',
+  { re = 'fast travel: asks "[^"]+" \(0x000CDF46\)', label = "travel to Primm's marker asked" },
   'fast travel: answered "Yes"',
   { re = 'fast travel: to Primm \(0x000CDF46\): arrive at its linked reference 0x00169225', label = "the destination is the marker's linked reference" },
   "pipboy: down",
@@ -18933,6 +18933,9 @@ order = [[
   { re = 'travel: memory before it: process private (\d+ MB|unknown), system commit (\d+ of \d+ MB|unknown), RAM (\d+ of \d+ MB free|unknown)', label = "the memory before the travel is in the log, its figures or 'unknown' where the platform has none (#5687)" },
   { re = 'travel to worldspace 000DA726 \(WastelandNV\): feet \(-564\d\d, -531\d\d', label = "the player stands at Primm's arrival marker" },
 ]]
+expect = [
+  { text = 'the box says "Fast travel is blocked here for now."', count = 0, label = "the refusal in sNoFastTravelScriptBlock's words, FalloutNV.esm's, not NVForever's stand-in" },
+]
 
 [[scenario]]
 name = "fast-travel-enemies-near"
@@ -18979,7 +18982,7 @@ order = [[
   { re = 'fast travel: to Primm \(0x000CDF46\) refused \(Place\)', label = "refused: an interior" },
   'fast travel: answered "OK"',
   { text = "script: test aid calls GetPCCanFastTravel = Num(1.0)", label = "the inverted cell allows it" },
-  'fast travel: asks "Travel to Primm?" (0x000CDF46)',
+  { re = 'fast travel: asks "[^"]+" \(0x000CDF46\)', label = "travel to Primm's marker asked" },
   'fast travel: answered "No"',
 ]]
 
@@ -20330,7 +20333,7 @@ expect = [
   { gap = ["knockout: Easy Pete … knocked down (pushed)", "knockout: Easy Pete … gets up (pushed knockout over)"], range = [2.0, 3.2], label = "he lies about 2.4 s (the original's 2.38 s)" },
   { re = 'knockout: [0-9A-F]{8} is up: it may move again', label = "his get-up clip ends" },
   { re = 'knockout: Easy Pete \S+ knocked out', count = 0, label = "a knockdown is no knock-out" },
-  { re = 'corner message: ".* is unconscious', count = 0, label = "no corner message for a knockdown" },
+  { re = 'corner message: .*\[setting sNoTalkUnConscious\]$', count = 0, label = "no corner message for a knockdown" },
 ]
 
 [[scenario]]
@@ -20534,7 +20537,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 22
 expect = [
-  { re = 'message box shown: You lack the specialized training needed to move in Power Armor', label = "the game's refusal message" },
+  { re = 'message box shown: .*\[message 00058FEF, buttons ', label = "the game's refusal message (PowerArmorMessage)" },
   { re = 'GetEquipped.*>> 0\.00', label = "not worn without the training" },
   { re = 'GetEquipped.*>> 1\.00', label = "worn with the training" },
 ]
@@ -29675,7 +29678,7 @@ manual = "on a failure, the chain's notes say what each step stands for; the sta
 [[scenario]]
 name = "intercom-trigger-activate"
 source = "issue #906 (docs/spec-notes/talking-activators.md §2): the REPCONN intercom's trigger (SCPT 0x000CD04E, OnTriggerEnter player) sets Chris as the intercom's talking actor and runs `<intercom>.Activate player`; the player is the activator, the default action is Talk, and the conversation opens through the intercom with no hand activation [observed: fnvtool script decompile FalloutNV.esm]"
-note = "The player stands by the intercom 0x000CD67C (RocketLabMid) and is put in its trigger 0x000CD051 at 8 s; Chris's Say Once greeting \"Hey! Over here!\" (INFO 000CD87D) is said through the intercom"
+note = "The player stands by the intercom 0x000CD67C (RocketLabMid) and is put in its trigger 0x000CD051 at 8 s; Chris's Say Once greeting (INFO 000CD87D) is said through the intercom"
 areas = ["dialogue", "scripts", "activation"]
 paths = ["crates/fnv-game/src/talking_activators.rs", "engine/nvf-play/src/script_trigger.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "000CD67C", NVF_PLAY_TEST_SCRIPT = "8:walk:0x000CD051" }
@@ -29683,7 +29686,7 @@ args = ["--cell", "RocketLabMid", "--play", "--hour", "12", "--no-voice", "--no-
 run_seconds = 24
 expect = [
   { re = 'script: \S+ activated by .*"result":"talk"', label = "the trigger's script has the player activate the intercom: Talk" },
-  { re = 'dialogue: .* says \[GREETING\] .*000CD87D', label = "Chris's \"Hey! Over here!\" through the intercom, in a conversation" },
+  { re = 'dialogue: .* says \[GREETING\] .*000CD87D', label = "Chris's Say Once greeting through the intercom, in a conversation" },
   { re = 'dialogue look: the view turns to .*\(the talking activator itself\)', label = "the view turns to the intercom" },
 ]
 
@@ -29971,18 +29974,18 @@ args = ["--cell", "GSHouseInterior03", "--play", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 45
 order = [[
-  'tiles: Messages text "You are still dressed as a member of the NCR."',
-  'tiles: Messages text "You are now Well Rested!"',
+  { re = 'tiles: Messages text "[^"]+" \[message 00173898\]$', label = "FactionReminderNCR" },
+  { re = 'tiles: Messages text "[^"]+" \[message 00062747\]$', label = "AbilityWellRestedStartMsg" },
 ]]
 expect = [
   { re = 'tiles: HUDMainMenu drawn from tiles \(\d+ file tiles, [1-9]\d* code tiles\); hand-built HUD hidden\s*$', label = "the messages, quest notices and subtitles are no longer kept hand-built" },
-  "corner message: \"You are now Well Rested!\" for 10 s, icon default",
+  { re = 'corner message: "[^"]+" for 10 s, icon default \(\d+ waiting\) \[message 00062747\]$', label = "AbilityWellRestedStartMsg, no icon and 10 s" },
   "tiles: QuestReminder banner Quest added: BACK IN THE SADDLE",
   { re = 'tiles: QuestReminder 1 objectives: (?!COMPLETED: )[^|]+', label = "VCG02's objective 3, open" },
   { re = 'tiles: QuestReminder 2 objectives: COMPLETED: [^|]+ \| (?!COMPLETED: )[^|]+', label = "objective 3 completed over objective 5" },
   { re = 'script: print "tiles notices 130 2 470 400"', label = "the copies at the original's observed paths: the text *:1 at x 130 depth 2, the bracket *:0 470 wide, the subtitle text at x 400" },
 ]
-manual = "tiles_hud_notices_banner.png: \"Quest added\" over BACK IN THE SADDLE at the left, \"You are now Well Rested!\" beside its icon and bracket at the top left, drawn once (no hand-built copy under them); tiles_hud_notices_objectives.png: the two objectives with a filled and an open square, the message still at the top left; compare with quest-messages' and corner-messages' frames"
+manual = "tiles_hud_notices_banner.png: \"Quest added\" over BACK IN THE SADDLE at the left, the Well Rested message beside its icon and bracket at the top left, drawn once (no hand-built copy under them); tiles_hud_notices_objectives.png: the two objectives with a filled and an open square, the message still at the top left; compare with quest-messages' and corner-messages' frames"
 
 [[scenario]]
 name = "tiles-hud-discovered"
@@ -30267,7 +30270,7 @@ order = [[
 
 [[scenario]]
 name = "tiles-quantity"
-source = "[design] ui-tile-tree.md §6.2 step 3 (T15a, docs/handoff/ui-tile-tree-tasks.md): with [UI] TileMenus=QuantityMenu the \"How many?\" prompt over the Pip-Boy is drawn from the game's QuantityMenu tiles (Game::ui_prompt builds it; the model writes the meter's user0 and user2, the file works out the tiled fill and the amount), the hand-built prompt is not spawned, and pointer clicks on the decrease arrow and on OK drop one fewer than the stack"
+source = "[design] ui-tile-tree.md §6.2 step 3 (T15a, docs/handoff/ui-tile-tree-tasks.md): with [UI] TileMenus=QuantityMenu the quantity prompt over the Pip-Boy is drawn from the game's QuantityMenu tiles (Game::ui_prompt builds it; the model writes the meter's user0 and user2, the file works out the tiled fill and the amount), the hand-built prompt is not spawned, and pointer clicks on the decrease arrow and on OK drop one fewer than the stack"
 note = "the drop aid asks at 21 s for the 20 rounds given (the prompt opens at the whole stack, and `ask` holds it open until answered); the shot at 23 s; at 1280 x 800 the decrease arrow stands at 550-567 x 452-487 and OK ends at x 1085, y 492-543 (QM_Background centred by screen(), QM_MainRect 22, 42 in; quantity_menu.xml)"
 areas = ["ui", "menu", "items"]
 paths = [
@@ -35086,7 +35089,7 @@ expect = [
 
 [[scenario]]
 name = "tiles-items-quantity"
-source = "[design] pipboy.md section 5.2.1, ui-tile-tree.md: with the ITEMS page drawn from its tiles the \"How many?\" prompt is drawn from QuantityMenu's, on the window, with no switch of its own; the page takes nothing under it"
+source = "[design] pipboy.md section 5.2.1, ui-tile-tree.md: with the ITEMS page drawn from its tiles the quantity prompt is drawn from QuantityMenu's, on the window, with no switch of its own; the page takes nothing under it"
 note = "nine Stimpaks are given; the drop aid opens the Pip-Boy at 25 s, turns to the Aid tab and asks; a click on a row of the page at 27.5 s acts on nothing; the prompt's A answers."
 areas = ["ui", "menus", "pipboy"]
 paths = ["engine/nvf-play/src/tiles/inventory_menu.rs", "engine/nvf-play/src/tiles/menus.rs", "engine/nvf-play/src/tiles/input.rs", "engine/nvf-play/src/menu.rs", "engine/nvf-play/src/menu/**"]
@@ -35629,7 +35632,7 @@ expect = [
   { re = 'pipboy map: custom marker placed at \(-?\d+, -?\d+\) in 0x[0-9A-F]{8}', count = 1, label = "Yes places the marker" },
   { re = 'pipboy data: question box over the tiles \(3 answers\)', min = 1, label = "the question with a marker placed, over the tiles" },
   { text = "pipboy map: custom marker removed", count = 1, label = "the second answer removes it" },
-  { re = 'fast travel: asks "Travel to Primm\?" \(0x000CDF46\)', count = 1, label = "fast travel asks" },
+  { re = 'fast travel: asks "[^"]+" \(0x000CDF46\)', count = 1, label = "fast travel asks" },
   { text = 'fast travel: answered "No"', count = 1, label = "and is cancelled" },
   { re = 'fast travel: to Primm .*arrive', count = 0, label = "no travel" },
   { text = "MapMenu drawn by hand", count = 0, label = "no fallback was warned of (one shorter than three passes is not: the frame count below shows those)" },
@@ -36641,7 +36644,7 @@ order = [[
   { re = 'target 0x00153FCE  \(Activate\)', label = "the nameless panel under the crosshair" },
   { re = 'reticle: prompt "Activate" on ""', label = "its prompt is the XATO, with no name" },
   { re = 'activate 0x00153FCE  \(Activate\): its script.s OnActivate ran', label = "E runs the panel's script" },
-  { text = 'message box shown: This control box is connected to the main computer banks at Hoover Dam. ["Leave it alone.", "Install the override chip."]', label = "the box offers to install the override chip" },
+  { re = 'message box shown: .* \["[^"]+", "[^"]+"\] \[message 001554E2, buttons \[0, 1\]\]$', label = "the box offers to install the override chip (VHDControlOverrideMsg, both buttons)" },
 ]]
 
 [[scenario]]
@@ -37974,7 +37977,7 @@ order = [["dialogue: conversation with VHDIntakeTowerCenturionREF started", "dia
 [[scenario]]
 name = "ghost-courier-once"
 kind = "tool"
-source = "issue #5120: Ranger Ghost said \"You a Courier?\" twice in her first greeting. Her GREETING line 0x0015E605 says it as response 2, and its follow-up 0x0015E608 (her choices and end script) has that one response again; a follow-up's first responses that repeat its leader's word for word are passed over (Game::speak_from, repeated_responses)"
+source = "issue #5120: Ranger Ghost asked the same question twice in her first greeting. Her GREETING line 0x0015E605 says it as response 2, and its follow-up 0x0015E608 (her choices and end script) has that one response again; a follow-up's first responses that repeat its leader's word for word are passed over (Game::speak_from, repeated_responses)"
 note = "a headless new game talks to vMORangerGhostREF at once: the map marker of Nipton is not seen yet, so 0x0015E605 greets"
 areas = ["dialogue"]
 paths = ["crates/fnv-game/src/dialogue.rs"]
