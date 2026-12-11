@@ -861,8 +861,9 @@ impl Game<'_> {
         crate::functions::base_of(self, r).is_some_and(|b| self.base_is_ghost(b, r))
     }
 
-    /// Whether `base` (of the reference `r`) is flagged Is Ghost, through the definition
-    /// supplying its base data. For callers that know the base while the game's world
+    /// Whether `base` (of the reference `r`) is flagged Is Ghost on its own record, or
+    /// its leveled list's pick's, not an actor template's Base Data
+    /// (`GameData::own_flags_source_at_with`, actor-flags.md §3, #6518). For callers that know the base while the game's world
     /// does not hold the reference (the engine, outside `with_world`).
     pub fn base_is_ghost(&self, base: FormId, r: FormId) -> bool {
         // Only creatures carry the flag: an NPC base skips the template walk (detection
@@ -870,7 +871,7 @@ impl Game<'_> {
         if self.data.actors.get(&base).is_some_and(|d| &d.sig == b"NPC_") {
             return false;
         }
-        self.template_source(base, r, |d| d.template_base)
+        self.own_flags_source(base, r)
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::IS_GHOST, |d| d.is_ghost))
     }
 
@@ -983,6 +984,27 @@ impl Game<'_> {
         })
     }
 
+    /// Why `actor` fights `other`, for the `hostility:` log line: [`Game::hostility_text`],
+    /// and when no rule of [`Game::hostility`] makes it hostile (so something else put it
+    /// in the fight: an ally's alarm, an order it kept, a rule that has since lapsed) a
+    /// line that says so, with its Aggression and the alarms it holds, so a fight nobody
+    /// can explain is still in the log [design, #6205].
+    pub fn combat_reason(&mut self, actor: FormId, other: FormId) -> String {
+        if let Some(text) = self.hostility_text(actor, other) {
+            return text;
+        }
+        let aggression = self.aggression_kept(actor);
+        let name = |g: &Game, r: FormId| if r == FormId::PLAYER_REF { "the player".to_string() } else { g.data.name(r) };
+        let mut held: Vec<String> = self
+            .awareness
+            .get(actor)
+            .map(|a| a.alarms.iter().map(|x| format!("{} ({})", name(self, x.owner), x.cause.describe())).collect())
+            .unwrap_or_default();
+        held.sort();
+        let held = if held.is_empty() { "none".to_string() } else { held.join(", ") };
+        format!("no rule makes it hostile to {} (Aggression {aggression}; no grudge, no StartCombat, no crime): it took the fight up some other way; alarms it holds: {held}", name(self, other))
+    }
+
     /// Whether `r` is a fixture that never fights: a creature flagged Immobile whose AI
     /// data (Aggression Unaggressive, Assistance Helps Nobody) never starts or joins a
     /// fight and that carries no weapon. It cannot move, turn to a foe or hurt one, so
@@ -1001,11 +1023,7 @@ impl Game<'_> {
     /// ghost while sealed (its script's SetGhost 1) and House's body killable once the
     /// terminal unseals it (owner ruling 2026-11-13).
     pub fn is_fixture(&self, r: FormId) -> bool {
-        if r == FormId::PLAYER_REF
-            || !self
-                .base_data_source(r)
-                .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::IMMOBILE, |d| d.immobile))
-        {
+        if !self.is_immobile(r) {
             return false;
         }
         let calm = self.def_following(r, |d| d.template_ai).is_some_and(|d| d.aggression == Some(0) && d.assistance == Some(0));
@@ -1946,6 +1964,10 @@ impl Game<'_> {
 /// npc-behaviour-compare.md §16.4, two allied GoodspringsFaction settlers stayed at
 /// IsInCombat 0]. Kept in the script wrapper so non-script callers (`ForceCombatTarget`,
 /// Find/Ambush packages) are not blocked.
+///
+/// Also ignored when the caller and the target are in different spaces (one indoors and
+/// the other outdoors, or in two different interiors): an order that cannot reach its
+/// target through a load door does nothing (#6937, [`crosses_spaces`]).
 pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let mut target = a.form(0)?;
@@ -1957,8 +1979,30 @@ pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     if !g.is_frenzied(r) && !g.is_frenzied(target) && matches!(faction_relation(g, r, g.as_player(target)), 2 | 3) {
         return none();
     }
+    if crosses_spaces(g, r, target) {
+        return none();
+    }
     g.start_combat(r, target);
     none()
+}
+
+/// Whether a script's StartCombat from `actor` on `target` crosses spaces
+/// ([`Game::space_of`]: the worldspace outdoors, the cell indoors), so that it does nothing.
+/// Both must have a cell; a cell-less headless actor shares every space.
+///
+/// [documented: GECK wiki StartCombat, local export: a target the caller cannot see
+/// is searched for, and the search "will abort … if the target is too far away", the
+/// caller going back to non-hostile]. [hypothesis] A target behind a load door is past
+/// that reach at once, so the order has no lasting effect. The original was not watched
+/// doing this: observer check 6937-tabitha-booth-startcombat-across-spaces.
+/// BMDJBoothEntryScript (FalloutNV.esm SCPT 0x000EC069) has Tabitha start
+/// combat with the player, with no check of the quest. After the peaceful ending Tabitha walks off
+/// outdoors behind Rhonda. A player entering the booth upstairs in the broadcast
+/// building made her hostile from outside, and she came back to attack [observed: player
+/// report R-7H8PVR5G]. While she is still in the building, the order starts the fight as
+/// before.
+pub(crate) fn crosses_spaces(g: &Game, actor: FormId, target: FormId) -> bool {
+    matches!((g.space_of(actor), g.space_of(target)), (Some(a), Some(b)) if a != b)
 }
 
 /// `actor.StopCombat` ([`Game::stop_combat`]).

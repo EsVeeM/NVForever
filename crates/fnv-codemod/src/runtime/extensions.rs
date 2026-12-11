@@ -26,6 +26,13 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn visual_config(&self) -> Self {
+        Self {
+            values: self.values.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn from_package(package: &Package, ini: &str) -> anyhow::Result<Self> {
         if !package.manifest.permissions.contains("config") {
             return Ok(Self::default());
@@ -57,7 +64,7 @@ impl Data {
     }
 
     fn config_value(&self, key: &str) -> wasmtime::Result<Option<&ConfigValue>> {
-        self.permit("config").map_err(trap)?;
+        self.check_permission("config").map_err(trap)?;
         Ok(self.extensions.values.get(key))
     }
 }
@@ -250,18 +257,23 @@ impl Host {
         vfs: Option<&fnv_vfs::Vfs>,
         game: &mut Game<'_>,
     ) -> anyhow::Result<()> {
+        self.purge_faulted_boxes(Some(game));
         let ini = crate::config::overrides(home);
         self.load_impl(
             &package.manifest,
             &package.read_bytes(vfs)?,
             Some(game),
             State::from_package(package, &ini)?,
+            false,
             |engine| super::TICKERS.acquire(engine),
-        )
+        )?;
+        self.config_home = Some(home.to_owned());
+        Ok(())
     }
 
     /// Refreshes effective settings in load order and notifies guests in key order.
     pub fn reload_config(&mut self, home: &Path, mut game: Option<&mut Game<'_>>) {
+        self.purge_faulted_boxes(game.as_deref_mut());
         let ini = crate::config::overrides(home);
         for index in 0..self.mods.len() {
             let module = &mut self.mods[index];
@@ -277,6 +289,16 @@ impl Host {
                 }
             }
             state.values = values;
+            if !changed.is_empty() {
+                if let Some(visual) = module.visual.lock().unwrap().as_mut() {
+                    visual
+                        .store
+                        .data_mut()
+                        .extensions
+                        .values
+                        .clone_from(&state.values);
+                }
+            }
             if tier.on_config.is_some() {
                 for key in changed {
                     if self

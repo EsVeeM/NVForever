@@ -113,7 +113,7 @@ pub const CONDITION_INTERVAL: f64 = 1.0;
 /// SPEL `HeadCrippleEffect` 0x00067572, type Ability, effect Reduced Perception 4 with
 /// the condition GetActorValue PerceptionCondition <= 0; no RACE or NPC_ lists it;
 /// hypothesis: the engine gives it to the actors, as the game's help text says the
-/// head's crippling "applies to you as well as to your enemies"]. Not the player: the
+/// head's crippling affects the player and enemies alike]. Not the player: the
 /// masters' `GenericScript` (SCPT 0x00032DF1) casts `PlayerConcussed` on the player
 /// whenever the player lacks its Concussion effect, and that spell carries the same
 /// Perception −4 under the same condition, so the player's comes from the data
@@ -352,6 +352,52 @@ impl Game<'_> {
             self.dispel(r, None, |e| e.source == spell && e.worn.is_none());
         }
         self.sync_base_spells(r);
+    }
+
+    /// The abilities [`Game::give_abilities`] gave `r` from its record and race (its
+    /// leveled pick's, when it stands for one); none before they are given, and none for
+    /// the player.
+    pub(crate) fn given_pick_abilities(&self, r: FormId) -> Vec<FormId> {
+        let Some(e) = self.extra.get(&r).filter(|e| e.abilities_given && r != FormId::PLAYER_REF) else { return Vec::new() };
+        let mut out = self.record_abilities(r);
+        out.extend(self.race_abilities(e.ability_race));
+        out
+    }
+
+    /// ResurrectActor rolled `r`'s leveled pick again (`crate::resurrect`, #7044): `old`
+    /// ([`Game::given_pick_abilities`] before the roll) that the new pick's record and race
+    /// do not give leave its spell list and their effects end; the new pick's that the old
+    /// one did not give join it (their effects follow in [`Game::sync_abilities`]). An
+    /// ability both picks give stays as it was, removed or dispelled. The spell list keeps
+    /// no mark of where an entry came from, so a script's AddSpell of an ability the old
+    /// pick also gave goes with it, as with a race change in [`Game::give_abilities`];
+    /// any other spell a script added stays.
+    pub(crate) fn regive_pick_abilities(&mut self, r: FormId, old: &[FormId]) {
+        if r == FormId::PLAYER_REF || !self.extra.get(&r).is_some_and(|e| e.abilities_given) {
+            return;
+        }
+        let race = self.ability_race(r);
+        let mut new = self.record_abilities(r);
+        new.extend(self.race_abilities(race));
+        let gone: Vec<FormId> = old.iter().copied().filter(|s| !new.contains(s)).collect();
+        let added: Vec<FormId> = new.into_iter().filter(|s| !old.contains(s)).collect();
+        let e = self.extra.entry(r).or_default();
+        e.ability_race = race;
+        if gone.is_empty() && added.is_empty() {
+            return;
+        }
+        e.spells.retain(|s| !gone.contains(s));
+        e.dispelled.retain(|s| !gone.contains(s));
+        for &spell in &added {
+            if !e.spells.contains(&spell) {
+                e.spells.push(spell);
+            }
+        }
+        let names = |l: &[FormId]| l.iter().map(|&s| self.data.name(s)).collect::<Vec<_>>().join(", ");
+        tracing::info!("resurrect: {r}: its new pick's abilities [{}] replace the old pick's [{}]", names(added.as_slice()), names(gone.as_slice()));
+        for spell in gone {
+            self.dispel(r, None, |e| e.source == spell && e.worn.is_none());
+        }
     }
 
     /// What `r`'s active abilities add to actor value `code`, together.

@@ -266,7 +266,7 @@ use nvf_play::script::{with_world, ByHand, ScriptState};
 use nvf_play::sim::SimState;
 use nvf_play::{Location, PlaySet, PlayState, Travel};
 use serde_json::{json, Map, Value as Json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const REPORT_FORMAT: &str = "fnv.pilot.report/1";
 /// A path longer than this is cut to its last [`WALK_TAIL`] units.
@@ -405,6 +405,8 @@ pub const FIGHT_NEAREST: f32 = 120.0;
 pub const THREAT_RANGE: f32 = 2500.0;
 pub const DEFEND_SECS: f64 = 60.0;
 
+pub mod batch;
+
 pub struct PilotPlugin {
     /// A co-op guest's pilot that follows the host's player instead of playing chains
     /// (`--pilot-follow`, [`follow_host`]).
@@ -457,19 +459,31 @@ impl Plugin for PilotPlugin {
                     info!("pilot: the first chain begins at step {from} (--pilot-from)");
                     pilot.i = from;
                 }
-                if let Some(path) = &self.known {
-                    match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Json>(&t).map_err(|e| e.to_string())) {
-                        Ok(Json::Array(list)) => pilot.known = list,
-                        Ok(_) => error!("pilot: {}: expected a list of known differences", path.display()),
-                        Err(e) => error!("pilot: {}: {e}", path.display()),
-                    }
-                }
-                app.insert_resource(pilot).add_systems(Update, (drive.in_set(PlaySet::Input).after(nvf_play::control::read_controls).before(nvf_play::control::enforce_locks), held, close_engine_menus, out_of_time, story_log)).add_systems(Last, report_on_exit);
+                pilot.known = read_known(self.known.as_deref());
+                install(app, pilot);
+                app.add_systems(Update, story_log);
             }
             Ok(_) => error!("pilot: no chain"),
             Err(e) => error!("pilot: {e}"),
         }
     }
+}
+
+fn install(app: &mut App, pilot: Pilot) {
+    app.insert_resource(pilot)
+        .add_systems(Update, (drive.in_set(PlaySet::Input).after(nvf_play::control::read_controls).before(nvf_play::control::enforce_locks), held, close_engine_menus, out_of_time))
+        .add_systems(Last, report_on_exit);
+}
+
+fn read_known(path: Option<&Path>) -> Vec<Json> {
+    if let Some(path) = path {
+        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Json>(&t).map_err(|e| e.to_string())) {
+            Ok(Json::Array(list)) => return list,
+            Ok(_) => error!("pilot: {}: expected a list of known differences", path.display()),
+            Err(e) => error!("pilot: {}: {e}", path.display()),
+        }
+    }
+    Vec::new()
 }
 
 /// One chain to play.
@@ -574,7 +588,7 @@ enum Errand {
     Search(FormId),
     /// Take an item from a holder, or where it lies (`from` is then the item's own
     /// reference).
-    Take { from: FormId, item: FormId, count: i32, lying: bool },
+    Take { from: FormId, item: FormId, collection: bool, lying: bool },
     /// Use the entry of a terminal that works a locked door.
     Terminal { reference: FormId, base: FormId, item: usize, door: u32 },
     /// Switch off a speaker whose noise sets the player's collar counting down: Dead
@@ -594,6 +608,8 @@ struct Walk {
     target: Option<FormId>,
     radius: f32,
     follower: Option<Follower>,
+    /// Live SayInfo destination already retried after an out-of-radius arrival.
+    arrival_retry: Option<Place>,
     /// Since when the door at the end of the leg, or the one in the way, is waited for.
     door_since: Option<f64>,
     opening_door: Option<OpeningDoorWait>,
@@ -712,6 +728,14 @@ enum Phase {
     /// coming out to take the player to Pearl), or come near enough to walk to. Until
     /// `until`; `why` is what the walk said.
     Await { target: FormId, until: f64, why: String, tries: u8 },
+    /// A completed approach to a SayInfo speaker, waiting for fresh movement or speech.
+    SayInfoWait {
+        speaker: FormId,
+        observed: Place,
+        from: Place,
+        probe: Option<(f64, u8)>,
+        why: Option<String>,
+    },
     /// A `hit` step the player makes: walks within range of the object, aims and fires the
     /// step's weapon until a shot runs its hit script.
     Shoot(Shoot, Walk),
@@ -754,6 +778,9 @@ struct Pilot {
     chain: String,
     chains_done: usize,
     campaign: bool,
+    /// A batch has one independent pilot per save load.
+    batch: bool,
+    engine_menu_since: Option<f64>,
     /// Since when a message box nobody waits for has been up.
     box_since: Option<f64>,
     /// A button of that box was picked and waits to be read.
@@ -831,8 +858,10 @@ struct Pilot {
     woke: u8,
     /// Attackers the player could not kill: left alone for the rest of the chain.
     given_up: Vec<FormId>,
-    /// How many of an `add_item`'s item the player had when the step began.
-    mark_items: i32,
+    /// Items from the chain's initial inventory and items already credited to a step.
+    collection_stock: CollectionStock,
+    /// How many units the current collection step still needs.
+    collection_left: i32,
     /// For a `say_info` kept company: how many lines had been begun when the chain (in
     /// a campaign, the first chain) began, and since when the speaker has stood where it stands.
     mark: u64,
@@ -851,6 +880,7 @@ struct Pilot {
     pkg_was_in: Option<Space>,
     scene_left: Option<Space>,
     still: (f64, [f32; 3]),
+    say_info_retried: bool,
     /// An attacker being fought before the step goes on, since when, and when the
     /// attackers are looked for next.
     defend: Option<(Fight, Walk)>,
@@ -914,6 +944,8 @@ impl Pilot {
             chain: String::new(),
             chains_done: 0,
             campaign,
+            batch: false,
+            engine_menu_since: None,
             box_since: None,
             box_picked: false,
             terminal_at: 0.0,
@@ -953,7 +985,8 @@ impl Pilot {
             known_seen: Vec::new(),
             woke: 0,
             given_up: Vec::new(),
-            mark_items: 0,
+            collection_stock: CollectionStock::default(),
+            collection_left: 0,
             mark: 0,
             completed_mark: 0,
             step_lines: 0,
@@ -962,6 +995,7 @@ impl Pilot {
             pkg_was_in: None,
             scene_left: None,
             still: (0.0, [0.0; 3]),
+            say_info_retried: false,
             defend: None,
             defend_from: 0.0,
             threat_check: 0.0,
@@ -1019,6 +1053,23 @@ impl Pilot {
         self.findings.push(json!({"kind": kind, "chain": self.chain, "step": self.i, "op": self.ops.get(self.i), "text": text}));
     }
 
+    fn write_report(&self, softlocks: u32) -> Result<(), String> {
+        let Some(out) = &self.out else { return Ok(()) };
+        let result = (|| {
+            let body = serde_json::to_vec_pretty(&self.report(softlocks)).map_err(|e| e.to_string())?;
+            if self.batch {
+                batch::publish(out, &body)
+            } else {
+                std::fs::write(out, body)
+            }.map_err(|e| e.to_string())
+        })();
+        match &result {
+            Ok(()) => info!("pilot: report written to {}", out.display()),
+            Err(e) => error!("pilot: report {}: {e}", out.display()),
+        }
+        result
+    }
+
     /// The walk's own "unreachable" finding for this step taken back: the step that walked
     /// deals with it another way (a shot from afar, a kill the headless way said as its own).
     fn take_back_unreachable(&mut self) {
@@ -1073,6 +1124,24 @@ impl Pilot {
         self.retalk = None;
         self.trigger_rewalks = 0;
         self.near_since = None;
+    }
+
+    /// Seed `collection_stock` from the player's current inventory after given-state setup.
+    fn init_collection_stock(&mut self, world: &mut fnv_sim::World) {
+        let inventory = world.inventory_mut(FormId::PLAYER_REF).ok();
+        self.collection_stock = inventory.map_or_else(CollectionStock::default, |inv| CollectionStock::new(inv.iter()));
+    }
+
+    /// Lower credited counts whenever the player's inventory shrinks (e.g. handover or drop).
+    fn reconcile_collection_stock(&mut self, world: &fnv_sim::World) {
+        let inventory = world.peek(FormId::PLAYER_REF).and_then(|state| state.inventory.as_ref());
+        self.collection_stock.reconcile(inventory);
+    }
+
+    /// Credit newly acquired units and return the current step's remaining count.
+    fn claim_collection(&mut self, item: FormId, have: i32) -> i32 {
+        self.collection_left -= self.collection_stock.claim(item, have, self.collection_left);
+        self.collection_left
     }
 
     /// A step, or a fallback, done as the headless run does it: counted.
@@ -1755,10 +1824,26 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
 }
 
 fn walk_with_foe(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>) -> Walked {
-    walk_to_arrival(p, w, h, foe, false)
+    walk_inner(p, w, h, foe, None, false)
+}
+
+/// An explicit arrival place uses three-dimensional distance to the live target.
+fn walk_with_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, arrival: Option<Place>) -> Walked {
+    walk_inner(p, w, h, None, arrival, false)
 }
 
 fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>, switch: bool) -> Walked {
+    walk_inner(p, w, h, foe, None, switch)
+}
+
+fn walk_inner(
+    p: &mut Pilot,
+    w: &mut Walk,
+    h: &mut Hands,
+    foe: Option<FormId>,
+    arrival: Option<Place>,
+    switch: bool,
+) -> Walked {
     let feet = h.feet();
     let here = h.here();
     let hostile_target = w.target.filter(|&target| h.game(|g| scene_foe(g, target)) == Some(true));
@@ -1962,16 +2047,24 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormI
             w.follower = None;
         }
     }
-    let arrived = if switch {
-        // The navmesh goal may be snapped. The switch itself must be within reach.
-        w.target.is_some_and(|r| {
-            h.game(|g| where_is(g, r)).flatten()
-                .is_some_and(|(_, pos)| switch_in_reach(h, r, pos))
-        })
-    } else {
-        hdist(feet, w.goal.pos) <= w.radius && (feet[2] - w.goal.pos[2]).abs() < 160.0
+    let arrived = match arrival {
+        Some(place) => !say_info_moved(here, place, w.radius),
+        None if switch => {
+            // The navmesh goal may be snapped. The switch itself must be within reach.
+            here.space == w.goal.space
+                && w.target.is_some_and(|r| {
+                    h.game(|g| where_is(g, r))
+                        .flatten()
+                        .is_some_and(|(_, pos)| switch_in_reach(h, r, pos))
+                })
+        }
+        None => {
+            here.space == w.goal.space
+                && hdist(feet, w.goal.pos) <= w.radius
+                && (feet[2] - w.goal.pos[2]).abs() < 160.0
+        }
     };
-    if here.space == w.goal.space && arrived {
+    if arrived {
         return Walked::There;
     }
     let Some(nav) = h.nav else {
@@ -2311,7 +2404,18 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormI
         w.opening_door = None;
     }
     match steer {
-        Steer::Arrived => return Walked::There,
+        Steer::Arrived => {
+            // The follower can finish at an old or snapped endpoint. An explicit
+            // arrival must get a fresh path to the live place before it is consumed.
+            if let Some(place) = arrival.filter(|&place| {
+                w.arrival_retry.is_none_or(|retry| say_info_moved(retry, place, 16.0))
+            }) {
+                *w = walk_to(place, w.target, w.radius, p.now, feet);
+                w.arrival_retry = Some(place);
+                return Walked::Going;
+            }
+            return Walked::There;
+        }
         Steer::OffPath => {
             w.follower = None;
             w.replans += 1;
@@ -2764,7 +2868,7 @@ mod talk_lookahead_tests {
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
-    Walk { rejected_snap: None, goal, target, radius, follower: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+    Walk { rejected_snap: None, goal, target, radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
 
 #[cfg(test)]
@@ -3466,7 +3570,7 @@ fn fetch_key(p: &mut Pilot, poked: &mut Vec<(u32, u32)>, errand: &mut Option<(Er
         Some((from, cell, pos, lying)) => {
             let space = cell.and_then(|c| crate::nav::space_of_cell(world, c.0)).unwrap_or(space_of(h.location));
             info!("pilot: step {}: door {door:08X} wants {name} ({key:08X}): the player goes for it", p.i);
-            *errand = Some((Errand::Take { from, item: FormId(key), count: 1, lying }, Place { space, pos }));
+            *errand = Some((Errand::Take { from, item: FormId(key), collection: false, lying }, Place { space, pos }));
             true
         }
         None => {
@@ -5891,6 +5995,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             let paused_speech = status == Some(SayInfoStatus::WorldSpeech { paused: true });
             // A queued line can still be heard through an enabled talking activator.
             if matches!(p.phase, Phase::Begin) && !paused_speech {
+                p.say_info_retried = false;
                 if h.game(|g| say_info_speaker_disabled(g, speaker)) == Some(true) {
                     p.finding("line_not_said", format!("{speaker} is disabled. The headless fallback supplies {info}."));
                     p.headless("say_info (speaker disabled)");
@@ -5973,31 +6078,74 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 }
             }
             let mut phase = std::mem::replace(&mut p.phase, Phase::Begin);
-            if let Phase::Walk(w) = &mut phase {
-                let walked = walk(p, w, h);
-                if let Walked::No(why) = walked {
-                    return Some(Some(why));
+            let live = h.place_of(speaker).ok();
+            if let (Phase::SayInfoWait { speaker, observed, from, probe, .. }, Some((speaker_ref, observed_now))) = (&mut phase, live) {
+                let moved = *speaker != speaker_ref || say_info_moved(*observed, observed_now, 16.0)
+                    || say_info_moved(*from, h.here(), NEAR_TARGET);
+                let opened = if let Some((_, left)) = probe.filter(|(at, _)| !moved && !talking && p.now >= *at) {
+                    *probe = (left > 1).then(|| (p.now + SAY_INFO_PROBE_SECS, left - 1));
+                    say_info_route(h, observed_now)
+                } else {
+                    false
+                };
+                if moved || opened {
+                    p.say_info_retried |= opened;
+                    phase = Phase::Walk(walk_to(observed_now, Some(speaker_ref), NEAR_TARGET, p.now, h.feet()));
+                    p.still = (p.now, observed_now.pos);
                 }
-                let there = matches!(walked, Walked::There | Walked::Put);
-                let at = w.goal.pos;
-                if hdist(at, p.still.1) > 16.0 || talking || !there {
-                    p.still = (p.now, at);
-                } else if p.part == 0 && p.now - p.still.0 > STILL_SECS {
-                    p.part = 1;
+            }
+            let (target, at, beside) = match &mut phase {
+                Phase::Walk(w) => {
+                    let arrival = live.map_or(w.goal, |(_, place)| place);
+                    let walked = walk_with_arrival(p, w, h, Some(arrival));
                     let target = w.target.expect("walks to the speaker");
-                    let activated = h.activate(target);
-                    let r = h.finish_talk(activated);
-                    p.say_info_opened = match r.as_ref() {
-                        Some(Ok(ByHand::Woken(request))) => Some(SayInfoConversation::Waking(*request)),
-                        Some(Ok(ByHand::Talk(Some(serial)))) => Some(SayInfoConversation::Opened(*serial)),
-                        _ => None,
-                    };
-                    info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
+                    let observed = h.place_of(speaker).ok().or(live).map_or(Place { space: w.goal.space, pos: p.still.1 }, |(_, place)| place);
+                    let from = h.here();
+                    let far = say_info_moved(from, observed, NEAR_TARGET);
+                    // Dialogue can end a walk even when the player still has ground to cover.
+                    // Keep the approach until the distant conversation is over.
+                    let paused = matches!(walked, Walked::There) && talking && far;
+                    if paused {
+                        w.seen = (p.now, from.pos);
+                    }
+                    let there = matches!(walked, Walked::There | Walked::Put) && !paused;
+                    let mut why = if let Walked::No(why) = walked { Some(why) } else { None };
+                    if there || why.is_some() {
+                        let probe = (!p.say_info_retried && far
+                            && h.nav.is_some() && !say_info_route(h, observed))
+                            .then_some((p.now + SAY_INFO_PROBE_SECS, SAY_INFO_PROBES));
+                        if let Some(why) = why.take_if(|_| probe.is_none()) {
+                            return Some(Some(why));
+                        }
+                        phase = Phase::SayInfoWait { speaker: target, observed, from, probe, why };
+                    }
+                    (target, observed.pos, false)
                 }
-                // A walk that ended is begun again: the speaker may go on.
-                if there {
-                    w.follower = None;
+                Phase::SayInfoWait { speaker, observed, from, probe, why } => {
+                    if talking && !saying && h.game(|g| g.dialogue.as_ref().is_some_and(|c| c.through.unwrap_or(c.actor) != *speaker)) == Some(true) {
+                        leave_talk(p, h, TalkExit::Leave);
+                    }
+                    if let Some(why) = why.take_if(|_| probe.is_none()) {
+                        return Some(Some(why));
+                    }
+                    let beside = why.is_none() && !say_info_moved(*from, *observed, NEAR_TARGET)
+                        && live.is_some_and(|(_, place)| !say_info_moved(h.here(), place, NEAR_TARGET));
+                    (*speaker, live.map_or(observed.pos, |(_, place)| place.pos), beside)
                 }
+                _ => unreachable!("SayInfo approaches or waits for its speaker"),
+            };
+            if hdist(at, p.still.1) > 16.0 || talking || !beside {
+                p.still = (p.now, at);
+            } else if p.part == 0 && p.now - p.still.0 >= STILL_SECS {
+                p.part = 1;
+                let activated = h.activate(target);
+                let r = h.finish_talk(activated);
+                p.say_info_opened = match r.as_ref() {
+                    Some(Ok(ByHand::Woken(request))) => Some(SayInfoConversation::Waking(*request)),
+                    Some(Ok(ByHand::Talk(Some(serial)))) => Some(SayInfoConversation::Opened(*serial)),
+                    _ => None,
+                };
+                info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
             }
             p.phase = phase;
             None
@@ -6119,12 +6267,10 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             });
             let Some(Some((it, have, found))) = state else { return Some(Some(format!("{item}: no such item"))) };
             if p.part == 0 {
-                // What the player had when the step began decides when it has enough.
-                p.mark_items = have;
+                p.collection_left = (*count).max(0);
                 p.part = 1;
             }
-            let remaining = add_item_shortfall(p.mark_items, have, *count);
-            if remaining == 0 || (p.part == 1 && have >= *count && find_item_none(&found)) {
+            if p.claim_collection(it, have) == 0 {
                 info!("pilot: step {}: the player carries {have} {item}", p.i);
                 return Some(None);
             }
@@ -6132,7 +6278,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 Some((from, cell, pos, lying)) if p.part == 1 => {
                     let space = cell.and_then(|c| crate::nav::space_of_cell(world, c.0)).unwrap_or(space_of(h.location));
                     info!("pilot: step {}: {item} is to be found: the player goes for it", p.i);
-                    p.errand = Some((Errand::Take { from, item: it, count: *count, lying }, walk_to(Place { space, pos }, None, NEAR_TARGET, p.now, feet), p.now, 0));
+                    p.errand = Some((Errand::Take { from, item: it, collection: true, lying }, walk_to(Place { space, pos }, None, NEAR_TARGET, p.now, feet), p.now, 0));
                     p.part = 2;
                     None
                 }
@@ -6146,9 +6292,16 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     if matches!(&p.errand, Some((Errand::Take { item: i, .. }, ..)) if *i == it) {
                         p.errand = None;
                     }
-                    let fallback = Action::AddItem { to: to.clone(), item: item.clone(), count: remaining };
                     let mut applier = std::mem::take(&mut p.applier);
-                    let r = h.game(|g| runner::apply_now(g, &mut applier, &fallback));
+                    let grant = Action::AddItem { to: to.clone(), item: item.clone(), count: p.collection_left };
+                    let r = h.game(|g| {
+                        let result = runner::apply_now(g, &mut applier, &grant);
+                        if result.is_ok() {
+                            let have = g.world.item_count(FormId::PLAYER_REF, it).unwrap_or(0);
+                            p.claim_collection(it, have);
+                        }
+                        result
+                    });
                     p.applier = applier;
                     Some(r.and_then(|r| r.err()))
                 }
@@ -6479,10 +6632,15 @@ fn worth_taking(g: &Game, body: FormId) -> Vec<(FormId, i32)> {
 
 /// Transfer a stack taken by an errand and run its item script before
 /// `Runtime::player_action` snapshots the player's inventory.
-fn take_from_inventory(g: &mut Game, from: FormId, item: FormId, count: i32) -> i32 {
+///
+/// When `per_unit_on_add` is true (collection errands), `OnAdd` fires once per
+/// transferred unit so any quest, mod, or DLC counter maintained in an item's
+/// `OnAdd` block advances for every unit even when taken as a stack (`[design]`).
+fn take_from_inventory(g: &mut Game, from: FormId, item: FormId, count: i32, per_unit_on_add: bool) -> i32 {
     let player = FormId::PLAYER_REF;
     let moved = g.world.transfer(from, player, item, count).unwrap_or(0);
-    if moved > 0 {
+    let acquisitions = if per_unit_on_add { moved } else { moved.min(1) };
+    for _ in 0..acquisitions {
         g.item_event(player, item, fnv_game::game::event::ON_ADD, Some(fnv_script::vm::Value::Ref(player.0)));
     }
     moved
@@ -6581,7 +6739,7 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
             let taken = h.game(|g| {
                 let take = worth_taking(g, body);
                 take.into_iter().filter_map(|(item, count)| {
-                    let moved = take_from_inventory(g, body, item, count);
+                    let moved = take_from_inventory(g, body, item, count, false);
                     (moved > 0).then(|| format!("{moved} {}", g.data.name(item)))
                 }).collect::<Vec<_>>()
             });
@@ -6592,14 +6750,25 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
             }
             true
         }
-        Errand::Take { from, item, count, lying } => {
-            let (from, item, count, lying) = (*from, *item, *count, *lying);
-            let name = h.game(|g| g.data.name(item)).unwrap_or_default();
+        Errand::Take { from, item, collection, lying } => {
+            let (from, item, collection, lying) = (*from, *item, *collection, *lying);
+            let (name, left, moved) = h.game(|g| {
+                let left = if collection {
+                    let have = g.world.item_count(FormId::PLAYER_REF, item).unwrap_or(0);
+                    p.claim_collection(item, have)
+                } else {
+                    1
+                };
+                let moved = if lying || left == 0 { 0 } else { take_from_inventory(g, from, item, left, collection) };
+                (g.data.name(item), left, moved)
+            }).unwrap_or_default();
+            if left == 0 {
+                return true;
+            }
             if lying {
                 let done = h.activate(from);
                 info!("pilot: step {}: picks up {name} where it lies: {}", p.i, outcome(done.as_ref()));
             } else {
-                let moved = h.game(|g| take_from_inventory(g, from, item, count.max(1))).unwrap_or(0);
                 let holder = h.game(|g| g.data.name(from)).unwrap_or_default();
                 info!("pilot: step {}: takes {name} from {holder}: {}", p.i, if moved > 0 { "taken" } else { "not there any more" });
             }
@@ -6874,6 +7043,30 @@ fn fight(p: &mut Pilot, h: &mut Hands, name: &str, a: &Action) -> Option<Option<
     p.phase = Phase::Fight(f, w);
     None
 }
+
+/// Check for a newly open route once a second, for up to eight checks per wait.
+const SAY_INFO_PROBE_SECS: f64 = 1.0;
+const SAY_INFO_PROBES: u8 = 8;
+
+fn say_info_moved(a: Place, b: Place, by: f32) -> bool {
+    a.space != b.space || hdist(a.pos, b.pos).hypot(a.pos[2] - b.pos[2]) > by
+}
+
+fn say_info_route(h: &mut Hands, to: Place) -> bool {
+    let Some(nav) = h.nav else { return false };
+    let (keys, open_doors) = h.game(|g| {
+        let keys = g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref())
+            .into_iter().flat_map(|inv| inv.iter().map(|(item, _)| item.0)).collect();
+        let open_doors = g.world.changed().filter(|(_, s)| s.open).map(|(id, _)| id.0).collect();
+        (keys, open_doors)
+    }).unwrap_or_default();
+    let params = fnv_nav::PathParams { opens_doors: true, keys, open_doors, ..Default::default() };
+    nav.graph.find_path(h.here(), to, &params).is_ok_and(|path| path.goal_snap <= NEAR_TARGET)
+}
+
+#[cfg(test)]
+#[path = "pilot/say_info_walk_tests.rs"]
+mod say_info_walk_tests;
 
 #[cfg(test)]
 mod fight_dialogue_tests {
@@ -7338,36 +7531,29 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
     None
 }
 
-/// The deficit against the pre-step inventory plus the requested count.
-fn add_item_shortfall(before: i32, have: i32, count: i32) -> i32 {
-    let deficit = i64::from(before) + i64::from(count) - i64::from(have);
-    deficit.clamp(0, i64::from(i32::MAX)) as i32
-}
+/// Units in the player's current inventory that cannot satisfy another collection.
+#[derive(Default)]
+struct CollectionStock(std::collections::BTreeMap<FormId, i32>);
 
-#[cfg(test)]
-mod add_item_tests {
-    use super::add_item_shortfall;
-
-    #[test]
-    fn no_take_leaves_the_entire_requested_count() {
-        assert_eq!(add_item_shortfall(5, 5, 15), 15);
+impl CollectionStock {
+    fn new(initial: impl IntoIterator<Item = (FormId, i32)>) -> Self {
+        Self(initial.into_iter().filter(|&(_, count)| count > 0).collect())
     }
 
-    #[test]
-    fn a_partial_take_leaves_only_the_deficit() {
-        assert_eq!(add_item_shortfall(5, 6, 15), 14);
+    fn reconcile(&mut self, inventory: Option<&fnv_sim::inventory::Inventory>) {
+        self.0.retain(|&item, credited| {
+            *credited = (*credited).min(inventory.map_or(0, |inv| inv.count(item)));
+            *credited > 0
+        });
     }
 
-    #[test]
-    fn a_full_take_or_surplus_leaves_nothing_to_add() {
-        assert_eq!(add_item_shortfall(5, 20, 15), 0);
-        assert_eq!(add_item_shortfall(5, 21, 15), 0);
+    fn claim(&mut self, item: FormId, have: i32, requested: i32) -> i32 {
+        let credited = self.0.entry(item).or_default();
+        *credited = (*credited).min(have);
+        let claimed = (have - *credited).min(requested);
+        *credited += claimed;
+        claimed
     }
-}
-
-/// Whether nothing was found (for the `add_item` rule's reading).
-fn find_item_none(found: &Option<(FormId, Option<FormId>, [f32; 3], bool)>) -> bool {
-    found.is_none()
 }
 
 fn wait_for(p: &mut Pilot, seconds: f64) -> Option<Option<String>> {
@@ -7584,18 +7770,18 @@ fn walk_phase(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
 /// A menu of the engine's own up (the container menu Simon's search at the Silver Rush
 /// opens): the pilot cannot act behind it, and no step works it. After [`BOX_SECS`] it is
 /// closed as a player closes it, with a finding (the run was held for good before).
-fn close_engine_menus(real: Res<Time<Real>>, mut pilot: ResMut<Pilot>, active: Res<nvf_play::menu::ActiveMenu>, mut input: MessageWriter<nvf_play::menu::MenuInput>, mut since: Local<Option<f64>>) {
+fn close_engine_menus(real: Res<Time<Real>>, mut pilot: ResMut<Pilot>, active: Res<nvf_play::menu::ActiveMenu>, mut input: MessageWriter<nvf_play::menu::MenuInput>) {
     if pilot.done || active.0.is_none() {
-        *since = None;
+        pilot.engine_menu_since = None;
         return;
     }
     let now = real.elapsed_secs_f64();
-    let t = *since.get_or_insert(now);
+    let t = *pilot.engine_menu_since.get_or_insert(now);
     if now - t > BOX_SECS * 2.0 {
         input.write(nvf_play::menu::MenuInput(nvf_play::menu::model::Command::Close));
         let p = &mut *pilot;
         info!("pilot: step {}: closes a menu of the engine's own (inventory or container) that no step works", p.i);
-        *since = Some(now);
+        p.engine_menu_since = Some(now);
     }
 }
 
@@ -7628,13 +7814,7 @@ fn report_on_exit(mut exits: MessageReader<AppExit>, mut pilot: ResMut<Pilot>, w
         p.finding("run_ended", format!("the game exited at step {i} of {total} of chain {} (the time limit, or a script's ExitGame): the steps after it were not played", p.chain));
     }
     let softlocks = watch.map_or(0, |w| w.found);
-    if let Some(out) = &p.out {
-        if let Err(e) = serde_json::to_string_pretty(&p.report(softlocks)).map_err(|e| e.to_string()).and_then(|t| std::fs::write(out, t).map_err(|e| e.to_string())) {
-            error!("pilot: report {}: {e}", out.display());
-        } else {
-            info!("pilot: report written to {} (the game exited at step {i})", out.display());
-        }
-    }
+    let _ = p.write_report(softlocks);
 }
 
 /// The run ends when the pilot has not been able to act for [`HELD_SECS`] of real time.
@@ -7648,11 +7828,7 @@ fn held(real: Res<Time<Real>>, mut pilot: ResMut<Pilot>, watch: Option<Res<nvf_p
     p.done = true;
     p.finding("pilot_held", format!("the pilot could not act for {HELD_SECS:.0} s of real time (the game's state: {:?}): the run ends here", state.map(|s| *s.get())));
     let softlocks = watch.map_or(0, |w| w.found);
-    if let Some(out) = &p.out {
-        if let Err(e) = serde_json::to_string_pretty(&p.report(softlocks)).map_err(|e| e.to_string()).and_then(|t| std::fs::write(out, t).map_err(|e| e.to_string())) {
-            error!("pilot: report {}: {e}", out.display());
-        }
-    }
+    let _ = p.write_report(softlocks);
     info!("pilot: done (held): {} chain(s), {} steps, {} divergences, {} findings, {softlocks} soft locks in {:.0} s", p.chains_done, p.steps.len(), p.divergences.len(), p.findings.len(), p.now);
     exit.write(AppExit::Success);
 }
@@ -7871,6 +8047,7 @@ fn drive(
             }
         }
         let errors = h.game(|g| runner::apply_given_entries(g, &given)).unwrap_or_default();
+        p.init_collection_stock(&mut h.sim.world);
         // A chain played in Hardcore (its top-level `hardcore`, as the headless run's
         // SimConfig takes it): turned on as a player turns it on. Left off, Boulder City's
         // Hardcore chain played a normal game (round 13 [observed]).
@@ -8164,6 +8341,7 @@ fn drive(
         p.guest_waited = true;
     }
     check_ai_due(p, &mut h, false);
+    p.reconcile_collection_stock(&h.sim.world);
     // Steps that take no time follow one another within the frame.
     for _ in 0..64 {
         if p.i >= p.actions.len() {
@@ -8211,13 +8389,10 @@ fn drive(
     let failed = p.steps.iter().filter(|s| s.get("error").is_some()).count();
     info!("pilot: done: {} chain(s), {} steps ({failed} failed), {} divergences, {} findings, {softlocks} soft locks in {:.0} s", p.chains_done, p.steps.len(), p.divergences.len(), p.findings.len(), p.now);
     info!("pilot: done the headless way: {}", if p.headless.is_empty() { "nothing".to_string() } else { p.headless.iter().map(|(op, n)| format!("{op} x{n}")).collect::<Vec<_>>().join(", ") });
-    if let Some(out) = &p.out {
-        match serde_json::to_string_pretty(&p.report(softlocks)).map_err(|e| e.to_string()).and_then(|t| std::fs::write(out, t).map_err(|e| e.to_string())) {
-            Ok(()) => info!("pilot: report written to {}", out.display()),
-            Err(e) => error!("pilot: report {}: {e}", out.display()),
-        }
+    let reported = p.write_report(softlocks);
+    if !p.batch || reported.is_err() {
+        exit.write(if p.batch { AppExit::error() } else { AppExit::Success });
     }
-    exit.write(AppExit::Success);
 }
 
 /// The co-op follower (`--pilot-follow`) stops this near the host's player.
@@ -8527,6 +8702,10 @@ fn story_log(real: Res<Time<Real>>, script: Res<ScriptState>, coop: Option<Res<c
 }
 
 #[cfg(test)]
+#[path = "pilot/collection_loot_tests.rs"]
+mod collection_loot_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -8636,6 +8815,36 @@ mod tests {
         game.world.set_enabled(FormId(enabled), false).unwrap();
         assert!(!say_info_speaker_disabled(game, "0x821"));
         assert!(say_info_speaker_disabled(game, "0x822"));
+    }
+
+    #[test]
+    fn collection_stock_credits_each_new_unit_only_once() {
+        let tag = FormId(1);
+        let mut stock = CollectionStock::new([(tag, 2)]);
+        assert_eq!(stock.claim(tag, 2, 1), 0, "initial inventory is already accounted for");
+
+        // Five tags recovered before the first collection step.
+        for _ in 0..5 {
+            assert_eq!(stock.claim(tag, 7, 1), 1);
+        }
+        assert_eq!(stock.claim(tag, 7, 1), 0, "the sixth step needs another tag");
+        assert_eq!(stock.claim(tag, 8, 1), 1, "a newly recovered tag counts");
+        assert_eq!(stock.claim(tag, 8, 1), 0, "a subsequent step cannot reuse it");
+    }
+
+    #[test]
+    fn collection_stock_accounts_for_partial_pickups_and_handover() {
+        let tag = FormId(1);
+        let mut stock = CollectionStock::default();
+        assert_eq!(stock.claim(tag, 2, 3), 2);
+        assert_eq!(stock.claim(tag, 2, 1), 0, "one unit is still missing");
+        assert_eq!(stock.claim(tag, 3, 1), 1, "only the remaining unit is credited");
+
+        let mut inventory = fnv_sim::inventory::Inventory::default();
+        inventory.add(tag, 1);
+        stock.reconcile(Some(&inventory));
+        assert_eq!(stock.claim(tag, 1, 1), 0, "the retained unit was already used");
+        assert_eq!(stock.claim(tag, 2, 1), 1, "a replacement gained after handover is new");
     }
 
     #[test]

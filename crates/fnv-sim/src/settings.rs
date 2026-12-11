@@ -47,6 +47,9 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "fSeenDataUpdateRadius, 1024.000000"].
     ("fSeenDataUpdateRadius", Setting::Float(1024.0)),
+    // [design: matches nvf_play::flashlight::HOLD_SECONDS (1.0s) so unmodded vanilla hold
+    // stays 1.0s while plugin/mod/INI overrides of fPlayerPipBoyLightTimer still apply].
+    ("fPlayerPipBoyLightTimer", Setting::Float(1.0)),
     // [documented: GECK Complete List of GameSettings / Unused Game Settings]
     // Sandbox defaults, including those that may be absent from a plugin.
     ("fSandboxDurationBase", Setting::Float(10.0)),
@@ -110,17 +113,119 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "fWeaponConditionReloadJam10, 0.000000"].
     ("fWeaponConditionReloadJam10", Setting::Float(0.0)),
+    // Activation, combat search, stealth, and weapon sound defaults absent from
+    // FalloutNV.esm (all 11 absent while the 11 other fSneak* GMSTs are present
+    // [observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]). These 11
+    // defaults were not live-probed in the running original [hypothesis].
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iActivatePickLength, 150.000000"].
+    ("iActivatePickLength", Setting::Int(150)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fCombatSearchSightRadius, 1536.000000"].
+    ("fCombatSearchSightRadius", Setting::Float(1536.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fDetectionSneakLightMod, 0.000000"].
+    ("fDetectionSneakLightMod", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakAlertMod, 0.200000"].
+    ("fSneakAlertMod", Setting::Float(0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLightMoveMult, 0.010000"].
+    ("fSneakLightMoveMult", Setting::Float(0.01)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLightRunMult, 0.200000"].
+    ("fSneakLightRunMult", Setting::Float(0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLostMin, -20.000000"].
+    ("fSneakLostMin", Setting::Float(-20.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakSleepBonus, -0.200000"].
+    ("fSneakSleepBonus", Setting::Float(-0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakSoundsMult, 1.600000"].
+    ("fSneakSoundsMult", Setting::Float(1.6)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iSoundLevelLoud, 100.000000"].
+    ("iSoundLevelLoud", Setting::Int(100)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iSoundLevelNormal, 50.000000"].
+    ("iSoundLevelNormal", Setting::Int(50)),
+    // Terminal hacking word-count bounds omitted from FalloutNV.esm (0
+    // iHackingMinWords / iHackingMaxWords GMST records [observed: 2026-12-07,
+    // fnvtool esm inventory FalloutNV.esm]). These 2 defaults were not
+    // live-probed in the running original [hypothesis].
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iHackingMinWords, 5.000000"].
+    ("iHackingMinWords", Setting::Int(5)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iHackingMaxWords, 20.000000"].
+    ("iHackingMaxWords", Setting::Int(20)),
+    // The XP the second level needs: FalloutNV.esm has no iXPBase GMST [observed:
+    // docs/spec-notes/experience.md §3], yet the original reads 200 and takes
+    // `SetNumericGameSetting "iXPBase" 1000` (SetLevel 6 then sets XP 6500)
+    // [observed: observer batch o37 on #6977;
+    // documented: GECK wiki Experience Settings, default 200].
+    ("iXPBase", Setting::Int(200)),
+    // The weekdays merchants restock on (0 Sunday): no master defines either
+    // [observed: 2026-12-09, no such string in the six FalloutNV masters]; Ringo's box
+    // restocked on days 0 and 3 modulo 7 [observed: docs/spec-notes/simulation.md §3]
+    // (#7070).
+    // [documented: GECK wiki Merchant Restocking, "iMerchantRespawnDay1 ... Default = 0"].
+    ("iMerchantRespawnDay1", Setting::Int(0)),
+    // [documented: GECK wiki Merchant Restocking, "iMerchantRespawnDay2 ... Default = 3"].
+    ("iMerchantRespawnDay2", Setting::Int(3)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
 pub fn builtin_default(edid: &str) -> Option<&'static Setting> {
-    // English Pip-Boy level label. The English masters omit its GMST
-    // [observed: docs/spec-notes/pipboy.md].
-    static LEVEL_ABBREV: std::sync::LazyLock<Setting> =
-        std::sync::LazyLock::new(|| Setting::Str("Level".into()));
+    static BUILTIN_STRING_DEFAULTS: std::sync::LazyLock<Vec<(&'static str, Setting)>> = std::sync::LazyLock::new(|| {
+        vec![
+            // English Pip-Boy level label. The English masters omit its GMST
+            // [observed: docs/spec-notes/pipboy.md].
+            ("sLevelAbbrev", Setting::Str("Level".into())),
+            // Pause menu button label [observed: on-screen text in running FalloutNV.exe
+            // 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla FalloutNV.esm + BSAs,
+            // 1280x720 windowed, isolated staging copy, zero GetStringSetting/memory reads];
+            // EditorID mapping [hypothesis].
+            ("sHelp", Setting::Str("Help".into())),
+            // Crosshair prompt action word on NPC [observed: on-screen text in running
+            // FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+            // FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero
+            // GetStringSetting/memory reads]; EditorID mapping [hypothesis].
+            ("sTargetTypeTalk", Setting::Str("Talk".into())),
+            // Crosshair prompt action word on door [observed: on-screen text in running
+            // FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+            // FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero
+            // GetStringSetting/memory reads]; EditorID mapping [hypothesis].
+            ("sTargetTypeOpen", Setting::Str("Open".into())),
+            // Crosshair prompt action word on world object [observed: on-screen text in
+            // running FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+            // FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero
+            // GetStringSetting/memory reads]; EditorID mapping [hypothesis].
+            ("sTargetTypeActivate", Setting::Str("Activate".into())),
+            // Crouch HUD indicator when hidden [observed: on-screen text in running
+            // FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+            // FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero
+            // GetStringSetting/memory reads]; EditorID mapping [hypothesis].
+            ("sSneakHidden", Setting::Str("[HIDDEN]".into())),
+            // Crouch HUD indicator when seen [observed: on-screen text in running
+            // FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+            // FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero
+            // GetStringSetting/memory reads]; EditorID mapping [hypothesis].
+            ("sSneakDetected", Setting::Str("[DETECTED]".into())),
+        ]
+    });
 
-    BUILTIN_DEFAULTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(edid)).map(|(_, value)| value)
-        .or_else(|| edid.eq_ignore_ascii_case("sLevelAbbrev").then(|| &*LEVEL_ABBREV))
+    BUILTIN_DEFAULTS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(edid))
+        .map(|(_, value)| value)
+        .or_else(|| {
+            BUILTIN_STRING_DEFAULTS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(edid))
+                .map(|(_, value)| value)
+        })
 }
 
 impl Setting {
@@ -209,6 +314,24 @@ mod tests {
         assert_eq!(builtin_default("FWEAPONCONDITIONRELOADJAM8"), Some(&Setting::Float(0.0)));
         assert_eq!(builtin_default("fWeaponConditionReloadJam9"), Some(&Setting::Float(0.0)));
         assert_eq!(builtin_default("fWeaponConditionReloadJam10"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("iActivatePickLength"), Some(&Setting::Int(150)));
+        assert_eq!(builtin_default("iactivatepicklength"), Some(&Setting::Int(150)));
+        assert_eq!(builtin_default("fCombatSearchSightRadius"), Some(&Setting::Float(1536.0)));
+        assert_eq!(builtin_default("fDetectionSneakLightMod"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fSneakAlertMod"), Some(&Setting::Float(0.2)));
+        assert_eq!(builtin_default("fSneakLightMoveMult"), Some(&Setting::Float(0.01)));
+        assert_eq!(builtin_default("fSneakLightRunMult"), Some(&Setting::Float(0.2)));
+        assert_eq!(builtin_default("fSneakLostMin"), Some(&Setting::Float(-20.0)));
+        assert_eq!(builtin_default("fSneakSleepBonus"), Some(&Setting::Float(-0.2)));
+        assert_eq!(builtin_default("fSneakSoundsMult"), Some(&Setting::Float(1.6)));
+        assert_eq!(builtin_default("iSoundLevelLoud"), Some(&Setting::Int(100)));
+        assert_eq!(builtin_default("isoundlevelnormal"), Some(&Setting::Int(50)));
+        assert_eq!(builtin_default("iHackingMinWords"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("ihackingminwords"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("IHACKINGMINWORDS"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("iHackingMaxWords"), Some(&Setting::Int(20)));
+        assert_eq!(builtin_default("ihackingmaxwords"), Some(&Setting::Int(20)));
+        assert_eq!(builtin_default("IHACKINGMAXWORDS"), Some(&Setting::Int(20)));
         assert_eq!(builtin_default("sLevelAbbrev"), Some(&Setting::Str("Level".into())));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
@@ -266,6 +389,54 @@ mod tests {
     }
 
     #[test]
+    fn stealth_and_activation_defaults_resolve_via_world_and_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("iActivatePickLength"), Some(&Setting::Int(150)));
+        assert_eq!(world.setting_value("iactivatepicklength"), Some(&Setting::Int(150)));
+        assert_eq!(world.setting_value("fCombatSearchSightRadius"), Some(&Setting::Float(1536.0)));
+        assert_eq!(world.setting_value("fDetectionSneakLightMod"), Some(&Setting::Float(0.0)));
+        assert_eq!(world.setting_value("fSneakAlertMod"), Some(&Setting::Float(0.2)));
+        assert_eq!(world.setting_value("fSneakLightMoveMult"), Some(&Setting::Float(0.01)));
+        assert_eq!(world.setting_value("fSneakLightRunMult"), Some(&Setting::Float(0.2)));
+        assert_eq!(world.setting_value("fSneakLostMin"), Some(&Setting::Float(-20.0)));
+        assert_eq!(world.setting_value("fSneakSleepBonus"), Some(&Setting::Float(-0.2)));
+        assert_eq!(world.setting_value("fSneakSoundsMult"), Some(&Setting::Float(1.6)));
+        assert_eq!(world.setting_value("iSoundLevelLoud"), Some(&Setting::Int(100)));
+        assert_eq!(world.setting_value("iSoundLevelNormal"), Some(&Setting::Int(50)));
+
+        forms.settings.insert("iactivatepicklength".into(), Setting::Int(200));
+        forms.settings.insert("fsneaksoundsmult".into(), Setting::Float(2.5));
+        forms.settings.insert("isoundlevelnormal".into(), Setting::Int(65));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("iActivatePickLength"), Some(&Setting::Int(200)));
+        assert_eq!(overridden.setting_value("fSneakSoundsMult"), Some(&Setting::Float(2.5)));
+        assert_eq!(overridden.setting_value("iSoundLevelNormal"), Some(&Setting::Int(65)));
+        // Unoverridden siblings continue to resolve from BUILTIN_DEFAULTS.
+        assert_eq!(overridden.setting_value("iSoundLevelLoud"), Some(&Setting::Int(100)));
+    }
+
+    #[test]
+    fn hacking_word_defaults_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("iHackingMinWords"), Some(&Setting::Int(5)));
+        assert_eq!(world.setting_value("ihackingminwords"), Some(&Setting::Int(5)));
+        assert_eq!(world.setting_value("iHackingMaxWords"), Some(&Setting::Int(20)));
+        assert_eq!(world.setting_value("IHACKINGMAXWORDS"), Some(&Setting::Int(20)));
+
+        forms.settings.insert("ihackingminwords".into(), Setting::Int(3));
+        forms.settings.insert("ihackingmaxwords".into(), Setting::Int(12));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("iHackingMinWords"), Some(&Setting::Int(3)));
+        assert_eq!(overridden.setting_value("ihackingminwords"), Some(&Setting::Int(3)));
+        assert_eq!(overridden.setting_value("iHackingMaxWords"), Some(&Setting::Int(12)));
+        assert_eq!(overridden.setting_value("IHACKINGMAXWORDS"), Some(&Setting::Int(12)));
+    }
+
+    #[test]
     fn apply_setting_override_accepts_builtin_defaults_and_enforces_kind() {
         let mut forms = crate::FormStore::default();
         assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Int(1)));
@@ -289,5 +460,41 @@ mod tests {
         let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
         assert_eq!(world.setting_value("sLevelAbbrev"), Some(&Setting::Str("LVL".into())));
         assert_eq!(world.setting_value("iAntiCheatDuration"), Some(&Setting::Int(60)));
+    }
+
+    #[test]
+    fn onscreen_string_gmst_defaults_resolve_and_yield_to_plugin_and_session_overrides() {
+        let expected = [
+            ("sHelp", "Help"),
+            ("sTargetTypeTalk", "Talk"),
+            ("sTargetTypeOpen", "Open"),
+            ("sTargetTypeActivate", "Activate"),
+            ("sSneakHidden", "[HIDDEN]"),
+            ("sSneakDetected", "[DETECTED]"),
+        ];
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let mut world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        for (name, val) in expected {
+            assert_eq!(world.setting_value(name), Some(&Setting::Str(val.into())));
+            assert_eq!(world.setting_value(&name.to_ascii_lowercase()), Some(&Setting::Str(val.into())));
+            assert_eq!(world.setting_value(&name.to_ascii_uppercase()), Some(&Setting::Str(val.into())));
+        }
+        // Un-screenshotted sibling string GMSTs remain unseeded.
+        for absent in ["sTargetTypeTake", "sTargetTypeDrink", "sTargetTypeCrown", "sSneakCaution", "sSneakDanger"] {
+            assert_eq!(world.setting_value(absent), None, "{absent} must stay unseeded");
+        }
+        // Runtime session override (`change_setting`) wins over built-in default.
+        world.change_setting("sHelp", Setting::Str("Guide".into())).unwrap();
+        assert_eq!(world.setting_value("sHelp"), Some(&Setting::Str("Guide".into())));
+        // Wrong-kind override is rejected.
+        assert!(!forms.apply_setting_override("sTargetTypeOpen", Setting::Int(1)));
+        // Plugin-authored GMST record wins over built-in default (including empty string).
+        forms.settings.insert("stargettypetalk".into(), Setting::Str("Converse".into()));
+        forms.settings.insert("ssneakhidden".into(), Setting::Str(String::new()));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("sTargetTypeTalk"), Some(&Setting::Str("Converse".into())));
+        assert_eq!(overridden.setting_value("sSneakHidden"), Some(&Setting::Str(String::new())));
+        assert_eq!(overridden.setting_value("sSneakDetected"), Some(&Setting::Str("[DETECTED]".into())));
     }
 }

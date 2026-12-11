@@ -34,7 +34,8 @@
 //! - **NPC against NPC** hits ([`Game::attacked_by_actor`]): a hit by an actor the victim
 //!   would leave alone starts a grudge as the player's hits do (`crate::provocation`),
 //!   except a stray hit between allies or friends, or between two actors both fighting
-//!   someone else (the owner's exception, applied to everyone);
+//!   someone else (the owner's exception, applied to everyone); a stray hit by the
+//!   player's teammate counts as the player's friendly fire (`crate::provocation`, #6310);
 //! - **posts** ([`Post`]): where the engine's combat AI wants a fighter to stand (cover,
 //!   a peek out of it, a flank, a step aside to clear a friend from its line of fire);
 //!   `fnv_ai::alert` walks it there.
@@ -363,6 +364,20 @@ impl Game<'_> {
     /// reactions, a faction or base in common).
     pub fn comrades(&self, a: FormId, b: FormId) -> bool {
         a == b || matches!(self.reaction_to(a, b), ALLY | FRIEND)
+    }
+
+    /// Whether `shooter` holds fire with `other` in its line of fire (the engine's combat
+    /// AI): the player, a comrade, or, for the player's teammate, anyone who would not
+    /// attack the player (#6310; `crate::provocation` module notes, "The player's
+    /// teammates' stray hits"); never its own foe.
+    pub fn holds_fire_for(&mut self, shooter: FormId, other: FormId) -> bool {
+        if shooter == other || self.would_attack(shooter, other) {
+            return false;
+        }
+        if other == FormId::PLAYER_REF || self.comrades(shooter, other) {
+            return true;
+        }
+        self.is_teammate(shooter) && !self.is_frenzied(shooter) && !self.would_attack(other, FormId::PLAYER_REF)
     }
 
     /// `actor`'s combat group (module notes), itself first, then the others by FormID:
@@ -701,10 +716,24 @@ impl Game<'_> {
             self.provocations.notes.push(Note::Ignored { actor, by, why: "both were fighting someone else" });
             return false;
         }
+        // A stray hit by the player's teammate counts as the player's friendly fire
+        // (`crate::provocation` module notes, #6310).
+        let (relation, hits) = match self.teammate_stray_allowance(actor, by) {
+            Some((relation, allowed)) => {
+                if self.extra.get(&actor).is_some_and(|e| e.ignore_friendly_hits) {
+                    self.provocations.notes.push(Note::Ignored { actor, by, why: "it ignores friendly hits" });
+                    return false;
+                }
+                match self.count_friendly_hit(actor, by, relation, allowed, true) {
+                    Some(hits) => (relation, hits),
+                    None => return false,
+                }
+            }
+            None => (self.reaction_to(actor, by), 1),
+        };
         let now = self.time;
-        let relation = self.reaction_to(actor, by);
         self.provocations.grudges.insert((actor, by), Grudge { why: Why::Assault, since: now });
-        self.provocations.notes.push(Note::Assaulted { actor, by, relation, hits: 1 });
+        self.provocations.notes.push(Note::Assaulted { actor, by, relation, hits });
         self.detection_bark(actor, Some(by), "Assault");
         true
     }

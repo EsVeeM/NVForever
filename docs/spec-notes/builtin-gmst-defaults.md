@@ -30,7 +30,8 @@ or the base add-ons, yet mods and console commands read or mutate them at run ti
 Each seeded default below is absent as a `GMST` record in `FalloutNV.esm` and is
 documented with its default value on the GECK wiki
 (`https://geckwiki.com/index.php?title=FCombatEnvironmentBloodChance` and
-`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`). Settings already
+`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`), or uses
+NVForever's `[design]` default where noted. Settings already
 shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 
 | Editor ID | Type | Default | Provenance | Live engine consumer |
@@ -58,6 +59,26 @@ shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 | `fWeaponConditionReloadJam8` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam8, 0.000000"]` | None yet (script/console store parity) |
 | `fWeaponConditionReloadJam9` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam9, 0.000000"]` | None yet (script/console store parity) |
 | `fWeaponConditionReloadJam10` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam10, 0.000000"]` | None yet (script/console store parity) |
+| `iActivatePickLength` | `Int` | `150` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iActivatePickLength, 150.000000"]` | Matches existing `fnv-ai`/`coop` activation-range default (`150`) |
+| `fCombatSearchSightRadius` | `Float` | `1536.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCombatSearchSightRadius, 1536.000000"]` | None yet (script/console store parity) |
+| `fDetectionSneakLightMod` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fDetectionSneakLightMod, 0.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_mod`, already `0.0`) |
+| `fSneakAlertMod` | `Float` | `0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakAlertMod, 0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().alert_mod`, already `0.2`) |
+| `fSneakLightMoveMult` | `Float` | `0.01` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLightMoveMult, 0.010000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_move_mult`, already `0.01`) |
+| `fSneakLightRunMult` | `Float` | `0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLightRunMult, 0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_run_mult`, already `0.2`) |
+| `fSneakLostMin` | `Float` | `-20.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLostMin, -20.000000"]` | None yet (script/console store parity) |
+| `fSneakSleepBonus` | `Float` | `-0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakSleepBonus, -0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sleep_bonus`, already `-0.2`) |
+| `fSneakSoundsMult` | `Float` | `1.6` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakSoundsMult, 1.600000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sounds_mult`, already `1.6`) |
+| `iSoundLevelLoud` | `Int` | `100` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelLoud, 100.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_loud`, already `100`) |
+| `iSoundLevelNormal` | `Int` | `50` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelNormal, 50.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_normal`, already `50`) |
+| `fPlayerPipBoyLightTimer` | `Float` | `1.0` | `[design: matches nvf_play::flashlight::HOLD_SECONDS (1.0s); not seeded at 0.8 from the bulk GECK wiki GMST list so unmodded vanilla hold is unchanged]` | `engine/nvf-play/src/flashlight.rs` (`menu_key` hold threshold via `World::setting_f32`) |
+| `iHackingMinWords` | `Int` | `5` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iHackingMinWords, 5.000000"]` | None yet (script/console store parity) |
+| `iHackingMaxWords` | `Int` | `20` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iHackingMaxWords, 20.000000"]` | None yet (script/console store parity) |
+| `sHelp` | `Str` | `"Help"` | `[observed: on-screen text in running FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero GetStringSetting/memory reads]` (Pause menu button label); EditorID mapping `[hypothesis]` | Script/console store parity (e.g., *Modern Help Menu* v1.0.6, Nexus Mods #94135) |
+| `sTargetTypeTalk` | `Str` | `"Talk"` | `[observed: on-screen text in running FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero GetStringSetting/memory reads]` (crosshair prompt action word on NPC); EditorID mapping `[hypothesis]` | `engine/nvf-play/src/reticle.rs` (`World::setting_value("sTargetTypeTalk")`, fallback already `"Talk"`; e.g., *Quick Trade ESPless* v2.6, Nexus Mods #83128) |
+| `sTargetTypeOpen` | `Str` | `"Open"` | `[observed: on-screen text in running FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero GetStringSetting/memory reads]` (crosshair prompt action word on door); EditorID mapping `[hypothesis]` | None yet (script/console store parity) |
+| `sTargetTypeActivate` | `Str` | `"Activate"` | `[observed: on-screen text in running FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero GetStringSetting/memory reads]` (crosshair prompt action word on world object); EditorID mapping `[hypothesis]` | None yet (script/console store parity) |
+| `sSneakHidden` | `Str` | `"[HIDDEN]"` | `[observed: on-screen text in running FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero GetStringSetting/memory reads]` (crouch HUD indicator); EditorID mapping `[hypothesis]` | None yet (script/console store parity) |
+| `sSneakDetected` | `Str` | `"[DETECTED]"` | `[observed: on-screen text in running FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla FalloutNV.esm + BSAs, 1280x720 windowed, isolated staging copy, zero GetStringSetting/memory reads]` (crouch HUD indicator when seen); EditorID mapping `[hypothesis]` | None yet (script/console store parity) |
 
 Presence in `FalloutNV.esm` was checked via `docs/spec-notes/combat-rules.md` §17
 (`[observed, fnvtool esm decode]` for `fWeaponConditionJam1`–`4`) and
@@ -67,13 +88,40 @@ Presence in `FalloutNV.esm` was checked via `docs/spec-notes/combat-rules.md` §
 weapon-jam defaults above were not live-probed in the running original game (`[hypothesis]`
 that the runtime matches the GECK wiki table).
 
+Absence of the 11 activation/search/stealth/sound settings from `FalloutNV.esm` was
+verified via `[observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]`, confirming all
+11 settings above are absent from `FalloutNV.esm` while the 11 other `fSneak*` `GMST`
+records are present. The 11 seeded activation/search/stealth/sound defaults above were not
+live-probed in the running original game (`[hypothesis]` that the runtime matches the GECK
+wiki table).
+
+Absence from `FalloutNV.esm` was verified via
+`[observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]`, confirming 0
+`iHackingMinWords` and 0 `iHackingMaxWords` `GMST` records in `FalloutNV.esm`. The 2
+seeded hacking word-count defaults above were not live-probed in the running original game
+(`[hypothesis]` that the runtime matches the GECK wiki table).
+
 ## 3. Vanilla impact
 
-Unmodded vanilla gameplay is unchanged:
-
+- `fPlayerPipBoyLightTimer` (`1.0`) is read by `engine/nvf-play/src/flashlight.rs`
+  (`menu_key` hold threshold via `World::setting_f32`): unmodded vanilla Pip-Boy light hold
+  duration stays at the owner's `1.0`s (`nvf_play::flashlight::HOLD_SECONDS`), while any
+  plugin, script, or modular INI overriding `fPlayerPipBoyLightTimer` takes effect.
 - `fCombatEnvironmentBloodChance` already defaulted to `0.75` (`WORLD_BLOOD_CHANCE`) when
   absent from the load order.
-- The other seeded settings in §2 (including `fWeaponConditionJam5`..`10` and `fWeaponConditionReloadJam1`..`10`) have no live gameplay/HUD consumer reading them yet, and
+- The 8 stealth and weapon-sound defaults (`fDetectionSneakLightMod`, `fSneakAlertMod`,
+  `fSneakLightMoveMult`, `fSneakLightRunMult`, `fSneakSleepBonus`, `fSneakSoundsMult`,
+  `iSoundLevelLoud`, `iSoundLevelNormal`) match `crates/fnv-game/src/detection.rs::Settings::default()`,
+  and `iActivatePickLength = 150` matches existing `fnv-ai`/`coop` defaults.
+- `sTargetTypeTalk` (`"Talk"`) matches NVForever's existing `Action::Talk` prompt label in
+  `engine/nvf-play/src/reticle.rs`, so unmodded vanilla Talk prompts are unchanged while
+  plugin `GMST` records and runtime `SetStringSetting` overrides continue to win. The other
+  five seeded on-screen string defaults (`sHelp`, `sTargetTypeOpen`, `sTargetTypeActivate`,
+  `sSneakHidden`, `sSneakDetected`) have no live gameplay/HUD consumer reading them yet.
+- The remaining seeded settings in §2 (including `fWeaponConditionJam5`..`10`,
+  `fWeaponConditionReloadJam1`..`10`, `fCombatSearchSightRadius`, `fSneakLostMin`,
+  `iHackingMinWords`, `iHackingMaxWords`, and the earlier store-parity settings) have no
+  live gameplay/HUD consumer reading them yet, and
   unmodded `FormStore::settings` continues to hold only loaded plugin `GMST` records until
   a modular INI explicitly overrides a known built-in default via `apply_setting_override`.
 - Unknown setting names continue to fail cleanly (`No game setting <name>` / `0`).

@@ -183,7 +183,9 @@ the unknown opcode 0x127C) decodes with values only [observed]. The functions an
   carry these codes in source order; no shipped unit names them]; 44 Attack4, 47
   Attack4IS, 50 Attack5, 62 Attack7, 201 JamB, 223 Stagger [observed: the PlayGroup calls
   of Project Nevada 2.5's and Unofficial Patch NVSE Plus 1.7.3's compiled scripts beside
-  their source, each name with one code in every unit that has it]).
+  their source, each name with one code in every unit that has it]; 167 PipBoy, 178
+  PipBoyChild [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum], matching
+  `schemas/fnv/gameplay.json`'s `AttackAnimation`).
 - **enum, form type**: GetIsObjectType's parameter, stored as an animation group is
   (xEdit's `ptFormType`). 27 Container [observed: Project Nevada - Core.esm 2.5,
   `obj.GetIsObjectType Container` compiled to `B1 11 04 00 01 00 1B 00`; no shipped unit
@@ -718,7 +720,9 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   and `ptVATSValueParam` are integers; actor values, sex, axis, misc stats, menu modes and
   the other enumerations are codes [documented: xEdit types; the reading is ours].
 - Run on: Subject, Target, Reference (the stored reference), Combat Target (none until
-  Layer 6), Linked Reference (the subject's `XLKR`) [documented: xEdit].
+  Layer 6), Linked Reference (the subject's `XLKR`) [documented: xEdit]; a link
+  SetLinkedReference set comes first (`Game::linked_ref`) [hypothesis: as GetLinkedRef,
+  which jip-n7 observed reading that link; conditions were not probed] (#7058).
 - Chaining: a condition with the OR flag joins the next; the OR groups are joined with
   AND, so **OR binds tighter than AND** [observed: GoodspringsFleePackage's `A OR B, C`
   and SunnySmilesStayAtCurrentLocation's `D, Q, S45 OR S40 OR S20` chose as `(A OR B)
@@ -1293,7 +1297,10 @@ at random, Say Once a Day), and a response is timed in one place
   so a chain of SayTo of one topic from end scripts says a new line each time. A
   difference: o30 saw IsTalking stay on about 4.9 s after a line's file ended; here it
   ends with the line. A speaker that is disabled,
-  deleted or dead stops its line [hypothesis]. IsTalking is 1 while a line is said.
+  deleted or dead stops its line [hypothesis]; a script's Say or SayTo on such a speaker
+  (a Death line of a dead one aside) starts no line, spends no Say Once and runs no result
+  script, and a refused SayTo's SayToDone still runs (#7075) [hypothesis]. IsTalking is 1
+  while a line is said.
 - A Say or SayTo on a speaker already talking takes over at once, for the same topic or
   another: nothing is queued and the call is not ignored [observed: campaigns o30_say,
   o30b_say, 2026-11-14 (#1858 batch o30), the Strip Gatekeeper VFSSecuritronGreeterREF with
