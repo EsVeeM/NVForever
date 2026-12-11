@@ -1,13 +1,16 @@
 //! The visit's way with a clock of the test's and results that come when the test says (no GPU).
 
-use super::super::plan::Key;
-use super::super::{made, Charge, Place, RtgiRequest};
+use super::super::plan::{plan, Admission, Key, Now, Plan};
+use super::super::{made, Charge, HookState, Place, RtgiRequest};
 use super::device::word;
 use super::live::{BounceShown, RoomShown};
-use super::{debug_text, Mode};
-use super::visit::{ramp, Admitted, Do, Frame, Limits, Phase, Visits, Wait, GAVE_UP, SOLVED, WARM};
+use super::{debug_text, uncovered, Entry, Mode};
+use super::visit::{ramp, Admitted, Do, Frame, Limits, Phase, Stocked, Visits, Wait, GAVE_UP, SOLVED, WARM};
 use crate::rtgi_collect::worker::{Polled, Worker};
+use bevy::ecs::system::{Commands, ResMut, RunSystemOnce};
+use bevy::ecs::world::World;
 use bevy::render::render_resource::CachedRenderPipelineId;
+use nvf_play::loading::Loading;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -82,6 +85,197 @@ fn after_the_publication_only_the_screen_limits_the_wait() {
     assert_eq!(v.uncovered(ms(t0, 60_100)), Some(Do::Stock(p, "the screen came down before the volume was drawn under it".into())));
     assert_eq!(v.wait(), Wait::Nothing);
     assert!(v.uncovered(ms(t0, 60_200)).is_none());
+}
+
+/// A volume published in time whose screen comes down before its draw (the pipelines' cap): the
+/// stock light in that frame, and with the screen down the request is kept as the empty texture
+/// [`GAVE_UP`] in place of the volume, not taken away, so the view keeps its bindings and nothing is
+/// specialised again in front of the player. Both ways the screen-down stock light comes: the
+/// system after the screen looked (`uncovered`) and the next frame's look (`frame`, no screen).
+#[test]
+fn a_volume_not_drawn_before_the_screen_comes_down_keeps_an_empty_texture_bound() {
+    let (t0, p) = (Instant::now(), doc(0));
+    let published = || {
+        let mut v = visits();
+        v.frame(&at(t0, 0, Some(p)));
+        assert!(in_time(v.solved(p, ms(t0, 400))));
+        assert!(v.frame(&Frame { acked: Some((p, WARM)), ..at(t0, 16_000, Some(p)) }).is_empty(), "drawn with the warm texture alone");
+        assert_eq!((phase(&v), v.wait()), (Some(Phase::Published), Wait::Draw));
+        v
+    };
+    let why = "the screen came down before the volume was drawn under it";
+    let mut v = published();
+    assert_eq!(v.uncovered(ms(t0, 16_100)), Some(Do::Stock(p, why.into())));
+    let mut w = published();
+    assert_eq!(stock(&w.frame(&Frame { screen: false, ..at(t0, 16_100, Some(p)) })), Some(why));
+    for v in [&v, &w] {
+        let visit = v.visit().unwrap();
+        assert_eq!((visit.phase, visit.lifted), (Phase::Stock, None), "stock, and never let go at the hold");
+        assert_eq!(visit.stocked(false), Stocked::Emptied, "the screen is down: the empty texture replaces the volume");
+    }
+    // In play (no screen open), with the volume held: the empty texture is bound in its place, a
+    // new texture of the same visit, not a first binding.
+    let (solved, empty) = (Key { place: p, revision: SOLVED, solved: true }, RtgiRequest::empty(p, GAVE_UP).key());
+    let in_play = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: false, views: true, ended: None };
+    assert_eq!(plan(Some(empty), &in_play, Some(solved)), Plan::Bind { new: true });
+}
+
+/// The entry's resource around `visits`, as `add` makes it, with no worker, device word or aid.
+fn entry_of(visits: Visits) -> Entry {
+    Entry { visits, worker: Worker::default(), link: Default::default(), budget: Default::default(), taken: None, again: None, travelled: None, mode: Mode::default(), fading: None, remove: None }
+}
+
+/// A solved volume of `p`, as the worker publishes it.
+fn solved_request(p: Place) -> RtgiRequest {
+    RtgiRequest::fitted(p, SOLVED, Arc::new(made::made([0, 0, 0])), made::FIT, 1.0, Arc::new(()))
+}
+
+/// The key of the request in `world`, none where there is none.
+fn request_key(world: &World) -> Option<Key> {
+    world.get_resource::<RtgiRequest>().map(RtgiRequest::key)
+}
+
+/// A start's screen up, or none.
+fn screen(up: bool) -> Loading {
+    if up {
+        Loading::starting_for_test(false)
+    } else {
+        Loading::default()
+    }
+}
+
+/// `conclude` run as `entry` runs it, with its commands applied.
+fn conclude_in(world: &mut World, step: Do, screen: bool) {
+    world.run_system_once(move |mut commands: Commands, mut e: ResMut<Entry>| e.conclude(&step, screen, &mut commands)).expect("the system runs");
+}
+
+/// The `uncovered` system with a published volume not yet drawn: nothing while the screen is up;
+/// in the frame it comes down, the stock light, and the request ends as the empty texture
+/// (`GAVE_UP`) in the volume's place, not removed (the call site and `conclude`'s mapping, where
+/// the reviewer's case was).
+#[test]
+fn the_uncovered_system_keeps_an_empty_texture_in_place_of_an_undrawn_volume() {
+    let (t0, p) = (Instant::now(), doc(0));
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    assert!(in_time(v.solved(p, ms(t0, 400))));
+    let mut world = World::new();
+    world.insert_resource(entry_of(v));
+    world.insert_resource(solved_request(p));
+    world.insert_resource(screen(true));
+    world.run_system_once(uncovered).expect("the system runs");
+    assert_eq!(request_key(&world), Some(Key { place: p, revision: SOLVED, solved: true }), "the screen is up: nothing changes");
+    assert_eq!(world.resource::<Entry>().visits.visit().map(|v| v.phase), Some(Phase::Published));
+    world.insert_resource(screen(false));
+    world.run_system_once(uncovered).expect("the system runs");
+    assert_eq!(world.resource::<Entry>().visits.visit().map(|v| v.phase), Some(Phase::Stock));
+    assert_eq!(request_key(&world), Some(Key { place: p, revision: GAVE_UP, solved: false }), "kept as the empty texture, not removed");
+    assert_eq!(world.resource::<Entry>().remove, None);
+}
+
+/// A stock light decided in `entry` with the screen up leaves its removal for after the screen
+/// looked in the frame: the screen still up, the request goes; down in that very frame (its
+/// timeout), the view keeps its bindings (the warm texture stays; a published volume gives way to
+/// the empty texture). A removal left for another visit does nothing.
+#[test]
+fn a_removal_under_the_screen_waits_for_the_screens_look() {
+    let (t0, p) = (Instant::now(), doc(0));
+    let warm = Key { place: p, revision: WARM, solved: false };
+    // A refusal while the room is solved (the worker's result, a panic), the warm texture bound.
+    for (up, after) in [(true, None), (false, Some(warm))] {
+        let mut v = visits();
+        v.frame(&at(t0, 0, Some(p)));
+        let d = v.refused(p, ms(t0, 600), "the fit: NoReceivers").expect("refused");
+        let mut world = World::new();
+        world.insert_resource(entry_of(v));
+        world.insert_resource(RtgiRequest::empty(p, WARM));
+        conclude_in(&mut world, d, true);
+        assert_eq!(request_key(&world), Some(warm), "the screen has not looked yet: nothing removed");
+        assert_eq!(world.resource::<Entry>().remove, Some(p));
+        world.insert_resource(screen(up));
+        world.run_system_once(uncovered).expect("the system runs");
+        assert_eq!(request_key(&world), after, "screen up {up}");
+        assert_eq!(world.resource::<Entry>().remove, None, "taken once");
+    }
+    // The render world ending a published visit under the screen, the screen down in that frame.
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    assert!(in_time(v.solved(p, ms(t0, 400))));
+    let steps = v.frame(&Frame { ended: Some((p, "Refused")), ..at(t0, 500, Some(p)) });
+    let d = steps.into_iter().find(|d| matches!(d, Do::Stock(..))).expect("the stock light");
+    let mut world = World::new();
+    world.insert_resource(entry_of(v));
+    world.insert_resource(solved_request(p));
+    conclude_in(&mut world, d, true);
+    assert_eq!(request_key(&world).map(|k| k.revision), Some(SOLVED));
+    world.insert_resource(screen(false));
+    world.run_system_once(uncovered).expect("the system runs");
+    assert_eq!(request_key(&world), Some(Key { place: p, revision: GAVE_UP, solved: false }));
+    // Left for another visit (a stale place): the current visit, stocked under the screen (so the
+    // phase alone would let a removal through), keeps its request; the removal is dropped.
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    let d = v.refused(p, ms(t0, 600), "the fit: NoReceivers").expect("refused");
+    let mut world = World::new();
+    world.insert_resource(entry_of(v));
+    world.insert_resource(RtgiRequest::empty(p, WARM));
+    conclude_in(&mut world, d, true);
+    assert_eq!(world.resource::<Entry>().visits.visit().map(|v| v.phase), Some(Phase::Stock));
+    world.resource_mut::<Entry>().remove = Some(doc(9));
+    world.insert_resource(screen(true));
+    world.run_system_once(uncovered).expect("the system runs");
+    assert_eq!((request_key(&world), world.resource::<Entry>().remove), (Some(warm), None));
+}
+
+/// The stock light's request by where the screen is, not by the phase that got there: under the
+/// screen (the hold passed before the room was taken, the device, the render world, a refusal) the
+/// request goes as before; with the screen down before the room was taken the warm texture stays
+/// where it was asked for and nothing is added where none was; a visit let go at the hold keeps
+/// its bindings under a later screen too.
+#[test]
+fn the_stock_lights_request_turns_on_the_screen() {
+    let (t0, p) = (Instant::now(), doc(0));
+    let stocked = |v: &Visits, screen: bool| v.visit().map(|v| v.stocked(screen));
+    // Under the screen: removed.
+    let mut v = visits();
+    let steps = v.frame(&Frame { room: false, ..at(t0, 0, Some(p)) });
+    assert_eq!(steps, [Do::Warm(p)]);
+    assert_eq!(stock(&v.frame(&Frame { room: false, ..at(t0, 1500, Some(p)) })), Some("the limit of 1.5 s passed before the room could be taken"));
+    assert_eq!(stocked(&v, true), Some(Stocked::Removed));
+    let mut v = visits();
+    assert!(stock(&v.frame(&Frame { device: Some(Err("no")), ..at(t0, 0, Some(p)) })).is_some());
+    assert_eq!(stocked(&v, true), Some(Stocked::Removed));
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    assert!(in_time(v.solved(p, ms(t0, 400))));
+    assert_eq!(stock(&v.frame(&Frame { ended: Some((p, "Refused")), ..at(t0, 500, Some(p)) })), Some("the render world: Refused"));
+    assert_eq!(stocked(&v, true), Some(Stocked::Removed), "published, but under the screen");
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    assert!(v.refused(p, ms(t0, 600), "the fit: NoReceivers").is_some());
+    assert_eq!(stocked(&v, true), Some(Stocked::Removed));
+    // The screen down before the room was taken: the warm texture (asked for) stays; unarmed, none
+    // was asked for and none is added.
+    let mut v = visits();
+    v.frame(&Frame { room: false, ..at(t0, 0, Some(p)) });
+    assert_eq!(v.uncovered(ms(t0, 100)), Some(Do::Stock(p, "the screen came down first".into())));
+    assert_eq!(stocked(&v, false), Some(Stocked::Kept));
+    let mut v = visits();
+    v.frame(&Frame { scripts: false, ..at(t0, 0, Some(p)) });
+    assert_eq!(v.uncovered(ms(t0, 100)), Some(Do::Stock(p, "the screen came down first".into())));
+    assert_eq!(stocked(&v, false), Some(Stocked::Kept));
+    // Let go at the hold: in play whatever screen is up later (as the `lifted` way always was).
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    v.frame(&at(t0, 1500, Some(p)));
+    assert_eq!(stock(&v.frame(&at(t0, 20_000, Some(p)))), Some("the give-up limit of 20 s passed while the room was being solved, after the screen lifted"));
+    assert_eq!((stocked(&v, true), stocked(&v, false)), (Some(Stocked::Kept), Some(Stocked::Kept)));
+    let mut v = visits();
+    v.frame(&at(t0, 0, Some(p)));
+    v.frame(&at(t0, 1500, Some(p)));
+    assert_eq!(v.solved(p, ms(t0, 3000)), Some(Admitted::Late { lifted: false }));
+    assert!(stock(&v.frame(&Frame { screen: false, ..at(t0, 23_000, Some(p)) })).is_some());
+    assert_eq!((stocked(&v, true), stocked(&v, false)), (Some(Stocked::Emptied), Some(Stocked::Emptied)));
 }
 
 /// Under the start's screen nothing is armed before the scripts are made and a save put back, nor
@@ -674,8 +868,7 @@ fn the_debug_line() {
 #[test]
 fn the_admitted_word_is_shared_with_the_lit_line_alone() {
     use bevy::ecs::world::CommandQueue;
-    use bevy::prelude::{Commands, World};
-    let entry = || super::Entry { visits: visits(), worker: Worker::default(), link: super::Link::default(), budget: nvf_rtgi_live::Budget::default(), taken: None, again: None, travelled: None, mode: Mode::default(), fading: None };
+    let entry = || super::Entry { visits: visits(), worker: Worker::default(), link: super::Link::default(), budget: nvf_rtgi_live::Budget::default(), taken: None, again: None, travelled: None, mode: Mode::default(), fading: None, remove: None };
     let (world, mut queue) = (World::new(), CommandQueue::default());
     let mut commands = Commands::new(&mut queue, &world);
     let (t0, p, q) = (Instant::now(), doc(0), doc(1));
@@ -683,17 +876,18 @@ fn the_admitted_word_is_shared_with_the_lit_line_alone() {
     e.visits.frame(&at(t0, 0, Some(p)));
     let lifted = e.visits.frame(&at(t0, 1500, Some(p)));
     assert_eq!(lifted, [Do::Lifted(p, "at the limit of 1.5 s".into())]);
-    e.conclude(&lifted[0], &mut commands);
+    // The screen still up at the hold; then let go, so the refusal comes in play.
+    e.conclude(&lifted[0], true, &mut commands);
     assert_eq!(e.link.admitted(), None, "the screen let go before the light");
     let refused = e.visits.refused(p, ms(t0, 1600), "a test's refusal").expect("the stock light");
     assert!(matches!(refused, Do::Stock(..)));
-    e.conclude(&refused, &mut commands);
+    e.conclude(&refused, false, &mut commands);
     assert_eq!(e.link.admitted(), None, "the stock light");
     let mut e = entry();
     e.visits.frame(&at(t0, 0, Some(q)));
     assert!(in_time(e.visits.solved(q, ms(t0, 400))));
     let lit = e.visits.frame(&Frame { acked: Some((q, SOLVED)), ..at(t0, 450, Some(q)) });
     assert_eq!(lit, [Do::Lit(q)]);
-    e.conclude(&lit[0], &mut commands);
+    e.conclude(&lit[0], true, &mut commands);
     assert_eq!(e.link.admitted(), Some(q), "said with the admitted line");
 }

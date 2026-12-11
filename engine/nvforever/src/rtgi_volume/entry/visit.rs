@@ -10,15 +10,17 @@ use std::time::{Duration, Instant};
 /// The request's revision of the empty texture that warms the readers, and of the solved one.
 pub(crate) const WARM: u64 = 1;
 pub(crate) const SOLVED: u64 = 2;
-/// The empty texture again, in place of a late visit's published volume ([`SOLVED`]) refused in
-/// play (entry.rs `conclude`): newer than it, so it replaces it with no change of key bits
-/// ([design]: the view keeps its bindings, so nothing is specialised again in front of the player,
-/// and the volume's texture and its charge go). Asked for in two cases, both after a late
-/// publication ([`Phase::Arriving`]): its first draw not coming within [`Visits::draw_deadline`],
-/// where it is what lets the volume go with the bindings kept; and the render world ending the
-/// visit's light (`Frame::ended`), where the render world drops the bindings anyway and the request
-/// only stands in for the volume, at share 0, until the visit ends. A late refusal before any
-/// publication keeps the warm texture ([`WARM`]) and asks for nothing.
+/// The empty texture again, in place of a published volume ([`SOLVED`]) refused once the screen no
+/// longer covers the visit ([`Visit::stocked`], entry.rs `conclude`): newer than it, so it replaces
+/// it with no change of key bits ([design]: the view keeps its bindings, so nothing is specialised
+/// again in front of the player, and the volume's texture and its charge go). Asked for in three
+/// cases: a volume published in time ([`Phase::Published`]) whose screen came down (the pipelines'
+/// cap, the screen's timeout) before its draw ([`Visits::uncovered`]); and after a late publication
+/// ([`Phase::Arriving`]), its first draw not coming within [`Visits::draw_deadline`]; in these two it
+/// is what lets the volume go with the bindings kept. Third, the render world ending a late visit's
+/// light (`Frame::ended`), where the render world drops the bindings anyway and the request only
+/// stands in for the volume, at share 0, until the visit ends. A refusal in play before any
+/// publication keeps the warm texture ([`WARM`]) where it was asked for and asks for nothing.
 pub(crate) const GAVE_UP: u64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,9 +65,40 @@ pub(crate) struct Visit {
     warmed: bool,
 }
 
+/// What the stock light does with the visit's request ([`Visit::stocked`], entry.rs `conclude`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stocked {
+    /// Under the screen, never let go: the request goes; the pipelines the view draws with then are
+    /// the ones the screen waits for.
+    Removed,
+    /// In play, nothing published: what the view has stays (the warm empty texture at share 0, the
+    /// stock light's uniform exactly, where it was asked for; else nothing, and nothing is added).
+    Kept,
+    /// In play, a volume published: the empty texture [`GAVE_UP`] replaces it, with no change of key
+    /// bits.
+    Emptied,
+}
+
 impl Visit {
     pub(crate) fn done(&self) -> bool {
         matches!(self.phase, Phase::Lit | Phase::Stock)
+    }
+
+    /// [design] What its stock light does with its request, decided on whether the screen still
+    /// covers it, not on the phase that got there: `screen`, a start's or a travel's screen up as the
+    /// stock light is decided, and never let go by the visit ([`Visit::lifted`]). Under it the request
+    /// may go: what the view is specialised for again is waited for there. Once it is down (it lifted
+    /// at the hold, or came down first: the pipelines' cap, its timeout), the view keeps its bindings,
+    /// since taking the bindings component away changes the view's layout key and every mesh
+    /// pipeline key it draws, so the room's pipelines would be specialised again in front of the
+    /// player (docs/design/rtgi-entry.md "Why the empty texture is bound first"): a published volume
+    /// is replaced by an empty texture, else what is there stays.
+    pub(crate) fn stocked(&self, screen: bool) -> Stocked {
+        match (screen && self.lifted.is_none(), self.published) {
+            (true, _) => Stocked::Removed,
+            (false, Some(_)) => Stocked::Emptied,
+            (false, None) => Stocked::Kept,
+        }
     }
 
     /// How long it held the screen.
@@ -121,8 +154,8 @@ pub(crate) enum Do {
     /// The screen is let go while the room is still being solved, and how ("at the limit of ..").
     Lifted(Place, String),
     Lit(Place),
-    /// The stock light for the visit, and why; the request goes (a late visit's keeps an empty
-    /// texture bound).
+    /// The stock light for the visit, and why; what becomes of the request is [`Visit::stocked`]'s
+    /// (under the screen it goes; in play an empty texture stays bound).
     Stock(Place, String),
 }
 
@@ -331,8 +364,10 @@ impl Visits {
 
     /// The screen came down (its own cap for pipelines, its timeout) before the visit was done: a
     /// room still being solved goes on late, as at the hold; otherwise the stock light at once, in
-    /// the frame it came down, before anything of the request is drawn uncovered. Nothing for a visit
-    /// already late.
+    /// the frame it came down, before anything of a published volume is drawn uncovered. The screen
+    /// is down, so the caller keeps the view's bindings ([`Visit::stocked`] with no screen): a
+    /// volume published and not yet drawn gives way to the empty texture [`GAVE_UP`], the warm one
+    /// stays. Nothing for a visit already late.
     pub(crate) fn uncovered(&mut self, now: Instant) -> Option<Do> {
         let why = match self.visit.filter(|v| !v.done() && v.lifted.is_none())?.phase {
             Phase::Working => return self.lift(now, "as it came down first".into()),
