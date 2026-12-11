@@ -2316,3 +2316,84 @@ target through every phase of the attack and fired only once turned to it
   and `combat-violet` check it. Before: a 2-minute NCR–Fiend battle had 84 frames over 10°
   (up to 47°) and shots up to 29° off; after: none over 10° (largest 3.6°), shots within
   0.9°.
+
+## 24. A target out of reach: hide, move on, attack once reachable (#5260)
+
+All of it is `[design]`: the original's handling of a target an actor cannot reach is not
+documented here. Before, a fighter whose target stood where it could not get to (a roof,
+a rock, across a gap with no navmesh path) held its ground in the open or kept walking to
+the end of a way that did not reach, and the player could shoot it at leisure; a melee
+fighter or a creature had no answer at all.
+
+- **Spotting it** (`fnv_ai::alert`, `Ai::close_in`): a chase of a target the fighter sees
+  and attacks from its distance (`Awarenesses::engage`) counts a try as out of reach when
+  it finds no way (no navmesh near where it aims, or no path), or a way whose end is not
+  within its distance plus `REACH_SLACK` (64) of where it aimed, height counted, nor
+  within `REACH_HEIGHT` (128) of it in height unless its distance is greater (a gun's:
+  a gunman's way below a roof reaches a player on it, a blow's does not; `way_reaches`).
+  Two such tries in a row (`REACH_TRIES`: a failed way is tried again after
+  `NO_WAY_RETRY_SECONDS`, a way that ends short is walked first) and the target is out of
+  reach: `fnv_game::combat_group::Tactics::out_of_reach`, log `cannot reach …: no way to
+  it` / `its way ends beyond its reach, twice; it closes in no more (aimed at …, its way
+  ends at …)`. A way that reaches resets the count, so a target running about on the same
+  ground never counts. A way that ends short of where it aimed (the target's place, led
+  ahead of a running target) is tried once more to where the target stands now, unled
+  (`reaches_unled`, searched without walking it): a lead past a wall or off the navmesh is
+  no reason to count a target on open ground out of reach (a gecko chasing a running
+  trooper on Goodsprings' street was counted out of reach twice before, #7316). A way
+  that ends short of an actor the AI walks (an NPC or a creature, not the player) never
+  counts; only no way at all does. Such an actor stands on the navmesh or where a script
+  put it, and its place in the game can keep the height a script gave it: NCR troopers
+  MoveTo'd beside a player still falling into a fight (smoke `ncr-fiends` and the combat
+  scenarios on its save) kept theirs about 190 units above the rock they stood on, and
+  a fiend counted them out of its reach on open ground (#7316).
+- **While out of reach** the AI closes in no more: it goes to the post the combat AI gives
+  it, or stands facing its target. Every `REACH_PROBE_SECONDS` (2) it looks for a way that
+  reaches (the chase's own aim, `chase_goal`, searched with `NavGraph::can_reach`, not
+  walked). With one it drops its hiding post, logs `can reach … again: it closes in`, and
+  chases as before. Another target ends it too.
+- **A gunman whose gun still reaches** (`npc_combat::hides_out_of_reach`): no path is no
+  reason to stop shooting. A gunman so marked hides only when its gun cannot reach the
+  target from where it stands: beyond its gun's reach (`GunReach::holds` says `Far`), or no
+  line of fire on it (it does not see it, or a wall stops its shot with no step aside) for
+  `GUN_BLIND_HIDE` (1 s). In range with a line of fire (a player on a rock across a river)
+  it stays where the AI holds it and shoots, with its cover and other gun tactics as usual.
+  A gunman that was hiding and has a line of fire again logs `… has a line of fire on … out
+  of its reach …: it leaves its hiding place to shoot`.
+- **Hiding** (nvforever `npc_combat`, `combat_tactics::find_hide`): every fighter so marked,
+  melee fighter or creature alike, and a gunman whose gun cannot reach (no Take Cover
+  Chance roll), looks within
+  `HIDE_RADIUS` (1,024) for a navmesh cover edge (`fnv_nav::CoverEdge`) that faces its
+  target, nearest first, and takes the place `COVER_STANDOFF` behind it where it has room
+  (`spot_with_room`) and its target's eyes have no line of fire on its chest
+  (`detection::clear_sight`). Not a place another fighter's post holds, nor one it gave up.
+  Post `Hide`, run there turned the way it goes (`residents`), log `… hides from …, out of
+  its reach`. Unlike a gunman's cover (§12.6) it needs no peek point and no distance from
+  the target: it is there not to be shot.
+- **Moving on** (`ReachHide::leave`): hurt (its health falls), or at its place with its
+  target having a line of fire on it (looked at every `HIDE_LOOK_EVERY`, 0.25 s) for
+  `HIDE_SEEN_FOR` (1 s) in a row, it gives the place up and looks for another, at most
+  every `HIDE_MOVE_GAP` (2 s) so a fighter hit on its way does not turn about at every hit.
+  A place the AI found no way to is given up at once. The latest 8 places given up are not
+  taken again. Log `… leaves its hiding place from …: hurt there` / `its target has a line of
+  fire on it there` / `no way there`.
+- **Nowhere to hide** (`combat_tactics::withdraw_point`): it moves `WITHDRAW_STEP` (1,024)
+  straight away from its target, turning up to 90° either way where the navmesh does not
+  go on (as a flight's last try, §12.2), to a place farther from the target; post
+  `Withdraw`, log `… has nowhere to hide from …, out of its reach: it moves away`. Hurt or
+  seen there it moves again. With nowhere to go either it stands and logs `… and nowhere to
+  go` (the `Cornered` event's counterpart).
+- **Attacking again**: once the AI finds a way that reaches, `npc_combat` logs `… can reach …
+  again …: it leaves its hiding place to attack` and the fighter fights as usual.
+- **Summary**: the `npc combat summary` line ends `N hid from a target out of reach (M moved
+  to a new spot, K moved away with nowhere to hide, J reached it again)`.
+- **Checks**: unit tests in `crates/fnv-ai/tests/carry.rs` (a target off the navmesh and one
+  on a roof over it: out of reach only on the second try, no more closing in, a hiding post
+  walked to, a new one taken, attacked once it comes down; a target running about on the
+  ground is never out of reach), `combat_tactics` (hiding places behind a rock on a
+  synthetic navmesh, a move away where there is none) and `npc_combat` (when a hiding place
+  is given up; `hides_out_of_reach`: a gunman in range with a line of fire does not hide).
+  Smoke `combat-out-of-reach-roof-melee` (the player on the roof of Goodsprings' general
+  store: a gecko finds the player out of reach, hides, and attacks once the player is back
+  on the ground) and `combat-out-of-reach-roof-gunman` (a nightkin's rifle reaches the roof:
+  it keeps shooting and never hides).

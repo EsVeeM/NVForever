@@ -3651,7 +3651,9 @@ impl Core {
                 if let Some(t) = use_target {
                     self.use_aims.insert(r.actor, t);
                 }
-                if tactics.posts.get(&r.actor).is_some_and(|p| p.kind == fnv_game::combat_group::PostKind::Cover) {
+                // A run to cover, or to hide from a target out of reach (§24), turns the
+                // way it goes.
+                if tactics.posts.get(&r.actor).is_some_and(|p| matches!(p.kind, fnv_game::combat_group::PostKind::Cover | fnv_game::combat_group::PostKind::Hide | fnv_game::combat_group::PostKind::Withdraw)) {
                     self.to_cover.insert(r.actor);
                 }
             }
@@ -3814,6 +3816,8 @@ impl Core {
                         | AiEvent::Flee { .. }
                         | AiEvent::FleeArrived { .. }
                         | AiEvent::Cornered { .. }
+                        | AiEvent::OutOfReach { .. }
+                        | AiEvent::Reachable { .. }
                         | AiEvent::SearchOver { .. }
                         | AiEvent::PackageHolds { .. }
                         | AiEvent::SearchBack { .. }
@@ -4221,6 +4225,19 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
             "is cornered by {}: nowhere to flee, {}",
             if *from == FormId::PLAYER_REF { "the player".to_string() } else { n(from) },
             if *hides { "hides where it is, crouched" } else { "stands" }
+        ),
+        AiEvent::OutOfReach { target, why, away, end, at } => format!(
+            "cannot reach {}, {away:.0} units away: {}, twice; it closes in no more (aimed at ({:.0}, {:.0}, {:.0}){})",
+            if *target == FormId::PLAYER_REF { "the player".to_string() } else { n(target) },
+            why.text(),
+            at[0],
+            at[1],
+            at[2],
+            end.map_or(String::new(), |e| format!(", its way ends at ({:.0}, {:.0}, {:.0})", e[0], e[1], e[2]))
+        ),
+        AiEvent::Reachable { target, away } => format!(
+            "can reach {} again, {away:.0} units away: it closes in",
+            if *target == FormId::PLAYER_REF { "the player".to_string() } else { n(target) }
         ),
         AiEvent::SearchOver { why } => format!("stops searching: {why}"),
         AiEvent::PackageHolds { package, held: true } => format!("keeps to its package {} in the fight (Continue During Combat)", n(package)),
