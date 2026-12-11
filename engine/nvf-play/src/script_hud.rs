@@ -74,8 +74,17 @@ pub struct ScriptHud {
 impl ScriptHud {
     /// A message box was shown: remember its text for when it reaches the front.
     pub fn message_box(&mut self, b: BoxMessage) {
-        // One log line: the text's CR LF line ends (MESG DESC) would split it.
-        info!("message box shown: {} {:?}", b.text.replace("\r\n", "\n").replace(['\r', '\n'], " / "), b.shown().iter().map(|(_, t)| *t).collect::<Vec<_>>());
+        // One log line: the text's CR LF line ends (MESG DESC) would split it. The record and
+        // the buttons drawn (their indices in the record) close it, so that smoke matches
+        // on those rather than on the game's words (#6546).
+        let shown = b.shown();
+        info!(
+            "message box shown: {} {:?} [message {:08X}, buttons {:?}]",
+            b.text.replace("\r\n", "\n").replace(['\r', '\n'], " / "),
+            shown.iter().map(|(_, t)| *t).collect::<Vec<_>>(),
+            b.message,
+            shown.iter().map(|(i, _)| *i).collect::<Vec<_>>()
+        );
         if b.message == 0 {
             self.formless.push(b);
             let extra = self.formless.len().saturating_sub(FORMLESS_KEPT);

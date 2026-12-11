@@ -365,9 +365,26 @@ fn prepass_coverage_applies(mesh_key: MeshPipelineKey, samples: u32) -> bool {
 /// `COVERAGE_SAMPLES_<n>`, and `extra`) returns the share of the pixel the shape covers as
 /// a sample mask (coverage.wesl), instead of testing the alpha at the cutoff. The depth
 /// buffer then holds the shape on exactly the samples it covers, so the main pass
-/// (`PREPASS_COVERAGE`) neither tests the alpha nor uses alpha to coverage: it tests depth
-/// for equality and writes none ([`depth_equal`]). Returns whether it applies; a pipeline
-/// it does not apply to is left as it was.
+/// (`PREPASS_COVERAGE`) uses no alpha to coverage: it tests depth for equality and writes
+/// none ([`depth_equal`]). Returns whether it applies; a pipeline it does not apply to is
+/// left as it was.
+///
+/// Clear texels on a surface in the same plane (#5823): the main pass also drops a fragment
+/// the prepass covered no sample of, by the prepass's own rule (`sample_mask` of
+/// `edge_share`, the sample count passed to both passes). The equality alone does not: where
+/// another surface lies in the shape's plane, the depth the prepass holds under the shape's
+/// clear texels is that surface's, equal to the shape's own, and the clear texels were drawn.
+/// The Tops' grime drips (`architecture\strip\nv_thetops-casino01.nif`, shape
+/// `NV_TheTops-Casino01:10`: `textures\decals\GrimeDecals256.dds`, DXT5, 59 % of its texels
+/// at alpha 0 and near black there; NiAlphaProperty 0x12ED, threshold 70, so alpha-tested;
+/// no decal bit) lie in the plane of the plaster wall `:7` [observed: `fnvtool nif decode`].
+/// With 4x multisampling and without the offset that draws a shape over an earlier one it
+/// lies on (`model::draw_over_earlier`, #5798, which came after 0.9.0) they stood on a black
+/// panel, as in player report R-R8YJJG7Z [observed 2026-12-10: the smoke scenario
+/// `tops-grime-decal-cutout`'s frame with that offset switched off]; the offset hid it for
+/// shapes of one model, the drop covers surfaces of other models too. Where the depths
+/// differ the drop changes nothing: those fragments failed the equality already (the
+/// Prospector Saloon at noon was the same to the pixel with and without it).
 ///
 /// Why: with alpha to coverage in the main pass, the shader had to run for every layer of
 /// overlapping cut-outs nearer than the depth the prepass wrote (the transparent texels
@@ -384,22 +401,26 @@ fn prepass_coverage(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
     if !prepass_coverage_applies(mesh_key, samples) {
         return false;
     }
+    let samples_def = match samples {
+        2 => "COVERAGE_SAMPLES_2",
+        4 => "COVERAGE_SAMPLES_4",
+        _ => "COVERAGE_SAMPLES_8",
+    };
     if descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
         depth_prepass_fragment(descriptor, shader);
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push("COVERAGE_MASK".into());
-            fragment.shader_defs.push(match samples {
-                2 => "COVERAGE_SAMPLES_2",
-                4 => "COVERAGE_SAMPLES_4",
-                _ => "COVERAGE_SAMPLES_8",
-            }.into());
+            fragment.shader_defs.push(samples_def.into());
             if let Some(extra) = extra {
                 fragment.shader_defs.push(extra.into());
             }
         }
     } else {
+        // The main pass works out the prepass's samples again only to drop a fragment that
+        // has none (see "Clear texels on a surface in the same plane" above).
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push("PREPASS_COVERAGE".into());
+            fragment.shader_defs.push(samples_def.into());
         }
         depth_equal(descriptor, mesh_key);
     }
@@ -627,6 +648,30 @@ fn blended_discard_applies(descriptor: &RenderPipelineDescriptor, mesh_key: Mesh
         && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
         && !descriptor.multisample.alpha_to_coverage_enabled
         && descriptor.depth_stencil.as_ref().is_none_or(|d| d.depth_write_enabled != Some(true) && !d.stencil.is_enabled())
+}
+
+/// The main pass's shader def by which every lit alpha-blended shape that
+/// [`lit_blend_display_applies`] admits has its colour scaled as an unlit one's is
+/// ([`blend_colour_scale`]), so its blend puts about what the game's display-value blend
+/// puts [hypothesis, docs/spec-notes/nif.md §6 "Alpha blend of lit glass", #5910]. Not
+/// glass alone: decals, cobwebs and any other lit SRC_ALPHA / INV_SRC_ALPHA shape take it
+/// too; only the Prospector Saloon's glasses were looked at in frames. Only with the
+/// original's lighting order (not under Physical lighting).
+pub const LIT_BLEND_DISPLAY_DEF: &str = "NVF_LIT_BLEND_DISPLAY";
+
+/// Whether a pipeline takes [`LIT_BLEND_DISPLAY_DEF`]: the main pass of a plain alpha blend
+/// (SRC_ALPHA / INV_SRC_ALPHA; not premultiplied window glass, additive or multiplied
+/// shapes), not under Physical lighting (`physical`), and not hair (its edges keep their
+/// look, nif.md §6 "Hair"), a landscape layer (its alpha is the painted opacity of one
+/// texture over another, not glass) or the Pip-Boy screen. Whether the shape is lit is
+/// read in the shader (an unlit one is scaled there already).
+fn lit_blend_display_applies(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: &NifSurfaceKey, physical: bool) -> bool {
+    mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_ALPHA
+        && !physical
+        && !key.hair
+        && !key.terrain_layer
+        && !key.pipboy_screen
+        && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
 }
 
 /// Give a pipeline [`BLENDED_DEF`] where [`blended_discard_applies`]. Call last in
@@ -1220,6 +1265,13 @@ impl MaterialExtension for NifSurface {
             depth_stencil.bias.constant = raster_bias(depth_stencil.bias.constant);
             if key.bind_group_data.decal {
                 depth_stencil.bias = decal_bias(depth_stencil.bias);
+            }
+        }
+        if lit_blend_display_applies(descriptor, key.mesh_key, &key.bind_group_data, crate::authored::physical_pbr()) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(LIT_BLEND_DISPLAY_DEF));
+                static NOTED: std::sync::Once = std::sync::Once::new();
+                NOTED.call_once(|| info!("nif material: every lit alpha blend (glass and any other; not hair, landscape layers or the Pip-Boy screen) takes the display-value blend factor ({LIT_BLEND_DISPLAY_DEF}, #5910)"));
             }
         }
         // Last: it reads the depth write and alpha to coverage set above.
@@ -2007,6 +2059,16 @@ mod tests {
         assert!(has(&main, "PREPASS_COVERAGE") && !has(&main, "SOFT_EDGES"));
         assert!(!main.multisample.alpha_to_coverage_enabled);
         assert_eq!(depth_state(&main), EQUAL_DEPTH);
+        // The main pass knows the prepass's sample count, to drop what it covered none of (#5823).
+        for samples in [2, 4, 8] {
+            let mut prepass = prepass_pipeline(samples);
+            soft_edges(&mut prepass, key);
+            let mut main = main_pipeline(samples, None);
+            soft_edges(&mut main, key);
+            let def = ShaderDefVal::Bool(format!("COVERAGE_SAMPLES_{samples}").into(), true);
+            let defs = |d: &RenderPipelineDescriptor| d.fragment.as_ref().unwrap().shader_defs.clone();
+            assert!(defs(&prepass).contains(&def) && defs(&main).contains(&def), "{samples} samples");
+        }
         // Grass: the same, with its own share.
         let mut prepass = prepass_pipeline(8);
         assert!(grass_edges(&mut prepass, key));
@@ -2057,6 +2119,44 @@ mod tests {
         let n = (share * count as f32 + 0.5).clamp(0.0, count as f32) as u32;
         let start = (frag.0 + 2 * frag.1) % count;
         (0..n).fold(0, |mask, i| mask | 1 << ((order >> (4 * ((start + i) % count))) & 15))
+    }
+
+    /// coverage.wesl `edge_share`, in Rust (`width`: the alpha's change across a pixel).
+    fn edge_share(alpha: f32, cutoff: f32, width: f32) -> f32 {
+        ((alpha - cutoff) / width.max(0.0001) + 1.0).clamp(0.0, 1.0)
+    }
+
+    /// #5823: the main pass under prepass coverage drops a fragment the prepass covered no
+    /// sample of, by the prepass's own rule, so a clear texel never reaches a surface lying in
+    /// the shape's plane. The Tops' grime drips: NiAlphaProperty 0x12ED, threshold 70 (blend
+    /// and test GREATER, alpha-tested at 70.5/255), texels at alpha 0 and near black.
+    #[test]
+    fn prepass_coverage_main_pass_drops_what_the_prepass_left_uncovered() {
+        let cutoff = match crate::nif_spawn::alpha_mode(0x12ED, 70) {
+            AlphaMode::Mask(c) => c,
+            other => panic!("the grime drips are alpha-tested, not {other:?}"),
+        };
+        assert!((cutoff - 70.5 / 255.0).abs() < 1e-6);
+        let shader = include_str!("nif_material.wesl");
+        let drop = "if sample_mask(edge_share(prepass_alpha, pbr_input.material.alpha_cutoff), in.position.xy) == 0u";
+        assert!(shader.contains(drop), "the main pass tests the prepass's samples");
+        // On the alpha before the view-angle falloff, which the prepass leaves out
+        // (nif_prepass.wesl), so the two agree on the samples.
+        let before = shader.find("let prepass_alpha = pbr_input.material.base_color.a;").expect("the alpha is kept before the falloff");
+        let falloff = shader.find("pbr_input.material.base_color.a *= falloff;").expect("the falloff");
+        assert!(before < falloff, "the alpha the drop tests is taken before the falloff");
+        for count in [2u32, 4, 8] {
+            for frag in [(0, 0), (3, 1), (640, 400)] {
+                for width in [0.0, 0.01, 0.1] {
+                    // A clear texel, and one well below the cut: no sample, dropped.
+                    assert_eq!(sample_mask(edge_share(0.0, cutoff, width), frag, count), 0);
+                    assert_eq!(sample_mask(edge_share(cutoff - 0.2, cutoff, width), frag, count), 0);
+                    // At or above the cut: every sample, kept and shaded as before.
+                    assert_eq!(sample_mask(edge_share(cutoff, cutoff, width), frag, count), (1 << count) - 1);
+                    assert_eq!(sample_mask(edge_share(1.0, cutoff, width), frag, count), (1 << count) - 1);
+                }
+            }
+        }
     }
 
     #[test]
@@ -2533,6 +2633,50 @@ mod tests {
         assert_eq!(blend_colour_scale(1.0), 1.0);
         assert_eq!(blend_colour_scale(0.0), 0.0);
         assert_eq!(blend_colour_scale(2.0), 1.0);
+    }
+
+    #[test]
+    fn lit_glass_blends_about_as_in_display_values() {
+        let display = |v: f32| v.powf(1.0 / MULTIPLY_GAMMA);
+        let linear = |v: f32| v.powf(MULTIPLY_GAMMA);
+        // The drinking glass of #5910 (drinkingglass01.nif, KitchenUtensils01.dds: alpha
+        // about 0.58 on the glass), lit to display 0.35 over a dark bar wall (display 0.1).
+        let (lit, a, behind) = (0.35, 0.58, 0.1);
+        let game = lit * a + behind * (1.0 - a);
+        let bevy = display(linear(lit) * a + linear(behind) * (1.0 - a));
+        let ours = display(linear(lit) * blend_colour_scale(a) * a + linear(behind) * (1.0 - a));
+        // Linear light made a film 0.03 brighter than the display-value blend; the factor
+        // brings it within 0.005.
+        assert!(bevy - game > 0.03, "{bevy} {game}");
+        assert!((ours - game).abs() < 0.005, "{ours} {game}");
+    }
+
+    #[test]
+    fn lit_blend_display_def_on_plain_blends_of_the_main_pass_only() {
+        let main = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+        let mut prepass = main.clone();
+        prepass.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+        let glass = NifSurfaceKey::from(&NifSurface::default());
+        let blend = MeshPipelineKey::BLEND_ALPHA;
+        assert!(lit_blend_display_applies(&main, blend, &glass, false));
+        // Not glass alone: any other lit plain blend, a decal among them, takes it too
+        // (nif.md §6 "Alpha blend of lit glass").
+        assert!(lit_blend_display_applies(&main, blend, &NifSurfaceKey::from(&NifSurface { decal: true, ..default() }), false));
+        // Not in a prepass, nor under Physical lighting.
+        assert!(!lit_blend_display_applies(&prepass, blend, &glass, false));
+        assert!(!lit_blend_display_applies(&main, blend, &glass, true));
+        // Not on opaque, premultiplied (window panes), additive or multiplied draws.
+        for other in [MeshPipelineKey::BLEND_OPAQUE, MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, MeshPipelineKey::BLEND_MULTIPLY] {
+            assert!(!lit_blend_display_applies(&main, other, &glass, false), "{other:?}");
+        }
+        // Not on hair, landscape layers or the Pip-Boy screen.
+        for surface in [
+            NifSurface { hair: true, ..default() },
+            NifSurface { terrain_repeat: 256.0, ..default() },
+            NifSurface { pipboy_screen: true, ..default() },
+        ] {
+            assert!(!lit_blend_display_applies(&main, blend, &NifSurfaceKey::from(&surface), false), "{surface:?}");
+        }
     }
 
     #[test]

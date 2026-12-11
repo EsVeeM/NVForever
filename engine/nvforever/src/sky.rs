@@ -45,6 +45,7 @@ use bevy::math::Affine2;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{DistanceFog, ExtendedMaterial, FogFalloff, MaterialExtension};
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bevy::prelude::*;
 use fnv_nif::scene::{mesh_data, scene_objects, Decoded};
@@ -454,6 +455,19 @@ pub(crate) fn light_unit() -> f32 {
 /// camera's tonemapper so the display value reaches the image-space grade (sky.wesl).
 pub type SkyMaterial = ExtendedMaterial<StandardMaterial, SkyDisplay>;
 
+/// Shared storage buffer carrying the live per-frame sun direction (`xyz`, `w = 1` active)
+/// for every sky part (`SkyDisplay::smooth_sun`). Updated in place via `ShaderBuffer`
+/// (`queue.write_buffer`) so the visible sun disc, glare, and moon glow glide every frame
+/// without mutating `Assets<SkyMaterial>` or recreating GPU bind groups (#897, #6175).
+#[derive(Resource, Clone)]
+pub struct SmoothSkySun(pub Handle<ShaderBuffer>);
+
+/// Pack a Bevy-space sun direction into the `smooth_sun` `vec4<f32>` (`w = 1` when valid).
+pub(crate) fn smooth_sun_value(dir: Vec3) -> [f32; 4] {
+    let d = dir.normalize_or_zero();
+    if d == Vec3::ZERO { [0.0; 4] } else { [d.x, d.y, d.z, 1.0] }
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct SkyDisplay {
     #[uniform(100)]
@@ -474,6 +488,9 @@ pub struct SkyDisplay {
     #[texture(105)]
     #[sampler(106)]
     pub atmo_lut: Option<Handle<Image>>,
+    /// Live per-frame sun direction (`xyz`, `w > 0.5` when active; [`SmoothSkySun`]).
+    #[storage(107, read_only, visibility(fragment))]
+    pub smooth_sun: Handle<ShaderBuffer>,
 }
 
 /// What the sky's parts take besides their own colour (sky.wesl): the sky level, linear
@@ -587,7 +604,38 @@ impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "sky.wesl");
         app.add_plugins(MaterialPlugin::<SkyMaterial>::default());
+        app.add_systems(Update, sync_smooth_sun.after(update_sky));
     }
+}
+
+/// Write the live per-frame sun direction into [`SmoothSkySun`] in place (zero material
+/// mutation or bind-group recreation, #897, #6175), holding still indoors and while photo
+/// mode holds the view.
+pub fn sync_smooth_sun(
+    sky: Option<Res<SkyState>>,
+    smooth: Option<Res<SmoothSkySun>>,
+    buffers: Option<ResMut<Assets<ShaderBuffer>>>,
+    photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
+    mut last: Local<Option<[f32; 4]>>,
+) {
+    if photo.as_deref().is_some_and(|p| p.holds_view()) {
+        return;
+    }
+    let (Some(sky), Some(smooth), Some(mut buffers)) = (sky, smooth, buffers) else {
+        return;
+    };
+    if sky.interior.is_some() {
+        return;
+    }
+    let next = smooth_sun_value(sky.sun_light_dir());
+    if *last == Some(next) {
+        return;
+    }
+    if let Some(mut buf) = buffers.get_mut(&smooth.0) {
+        buf.clear();
+        buf.extend_from_slice(&[next]);
+        *last = Some(next);
+    };
 }
 
 /// Live session weather visual overrides synced from `fnv_game::Game` by
@@ -1402,6 +1450,11 @@ impl SkyState {
     /// [`Self::sun_light_hour`]: what `update_sky` hands [`aim_sun`].
     pub(crate) fn sun_light_dir(&self) -> Vec3 {
         game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.sun_light_hour(), SUN_SOUTH))
+    }
+
+    /// Sun elevation above the horizon in degrees at [`Self::sun_light_hour`].
+    pub(crate) fn sun_light_elevation(&self) -> f32 {
+        self.sun_elevation_at(self.sun_light_hour())
     }
 
     /// Physical lighting's gain on the directional light as `update_sky` sets it now
@@ -2300,11 +2353,24 @@ pub fn setup_sky(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut textures: ResMut<TextureCache>,
     data: Res<GameData>,
     sky: Res<SkyState>,
     map: Option<Res<bevy::light::DirectionalLightShadowMap>>,
+    existing_smooth: Option<Res<SmoothSkySun>>,
 ) {
+    let smooth_sun = match existing_smooth {
+        Some(existing) => existing.0.clone(),
+        None => {
+            let handle = buffers.add(ShaderBuffer::new(
+                vec![smooth_sun_value(sky.sun_light_dir())],
+                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+            ));
+            commands.insert_resource(SmoothSkySun(handle.clone()));
+            handle
+        }
+    };
     let sun_tex = sky.climate.sun_texture.as_deref().and_then(|t| textures.get(t, true, &data, &mut images, None));
     let glare_tex = sky.climate.sun_glare_texture.as_deref().and_then(|t| textures.get(t, true, &data, &mut images, None));
     let atmosphere = sky_shapes(&data, "meshes\\sky\\atmosphere.nif").into_iter().next().unwrap_or_else(fallback_dome);
@@ -2323,6 +2389,7 @@ pub fn setup_sky(
             let mut m = sky_material(StandardMaterial::default(), 2.0);
             m.extension.sun_texture = sun_tex;
             m.extension.glare_texture = glare_tex.clone();
+            m.extension.smooth_sun = smooth_sun.clone();
             m
         })),
         sky_transform(Vec3::ZERO),
@@ -2344,6 +2411,7 @@ pub fn setup_sky(
                         1.0,
                     );
                     m.extension.glare_texture = glare_tex.clone();
+                    m.extension.smooth_sun = smooth_sun.clone();
                     m
                 })),
                 // Inside the atmosphere dome, which writes depth ([`CLOUD_INSET`]).
@@ -2381,6 +2449,7 @@ pub fn setup_sky(
                     // Additive (NiAlphaProperty ONE/ONE): the texture's alpha weighs the
                     // colour only where the shader flags set Alpha_Texture (sky.wesl).
                     m.extension.light.params.y = if shape.alpha_texture { 1.0 } else { 0.0 };
+                    m.extension.smooth_sun = smooth_sun.clone();
                     m
                 })),
                 Transform { rotation: game_to_bevy().rotation, scale: Vec3::splat(0.9 * SKY_INNER / radius), ..default() },
@@ -2403,7 +2472,11 @@ pub fn setup_sky(
             Name::new("Moon disc"),
             MoonDisc { phases, shown: None },
             Mesh3d(meshes.add(Mesh::from(Rectangle::new(MOON_SIZE, MOON_SIZE)))),
-            MeshMaterial3d(materials.add(moon_material())),
+            MeshMaterial3d(materials.add({
+                let mut m = moon_material();
+                m.extension.smooth_sun = smooth_sun.clone();
+                m
+            })),
             Transform::from_scale(Vec3::ZERO),
             NotShadowCaster,
             NotShadowReceiver,
@@ -2919,7 +2992,9 @@ pub fn update_night_sky(
         return;
     }
     let indoors = sky.interior.is_some();
-    let sun_dir = game_to_bevy().rotation * Vec3::from_array(sun_direction(&sky.climate, sky.hour, SUN_SOUTH));
+    // Move the moon disc smoothly every frame with the game clock (`sun_light_dir`),
+    // while keeping its texture/alpha material refresh on the sky's half-minute cadence (#6175).
+    let sun_dir = sky.sun_light_dir();
     let (star_vis, moon_vis) = if indoors { (0.0, 0.0) } else { sky.night_visibility() };
     let refresh = *last != Some((sky.hour, sky.days_passed));
     *last = Some((sky.hour, sky.days_passed));
@@ -5038,6 +5113,101 @@ mod tests {
         }
         // Spot light (`SPOT_SHADOW_TEXEL_SIZE`) and non-world views stay unchanged.
         assert!((temporal_texels(SPOT_SHADOW_TEXEL_SIZE, true) - temporal_texels(SPOT_SHADOW_TEXEL_SIZE, false)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn smooth_sun_tracks_sub_step_clock_and_holds_in_photo_mode() {
+        let mut app = App::new();
+        app.init_resource::<Assets<ShaderBuffer>>();
+        let mut sky = SkyState::default();
+        sky.climate.sunrise = (6.0, 7.0);
+        sky.climate.sunset = (18.0, 19.0);
+        sky.set_hour(10.0, true);
+        let init = smooth_sun_value(sky.sun_light_dir());
+        let handle = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().add(ShaderBuffer::new(
+            vec![init],
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        ));
+        app.insert_resource(sky)
+            .insert_resource(SmoothSkySun(handle.clone()))
+            .insert_resource(nvf_play::photo_mode::PhotoMode::default())
+            .add_systems(Update, sync_smooth_sun);
+
+        app.update();
+        let at_start = app.world().resource::<Assets<ShaderBuffer>>().get(&handle).unwrap().cast_slice::<[f32; 4]>().unwrap()[0];
+        assert_eq!(at_start, init);
+
+        // Advance less than a half-minute step: `sky.hour` stays at 10.0, `smooth_sun` advances.
+        // The day stays the sky's own (0): a later day would read as a whole-day wait (#5483)
+        // and step the sky's hour.
+        let sub_step = 10.0 + 1.0 / 360.0;
+        app.world_mut().resource_mut::<SkyState>().follow_game_clock(sub_step, 0.0);
+        assert_eq!(app.world().resource::<SkyState>().hour, 10.0);
+        let expected = smooth_sun_value(app.world().resource::<SkyState>().sun_light_dir());
+        assert_ne!(expected, at_start);
+        app.update();
+        let after_sub = app.world().resource::<Assets<ShaderBuffer>>().get(&handle).unwrap().cast_slice::<[f32; 4]>().unwrap()[0];
+        assert_eq!(after_sub, expected);
+
+        // Holding the view in photo mode freezes the smooth sun buffer until released.
+        {
+            let mut photo = app.world_mut().resource_mut::<nvf_play::photo_mode::PhotoMode>();
+            photo.on = true;
+            photo.coop = true;
+        }
+        let held_step = 10.0 + 2.0 / 360.0;
+        app.world_mut().resource_mut::<SkyState>().follow_game_clock(held_step, 0.0);
+        app.update();
+        let while_held = app.world().resource::<Assets<ShaderBuffer>>().get(&handle).unwrap().cast_slice::<[f32; 4]>().unwrap()[0];
+        assert_eq!(while_held, expected);
+
+        // Releasing photo mode catches up to the live clock immediately.
+        app.world_mut().resource_mut::<nvf_play::photo_mode::PhotoMode>().on = false;
+        let expected_released = smooth_sun_value(app.world().resource::<SkyState>().sun_light_dir());
+        assert_ne!(expected_released, expected);
+        app.update();
+        let after_release = app.world().resource::<Assets<ShaderBuffer>>().get(&handle).unwrap().cast_slice::<[f32; 4]>().unwrap()[0];
+        assert_eq!(after_release, expected_released);
+    }
+
+    #[test]
+    fn update_night_sky_moves_moon_between_half_minute_steps() {
+        let mut app = App::new();
+        app.init_resource::<Assets<SkyMaterial>>();
+        let mut sky = SkyState::default();
+        sky.climate.sunrise = (6.0, 7.0);
+        sky.climate.sunset = (18.0, 19.0);
+        sky.climate.moons = 64;
+        sky.set_hour(22.0, true);
+        let dir0 = -sky.sun_light_dir();
+        assert!(dir0.y > MOON_HIDDEN_Y);
+        let moon_mat = app.world_mut().resource_mut::<Assets<SkyMaterial>>().add(moon_material());
+        app.insert_resource(sky)
+            .insert_resource(nvf_play::photo_mode::PhotoMode::default())
+            .add_systems(Update, update_night_sky);
+        app.world_mut().spawn((FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, Transform::IDENTITY));
+        let moon = app
+            .world_mut()
+            .spawn((
+                MoonDisc { phases: vec![None; MOON_PHASES.len()], shown: None },
+                MeshMaterial3d(moon_mat),
+                Transform::IDENTITY,
+            ))
+            .id();
+
+        app.update();
+        let pos0 = app.world().entity(moon).get::<Transform>().unwrap().translation;
+        assert!((pos0 - dir0 * SUN_DISTANCE).length() < 1e-2);
+
+        // Sub-step advance (< 1/120 h): moon transform moves smoothly while `sky.hour` holds.
+        // Same day as the sky's (0), so it is not read as a whole-day wait (#5483).
+        app.world_mut().resource_mut::<SkyState>().follow_game_clock(22.0 + 1.0 / 360.0, 0.0);
+        assert_eq!(app.world().resource::<SkyState>().hour, 22.0);
+        let dir1 = -app.world().resource::<SkyState>().sun_light_dir();
+        app.update();
+        let pos1 = app.world().entity(moon).get::<Transform>().unwrap().translation;
+        assert!((pos1 - dir1 * SUN_DISTANCE).length() < 1e-2);
+        assert!((pos1 - pos0).length() > 1.0, "moon disc must advance between half-minute steps");
     }
 
     /// #5857: the Mojave's climate (NVDefaultClimate TNAM: sunrise 06:00-08:00, sunset

@@ -1884,7 +1884,10 @@ Test aid (marked `NVForever (2026-11-19)`, `src/vulkan/mod.rs` `spirv_salt` and
 `src/vulkan/device.rs` `create_shader_module_impl`): `NVF_PLAY_TEST_SPIRV_SALT=<n>` XORs `n`
 into each shader module's SPIR-V generator word, which names only the tool that wrote it, so
 a driver's own shader cache sees new code: a first launch after a driver update, on demand,
-for measuring (perf/pipeline-cache). Without it nothing changes.
+for measuring (perf/pipeline-cache). `NVF_PLAY_TEST_SPIRV_SALT=run` (marked `NVForever
+(2026-12-11)`, `parse_spirv_salt`, #7331) takes the number from the clock, so a smoke
+scenario, whose environment is fixed text, starts with a cold driver cache every run.
+Without it nothing changes.
 
 Older Vulkan drivers (marked `NVForever (2026-11-28)`, `src/vulkan/descriptor.rs`
 `create_descriptor_pool`, #4951): a descriptor pool for a layout with no descriptors gets one

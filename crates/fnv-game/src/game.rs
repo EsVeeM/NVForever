@@ -184,7 +184,9 @@ pub struct GameConfig {
     /// [decision: test runs only; boxes with a choice still wait for the player].
     #[serde(default)]
     pub answer_ok_boxes: bool,
-    /// The host resolves vetoed KillActor limb requests against posed body data.
+    /// The host resolves dismemberment against posed body data after the hit: vetoed
+    /// KillActor limb requests, and the roll of a killing hit, before whose result the
+    /// victim's OnDeath waits ([`Game::run_held_deaths`], #7230).
     #[serde(default)]
     pub resolve_scripted_dismemberment: bool,
 }
@@ -2572,11 +2574,6 @@ pub struct Game<'a> {
     /// the activator (IsActorTalkingThroughActivator, `crate::talking_activators`). Not
     /// saved.
     pub talking_through: Option<(FormId, FormId)>,
-    /// An actor's Dialogue package walks the player to its trigger location before it
-    /// talks ("Do Not Control Target Movement" off, `fnv_ai`): where to, set again by
-    /// every AI update that needs it. The engine walks the player there while it is
-    /// fresh ([`PlayerLead::fresh`]). Not saved.
-    pub player_lead: Option<PlayerLead>,
     /// A farewell's end result script is running ([`Speech::farewell`], `Game::end_line`).
     /// Not saved: a save never lands inside a script.
     pub(crate) farewell_ending: bool,
@@ -2647,6 +2644,10 @@ pub struct Game<'a> {
     /// Deaths during a script run (KillActor, a script's damage) whose OnDeath blocks wait
     /// for the outermost script to finish, with their killers ([`Game::kill`]).
     deferred_deaths: Vec<(FormId, Option<FormId>)>,
+    /// Deaths from a hit whose OnDeath blocks wait for the host to roll the killing hit's
+    /// dismemberment ([`Game::run_held_deaths`]; only with
+    /// `GameConfig::resolve_scripted_dismemberment`).
+    held_deaths: Vec<(FormId, Option<FormId>)>,
     /// An NPC or creature leveled list changed during a script run, and the placed actors'
     /// inventory sources have not been worked out again since
     /// ([`Game::refresh_actor_inventory_sources`]). The refresh walks every placed actor,
@@ -3100,28 +3101,6 @@ impl GameSnapshot {
 
 pub const SNAPSHOT_FORMAT: &str = "fnv.game.state/1";
 pub(crate) const LAMBDA_SNAPSHOT_FORMAT: &str = "fnv.game.state/2-lambda-handles";
-
-/// The player led by an actor's Dialogue package to its trigger location
-/// ([`Game::player_lead`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlayerLead {
-    /// The actor whose package leads.
-    pub by: FormId,
-    /// The point to walk to, in the player's space.
-    pub to: [f32; 3],
-    /// When it was last set ([`Game::time`]).
-    pub at: f64,
-}
-
-impl PlayerLead {
-    /// How long a lead holds without being set again [our choice: a few AI updates].
-    pub const HOLD_SECONDS: f64 = 0.5;
-
-    /// Whether the lead still holds at game time `now`.
-    pub fn fresh(&self, now: f64) -> bool {
-        now - self.at <= Self::HOLD_SECONDS
-    }
-}
 
 /// The fields of this crate whose value is a tuple of form IDs alone
 /// (`Option<(FormId, FormId)>`, `Option<(FormId, Option<FormId>)>`), by name, for
@@ -3818,7 +3797,6 @@ impl<'a> Game<'a> {
             said_day: BTreeMap::new(),
             dialogue: None,
             talking_through: None,
-            player_lead: None,
             farewell_ending: false,
             line_after_menu: None,
             farewell_then: None,
@@ -3837,6 +3815,7 @@ impl<'a> Game<'a> {
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
             deferred_deaths: Vec::new(),
+            held_deaths: Vec::new(),
             actor_sources_stale: false,
             #[cfg(test)]
             actor_source_walks: 0,
@@ -6351,6 +6330,29 @@ impl<'a> Game<'a> {
         self.deferred_deaths.push((r, killer));
     }
 
+    /// `r` died of a hit while the host rolls dismemberment after hits: its OnDeath runs
+    /// once the roll is recorded ([`Game::run_held_deaths`]).
+    pub(crate) fn hold_death(&mut self, r: FormId, killer: Option<FormId>) {
+        self.held_deaths.push((r, killer));
+    }
+
+    /// The OnDeath blocks of the deaths from hits held for their dismemberment roll
+    /// ([`Game::hold_death`]): the host calls this once it has rolled the frame's hits, so
+    /// an OnDeath block's `IsLimbGone` sees the part the killing hit took. The three bounty
+    /// Fiends' OnDeath blocks pick the mangled head by `IsLimbGone 1` [observed:
+    /// FalloutNV.esm, CookCookScript 0x000F81BB, FiendVioletScript 0x000F81B9,
+    /// FiendDriverNephiScript 0x000F81BA; #7230]. In the original the OnDeath event came
+    /// fDyingTimer (2 s) after the death (npc-behaviour-compare.md §16.3), long after the
+    /// hit's dismemberment [hypothesis: that the roll comes before OnDeath; the 2 s
+    /// delay itself is not made here]. The next frame's [`Game::tick`] runs any left.
+    pub fn run_held_deaths(&mut self) {
+        while !self.held_deaths.is_empty() {
+            for (r, killer) in std::mem::take(&mut self.held_deaths) {
+                self.on_death(r, killer);
+            }
+        }
+    }
+
     /// The OnDeath blocks of deaths during the script run that just ended; deaths in those
     /// blocks run theirs after them.
     fn run_deferred_deaths(&mut self) {
@@ -6443,6 +6445,8 @@ impl<'a> Game<'a> {
     /// ran, each after the previous one was closed, layer5-captures.md §10.1–10.2].
     pub fn tick(&mut self) {
         self.frame += 1;
+        // A death from a hit whose dismemberment roll did not come in its frame.
+        self.run_held_deaths();
         self.sync_knvse_ini();
         self.expire_temp_refs();
         self.sync_player_level();
@@ -6524,22 +6528,7 @@ impl<'a> Game<'a> {
         let now = self.time;
         let ended: Vec<FormId> = self.script_looks.fading_out.iter().filter(|(_, &until)| until <= now).map(|(&r, _)| r).collect();
         for r in ended {
-            self.script_looks.fading_out.remove(&r);
-            let was = self.world.get(r).is_ok_and(|s| s.enabled());
-            if was {
-                if !self.enable_event_active.insert(r) {
-                    continue;
-                }
-                // The extender's OnDisable, matching plain Disable's PRE-update timing and
-                // null calling reference [hypothesis: not separately observed for a faded
-                // disable].
-                self.dispatch_event("OnDisable", vec![fnv_script::vm::XVal::Ref(r.0), fnv_script::vm::XVal::Num(0.0)], None);
-                self.enable_event_active.remove(&r);
-            }
-            let still_enabled = self.world.get(r).is_ok_and(|s| s.enabled());
-            if self.world.set_enabled(r, false).is_ok() && still_enabled {
-                self.script_looks.disabled_after_fade.push(r);
-            }
+            self.end_fade_out(r);
         }
         // `MoveToMarkerWithFade` moves whose fade out has ended.
         crate::functions::refs::finish_fade_moves(self);
@@ -8383,6 +8372,28 @@ impl<'a> Game<'a> {
     /// OnLoad, disabled ones included [hypothesis: OnLoad runs when the cell a reference
     /// is in now is loaded; observed for a disabled one, below; a moved one was not seen
     /// in the original].
+    /// End the `Disable 1` hold of `r` (`functions::refs::disable`): it is disabled now,
+    /// with the extender's OnDisable, and left for the engine to take
+    /// (`ScriptLooks::disabled_after_fade`).
+    fn end_fade_out(&mut self, r: FormId) {
+        self.script_looks.fading_out.remove(&r);
+        let was = self.world.get(r).is_ok_and(|s| s.enabled());
+        if was {
+            if !self.enable_event_active.insert(r) {
+                return;
+            }
+            // The extender's OnDisable, matching plain Disable's PRE-update timing and
+            // null calling reference [hypothesis: not separately observed for a faded
+            // disable].
+            self.dispatch_event("OnDisable", vec![fnv_script::vm::XVal::Ref(r.0), fnv_script::vm::XVal::Num(0.0)], None);
+            self.enable_event_active.remove(&r);
+        }
+        let still_enabled = self.world.get(r).is_ok_and(|s| s.enabled());
+        if self.world.set_enabled(r, false).is_ok() && still_enabled {
+            self.script_looks.disabled_after_fade.push(r);
+        }
+    }
+
     pub fn set_loaded(&mut self, cells: BTreeSet<FormId>) {
         let new: Vec<FormId> = cells.difference(&self.loaded_cells).copied().collect();
         let left: Vec<FormId> = self.loaded_cells.difference(&cells).copied().collect();
@@ -8400,6 +8411,24 @@ impl<'a> Game<'a> {
             self.fix_cell_levels(c);
         }
         self.loaded_cells = cells;
+        // A `Disable 1` hold of a reference whose cell was not loaded ends as its cell
+        // loads, before any of the cell's blocks run: the reference was not drawn, so no
+        // fade of it was showing [hypothesis: the original fades only what it draws, as
+        // `functions::refs::FADE_OUT_HOLD` notes]. Bison Steve's elevator (#6249): the
+        // repair's `Disable 1` of the far floor's GenericDestroyOnLoad trigger must read
+        // GetDisabled 1 in that trigger's OnLoad when the player rides down at once, or
+        // the OnLoad destroys the repaired door again
+        // (docs/spec-notes/doors.md §7).
+        let held: Vec<FormId> = self
+            .script_looks
+            .fading_out
+            .keys()
+            .copied()
+            .filter(|&r| self.cell_of(r).is_some_and(|c| new.contains(&c)))
+            .collect();
+        for r in held {
+            self.end_fade_out(r);
+        }
         // The references of a reset cell run their OnReset blocks, before OnLoad
         // (`crate::respawn`).
         for c in reset {

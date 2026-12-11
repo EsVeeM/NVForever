@@ -485,7 +485,8 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
     outline, and the colour, normal and ORM inside it are the shifted texels'. The outline
     does not move with the relief: near the cut, the shifted colour may come from texels the
     cut leaves transparent (drawn opaque). A multisampled view whose prepass writes the soft
-    edge (`PREPASS_COVERAGE`) does no alpha test in the main pass at all and agrees already.
+    edge (`PREPASS_COVERAGE`) tests in the main pass only whether the prepass covered any
+    sample (#5823), from the same unshifted alpha, and agrees as well.
 - Checking it: `NVF_PBR_VIEW=height` draws the height as stored (white high, the original
   height, not the inverted depth), read at the unshifted coordinates, and dark blue on shapes
   without a depth map. The exit summary line adds the builds that applied a height-only
@@ -861,6 +862,21 @@ reflection); computed on the CPU from what the renderer already lights the room 
   the sun.
 - **Falls back** to stage 1's interior content exactly when no lamp reaches the box and the
   box is the default one.
+- **A probe for each room near the eye** [design, #6108]. With the camera's cube alone, every
+  authored surface reflected the room the eye stood in: looking from Hidden Valley's small,
+  lamp-lit corridor (room marker 000E3498) through the door into McNamara's large command
+  room (000E3499), the command room's metal floor and pillars showed the corridor's bright
+  box, and one step in they showed the command room's own dimmer one [observed 2026-12-11,
+  a local metallic set on the war room's textures; the player report of #6108]. In an
+  interior with room markers, the 8 room boxes nearest the eye (0 for a box holding it,
+  within 4096 units; Bevy's reflection probes per view) each get a light probe whose cube
+  is that room's analytic room: its own box, the lamps reaching it, seen from the eye moved
+  into the box (the nearest point of it from outside, the eye itself inside), so a room's
+  reflection does not jump when the eye crosses into it. A fragment inside a probe's box
+  reads that probe's cube, any other the camera's. Same refill steps, worker fills and fades
+  as the camera's cube; chosen by distance, not by view, so turning around makes none.
+  Not under Physical lighting, where the camera's cube is paired with the sky's diffuse cube
+  (`engine/nvforever/src/reflection_sky/room_probes.rs`).
 - **When it is written.** With a room or ground lamps, besides stage 1's steps: the eye moved
   64 units from the last fill, a box moved 32, another set of lamps, a lamp's colour past
   1/128 or its place or radius past 8. Indoors against outdoors, another interior cell,
@@ -1034,6 +1050,40 @@ and is off by default and in both presets [design].
   (about 56 texels of a 256 map, 225 of a 1024 texture). The height maps are read at the
   level their screen footprint asks for (not the top level, as the shapes' march reads),
   with the base texture's sampler.
+- [design] **Depth control** (#7342). The settings row Terrain parallax depth
+  (`terrain-parallax-depth`, right after the switch: 0 % to 200 % in steps of 10 %, 100 % by
+  default) multiplies every height source's depth by its factor k: an authored set's `_p` at
+  its scalars' depth, a lone `_p` at the default 0.03, a ground pack's diffuse-alpha height at
+  0.03 (`nvf_assets::ALPHA_HEIGHT_DEPTH`). It is done on the CPU where the folded material's
+  GPU values are made (terrain.rs `TerrainLayersUniform::from`): each layer's and the base's
+  depth x k, and the march's scale and most layers x max(1, k), so the depths over the scale
+  stay at most 1, every quadrant keeps the one step grid (k is one value for all), and above
+  100 % the march takes more steps rather than longer ones (at 200 % a step is 1.6 % longer
+  than at 100 % at a view 20 degrees above the ground, 7 % at 45; longer only toward head-on,
+  where the whole shift is short, as the shader mixes the step count with the view's
+  steepness). terrain.wesl's code is not changed (only its comment on the values): the drawn shift is the depth over the scale x the
+  scale, so it grows with k alone, and the self-shadow's reach (the scale x the depth over the
+  scale) follows the relief by itself; its darkness, worked from the depths over the scale,
+  lightens below 100 % and stays as at 100 % above it [documented: terrain.wesl
+  `parallax_self_shadow`; the look is not judged in pictures]. So above 100 % the
+  self-shadowed area grows with the depth too: the shadow march reads the same scaled values
+  as the drawn march (the scale x max(1, k), the depths x k), and its samples toward the sun
+  lie the scale x the depth over the scale away, so a ridge's shadow reaches k times as far
+  across the ground as at 100 %, at the 100 % darkness [documented: terrain.rs
+  `TerrainLayersUniform::from`, terrain.wesl `parallax_self_shadow`; not seen in pictures].
+  At k = 1 the uniform is the one without the row, field
+  for field (the test `the_uniform_at_the_depth_rows_default_is_the_one_without_it`); a sunk
+  layer moves k times as far at k = 0.5 and 2, and the ridge test holds at 200 %
+  (`a_sunk_layer_moves_k_times_as_far_at_the_depth_row`,
+  `the_march_meets_the_ground_packs_ridges_at_200_percent`, CPU copies of the march). The
+  factor is kept apart from `Graphics` (as Volumetric light strength's is) and written into
+  each folded material that holds a height map when the row moves (`sync_parallax_depth`),
+  noted in `ParallaxEdits` and dropped by the bake copy, so the mesh terrain blend does not
+  recapture for it; a new material, or one given an alpha height later, takes the factor
+  then. At 0 % no layer has a depth and the march stops before reading a height map, but the
+  parallax pipeline still draws, so the switch off is the free choice. Above 100 % the march
+  reads up to twice as many steps' height maps at 200 % (its frame cost is not measured).
+  Greyed while Terrain parallax is off or greyed (Authored materials, Terrain anti-tiling).
 - [design] **The march** (round 2 of #3322, after the main session's pictures of the
   generated ground pack, 2026-11-22: vertical streaks, doubled and stair-stepped stripes,
   smeared texture and seams with the switch on). Round 1 marched at most 8 layers and

@@ -445,6 +445,7 @@ mod shared_table_tests {
         ("hardcore", "Gameplay"),
         ("lip-sync", "Gameplay"),
         ("true-iron-sights", "Gameplay"),
+        ("aim-down-sights", "Gameplay"),
         ("scope-3d", "Gameplay"),
         ("button-style", "Controller"),
         ("aim-assist", "Controller"),
@@ -543,6 +544,7 @@ mod shared_table_tests {
         ("terrain-height-blend", "Graphics"),
         ("terrain-anti-tiling", "Graphics"),
         ("terrain-parallax", "Graphics"),
+        ("terrain-parallax-depth", "Graphics"),
         ("mesh-terrain-blend", "Graphics"),
         ("occlusion-culling", "Graphics"),
         ("full-detail", "Graphics"),
@@ -586,6 +588,12 @@ mod shared_table_tests {
         ("name-tags", "Gameplay"),
         ("name-tag-near", "Gameplay"),
         ("name-tag-far", "Gameplay"),
+        ("coop-voice", "Gameplay"),
+        ("coop-voice-input", "Gameplay"),
+        ("coop-voice-mode", "Gameplay"),
+        ("coop-voice-threshold", "Gameplay"),
+        ("coop-voice-mic", "Gameplay"),
+        ("coop-voice-volume", "Gameplay"),
         // The co-op connection rows (nvforever `coop/net_settings.rs`).
         ("coop-connection", "Gameplay"),
         ("coop-router-port", "Gameplay"),
@@ -883,6 +891,18 @@ mod shared_table_tests {
         assert_eq!(at("terrain-parallax"), "Graphics > Detail and Distance", "after terrain anti-tiling (#3322)");
         assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "terrain-anti-tiling"], "it draws the authored height maps, and never marches under anti-tiling (#5135)");
         assert!(needs("terrain-parallax").iter().any(|r| r.parent == "terrain-anti-tiling" && r.choices == ["Off"]), "greyed while anti-tiling is on");
+        assert_eq!(at("terrain-parallax-depth"), "Graphics > Detail and Distance", "right after Terrain parallax (#7342)");
+        let detail = nvf_settings_layout::SECTIONS.iter().find(|s| s.keys.contains(&"terrain-parallax")).unwrap().keys;
+        assert_eq!(detail.iter().position(|k| *k == "terrain-parallax-depth"), detail.iter().position(|k| *k == "terrain-parallax").map(|i| i + 1));
+        assert_eq!(
+            needs("terrain-parallax-depth"),
+            vec![
+                Rule { parent: "authored-materials", choices: &[], why: "Needs Authored Materials." },
+                Rule { parent: "terrain-parallax", choices: &[], why: "Needs Terrain Parallax." },
+                Rule { parent: "terrain-anti-tiling", choices: &["Off"], why: "Not with Terrain anti-tiling." },
+            ],
+            "greyed whenever Terrain parallax is greyed or off"
+        );
         assert_eq!(at("cloud-shadows"), "Graphics > Shadows", "after Longer sun shadows (#2670)");
         assert_eq!(at("terrain-shadows"), "Graphics > Shadows", "after Cloud shadows (#2671)");
         assert_eq!(at("light-shadows"), "Graphics > Shadows", "after Terrain shadows (light_shadows.rs)");

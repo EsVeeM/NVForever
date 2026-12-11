@@ -188,6 +188,7 @@ mod story;
 mod syncing;
 mod tables;
 mod matches;
+pub(crate) mod voice;
 
 pub use connect::set_load_order;
 pub use leave::HoldLeave;
@@ -277,6 +278,8 @@ pub struct CoopPlugin(pub Config);
 pub(crate) struct Coop {
     /// None while no lobby is open or joined.
     link: Option<Link>,
+    /// Voice frames taken from other players, waiting for `voice::pump`.
+    voice_heard: Vec<nvf_coop::voice::VoiceFrame>,
     /// The loopback port and secret of the lobby this game opened for split screen's player 2
     /// ([`Coop::host_local`]).
     local: Option<(u16, u64)>,
@@ -457,6 +460,7 @@ impl Coop {
     fn new(name: String) -> Coop {
         Coop {
             link: None,
+            voice_heard: Vec::new(),
             local: None,
             name,
             peers: BTreeMap::new(),
@@ -583,6 +587,8 @@ impl Plugin for CoopPlugin {
         app.insert_resource(coop)
             .init_resource::<HoldLeave>()
             .add_message::<PuppetShot>()
+            .add_message::<nvf_play::coop_voice::VoiceOut>()
+            .add_message::<nvf_play::coop_voice::VoiceIn>()
             .add_plugins(nvf_play::coop_progress::CoopProgressPlugin)
             .add_systems(
                 PostStartup,
@@ -603,7 +609,7 @@ impl Plugin for CoopPlugin {
                     lobby,
                     send,
                     take_events,
-                    (social::pump, matches::near, matches::mirror_extra).chain(),
+                    (social::pump, voice::pump, matches::near, matches::mirror_extra).chain(),
                     share_doors,
                     social_mates,
                     share_npcs,
@@ -624,6 +630,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, hold_from_peers.before(nvf_play::PlaySet::Input))
             .add_systems(Update, (track_place, hand_over_on_load, tell_failed_join.after(connect::poll).after(take_events)))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)))
+            .add_systems(Update, replication::mines_out.after(nvf_play::PlaySet::Activation))
             .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
@@ -2434,6 +2441,13 @@ fn take_events(
                     }
                 }
                 coop.doors_in.push((id, reference, open));
+            }
+            // A voice frame (`voice`): a guest's goes on to the others once the guard took it.
+            Event::Voice(f) => {
+                if is_host {
+                    voice::relay(coop, &f);
+                }
+                coop.voice_heard.push(f);
             }
             Event::Scene(v) => coop.scene.heard = Some((v, now)),
             Event::Clock(c) => {

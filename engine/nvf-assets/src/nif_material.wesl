@@ -78,6 +78,7 @@ import bevy_pbr::{
     render::pbr_functions::alpha_discard,
 };
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(PREPASS_COVERAGE) import nvf_assets::coverage::{edge_share, sample_mask};
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint, terrain_pbr_standard};
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
@@ -1278,6 +1279,10 @@ fn nif_fragment(
     let cos_angle = abs(dot(normalize(pbr_input.world_normal), pbr_input.V));
     @if(PREPASS_PIPELINE) let falloff = falloff_opacity(cos_angle, surface.falloff);
     @if(!PREPASS_PIPELINE) let falloff = falloff_opacity(cos_angle, surface.falloff) * soft_fade(in.position, pbr_input.world_position.xyz, surface.soft.x);
+    // The alpha before the falloff, as the depth prepass tests it (nif_prepass.wesl leaves
+    // the view-angle falloff out): the PREPASS_COVERAGE drop below must agree with the
+    // samples the prepass wrote.
+    @if(PREPASS_COVERAGE) let prepass_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color.a *= falloff;
     if pbr_input.material.base_color.a < surface.alpha_cut {
         discard;
@@ -1293,7 +1298,14 @@ fn nif_fragment(
     @if(SOFT_EDGES) pbr_input.material.base_color.a = 1.0;
     // PREPASS_COVERAGE (nif_material.rs `soft_edges`): the depth prepass has written the
     // shape, soft edge included, on the samples it covers, and the depth test is for
-    // equality with it: nothing is left to test here.
+    // equality with it. A fragment the prepass covered no sample of is dropped all the
+    // same: where another surface lies in the shape's plane, its depth in the prepass is
+    // the shape's own, and the equality would let the shape's clear texels through
+    // (#5823: the Tops' grime drips as a black panel over the wall under them). The alpha
+    // tested is the one before the falloff, as in the prepass.
+    @if(PREPASS_COVERAGE) if sample_mask(edge_share(prepass_alpha, pbr_input.material.alpha_cutoff), in.position.xy) == 0u {
+        discard;
+    }
     @if(PREPASS_COVERAGE) pbr_input.material.base_color.a = 1.0;
     @if(!SOFT_EDGES && !PREPASS_COVERAGE) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     // [design, #6502] NVF_BLENDED: a blended fragment that would leave the frame exactly as
@@ -1672,6 +1684,14 @@ fn nif_fragment(
     }
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) let blend_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
+        out.color = vec4(out.color.rgb * blend_colour_scale(out.color.a), out.color.a);
+    }
+    // Every lit alpha-blended shape, glass and any other (nif_material.rs
+    // LIT_BLEND_DISPLAY_DEF, which leaves out hair, landscape layers and the Pip-Boy screen;
+    // only glass was checked in frames): the same factor, so lit
+    // glass over a dark room is not the pale film Bevy's linear blend makes of it
+    // [hypothesis, docs/spec-notes/nif.md §6 "Alpha blend of lit glass", #5910].
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR && NVF_LIT_BLEND_DISPLAY) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = vec4(out.color.rgb * blend_colour_scale(out.color.a), out.color.a);
     }
     // NifSurface::pipboy_screen: the mark that keeps these pixels out of the image-space grade
