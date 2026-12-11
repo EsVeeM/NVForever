@@ -101,7 +101,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-pub const VERSION: u8 = 198;
+/// 199: the host's difficulty lock (`difficulty-lock`, and `difficulty-lock-custom` while it
+/// is Custom) is two more lobby rows; a 198 guest drops the keys it does not know, so a 198
+/// guest and a 199 host refuse each other.
+/// 200: the party talk's actions (`nvf_play::coop_tables::game::PARTY`, a game rule), which a
+/// 198 guest cannot unpack. The host's Party mode choice itself is the `party-mode` row of the
+/// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
+pub const VERSION: u8 = 200;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -268,6 +274,11 @@ pub const SWAP_TEXT_MAX: usize = 200;
 pub const SCENE_BYTES_MAX: usize = 1200;
 /// Hit ids remembered per sender, to take each hit once ([`COPIES`]).
 pub const HITS_KEPT: usize = 64;
+/// Between the copies of one hit ([`COPIES`]): the first goes at once, the others on later
+/// ticks at least this far apart [design: a burst of loss lasts some tens of milliseconds, so
+/// back-to-back copies went down together; the hit's last copy comes within two tenths of a
+/// second, and [`HITS_KEPT`] ids cover the hits sent in that time many times over].
+pub const HIT_COPY_GAP: Duration = Duration::from_millis(40);
 /// The copies of one unlock, door or revive ([`COPIES`]) go in one burst: another the
 /// same within this long is one of them [design].
 pub const COPY_WINDOW: Duration = Duration::from_secs(1);
@@ -843,6 +854,16 @@ struct Paged {
     page: usize,
 }
 
+/// A hit with copies still to send ([`HIT_COPY_GAP`] apart).
+struct HitCopies {
+    msg: Msg,
+    to: SocketAddr,
+    /// Copies sent so far.
+    sent: usize,
+    /// When the next goes: set on the first tick after the hit.
+    due: Option<Instant>,
+}
+
 /// What the host sends of its world, and what a guest heard of it (module notes).
 #[derive(Default)]
 struct WorldWire {
@@ -856,6 +877,8 @@ struct WorldWire {
     /// the ids its last one sent), and the ids of the host's newest hits heard (guest only).
     hit_seq: u16,
     heard_hits: VecDeque<u16>,
+    /// Hits whose later copies are still to go ([`HIT_COPY_GAP`]).
+    hit_copies: Vec<HitCopies>,
     /// The host's unlocks, doors and revives lately (guest only).
     heard_copies: Copies,
     /// The host's game clock now, and when it was last sent.
@@ -1135,16 +1158,47 @@ impl Session {
         self.world.npcs = npcs;
     }
 
-    /// A guest's hit on the host's world, for the host to apply ([`COPIES`] times, at
-    /// once; nothing before the host answered, nor from the host).
+    /// A guest's hit on the host's world, for the host to apply ([`COPIES`] times, the first
+    /// at once and the others [`HIT_COPY_GAP`] apart on later ticks; nothing before the host
+    /// answered, nor from the host).
     pub fn send_hit(&mut self, hit: HitView) {
         let Role::Guest { host: Some(host), id: Some(_), .. } = &self.role else { return };
         let host = *host;
         self.world.hit_seq = self.world.hit_seq.wrapping_add(1);
         let msg = Msg::Hit { id: self.world.hit_seq, by: 0, hit };
-        for _ in 0..COPIES {
-            self.sock_send(&msg, host);
-        }
+        self.send_hit_copies(msg, host);
+    }
+
+    /// The first copy of a hit now, the rest queued for [`Session::tick`].
+    fn send_hit_copies(&mut self, msg: Msg, to: SocketAddr) {
+        self.sock_send(&msg, to);
+        self.world.hit_copies.push(HitCopies { msg, to, sent: 1, due: None });
+    }
+
+    /// The later copies of hits that are due, one each per tick.
+    fn send_due_hit_copies(&mut self, now: Instant) {
+        let mut pending = std::mem::take(&mut self.world.hit_copies);
+        // Only to where the hit was bound and that is still its peer: not after the host is
+        // lost or gone, nor to a guest that was dropped, nor to a host that came back as
+        // another game [design].
+        let to_here = |c: &HitCopies| match &self.role {
+            Role::Host => self.peers.iter().any(|p| p.addr == Some(c.to)),
+            Role::Guest { host, host_lost, gone, .. } => !*host_lost && !*gone && *host == Some(c.to),
+        };
+        pending.retain(|c| to_here(c));
+        pending.retain_mut(|c| {
+            match c.due {
+                None => c.due = Some(now + HIT_COPY_GAP),
+                Some(at) if now >= at => {
+                    self.sock_send(&c.msg, c.to);
+                    c.sent += 1;
+                    c.due = Some(now + HIT_COPY_GAP);
+                }
+                Some(_) => {}
+            }
+            c.sent < COPIES
+        });
+        self.world.hit_copies = pending;
     }
 
     /// The host's NPC `by`'s hit on guest `id`'s player (0: none dealt it), for that
@@ -1156,9 +1210,7 @@ impl Session {
         let Some(addr) = self.peers.iter().find(|p| p.id == id).and_then(|p| p.addr) else { return };
         self.world.hit_seq = self.world.hit_seq.wrapping_add(1);
         let msg = Msg::Hit { id: self.world.hit_seq, by, hit };
-        for _ in 0..COPIES {
-            self.sock_send(&msg, addr);
-        }
+        self.send_hit_copies(msg, addr);
     }
 
     /// The host's game clock now; [`Session::tick`] sends it every [`CLOCK_EVERY`].
@@ -1321,17 +1373,21 @@ impl Session {
     pub fn tick(&mut self, now: Instant) {
         self.receive(now);
         self.check_peers(now);
+        self.send_due_hit_copies(now);
         if let Role::Guest { candidates, host, token, lobby, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
             if *gone {
+                self.world.hit_copies.clear();
                 return;
             }
             let silent = now.saturating_duration_since(*last_heard);
             if id.is_some() && !*host_lost && silent >= LOST_AFTER {
                 *host_lost = true;
+                self.world.hit_copies.clear();
                 self.events.push(Event::HostLost);
             }
             if silent >= GRACE {
                 *gone = true;
+                self.world.hit_copies.clear();
                 self.events.push(Event::HostGone);
                 return;
             }
@@ -2302,6 +2358,14 @@ impl Link {
     pub fn abandon(mut self) {
         self.quiet = true;
     }
+
+    /// Whether dropping this link later says Bye: a host whose game is about to start
+    /// again (a load) and whose new run opens its own lobby leaves it on until it ends,
+    /// then goes without a Bye, so its guests wait for the new run (lost, not gone);
+    /// turned off again if the new run fails and this one stays.
+    pub fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
+    }
 }
 
 impl Drop for Link {
@@ -3264,6 +3328,113 @@ mod tests {
         assert_eq!(hurt, vec![&Event::Hit { id: 0, by: 0x0010_AAAA, hit: hit(0x7) }]);
     }
 
+    /// A transport that counts the datagrams sent through it.
+    struct Counting(Box<dyn Transport>, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Transport for Counting {
+        fn send_to(&self, bytes: &[u8], to: SocketAddr) -> std::io::Result<usize> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.send_to(bytes, to)
+        }
+        fn recv_from(&mut self, buf: &mut [u8]) -> std::io::Result<Option<(usize, SocketAddr)>> {
+            self.0.recv_from(buf)
+        }
+        fn local_addr(&self) -> std::io::Result<SocketAddr> {
+            self.0.local_addr()
+        }
+    }
+
+    /// The copies of a hit are spread over ticks, not sent back to back: one burst of loss
+    /// cannot take them all. The host still takes the hit once.
+    #[test]
+    fn a_hits_copies_go_on_later_ticks_and_the_host_takes_it_once() {
+        let (h, g) = pair(addr(1), addr(2));
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(Counting(Box::new(g), sent.clone())), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut clock = Instant::now();
+        run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+        let n = || sent.load(std::sync::atomic::Ordering::SeqCst);
+        let before = n();
+        a.send_hit(hit(0x00AB_C104));
+        assert_eq!(n() - before, 1, "one copy at once");
+        assert_eq!(a.world.hit_copies.len(), 1, "the other copies wait for later ticks");
+        let mut heard = 0;
+        for _ in 0..30 {
+            clock += Duration::from_millis(10);
+            a.tick(clock);
+            host.tick(clock);
+            heard += host.take_events().iter().filter(|e| matches!(e, Event::Hit { .. })).count();
+        }
+        assert_eq!(heard, 1);
+        assert!(a.world.hit_copies.is_empty());
+    }
+
+    /// A hit's later copies are dropped when the host is lost or gone, and do not go to a
+    /// peer that is no longer there.
+    #[test]
+    fn a_hits_later_copies_are_dropped_with_the_host() {
+        for gone in [false, true] {
+            let (h, g) = pair(addr(1), addr(2));
+            let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+            let mut a = Session::join_on(Box::new(Counting(Box::new(g), sent.clone())), Box::new(secret()), &[addr(1)], 0, "A", 1);
+            let mut clock = Instant::now();
+            run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+            a.send_hit(hit(0x00AB_C104));
+            assert_eq!(a.world.hit_copies.len(), 1);
+            clock += if gone { GRACE + Duration::from_secs(1) } else { LOST_AFTER + Duration::from_secs(1) };
+            a.tick(clock);
+            assert!(a.world.hit_copies.is_empty(), "gone {gone}");
+            for _ in 0..10 {
+                clock += Duration::from_millis(50);
+                a.tick(clock);
+                assert!(a.world.hit_copies.is_empty(), "gone {gone}");
+            }
+            // A hit sent now is not kept for a host that is lost.
+            assert!(a.world.hit_copies.is_empty());
+        }
+        // A host: a copy for a guest dropped before it is due is not sent.
+        let (h, g) = pair(addr(1), addr(2));
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(g), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut clock = Instant::now();
+        run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+        host.send_hit_to(1, 0x0010_AAAA, hit(0x7));
+        assert_eq!(host.world.hit_copies.len(), 1);
+        host.kick(1, false);
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        assert!(host.world.hit_copies.is_empty());
+    }
+
+    /// The dedupe list outlasts the copies: thirty hits sent in the time a hit's copies
+    /// take are each taken once.
+    #[test]
+    fn spaced_copies_are_deduped_among_many_hits() {
+        let (h, g) = pair(addr(1), addr(2));
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(g), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut clock = Instant::now();
+        run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+        let mut heard = 0;
+        // 30 distinct hits (the guard's burst), one every 2 ms of the copy window, then the window out.
+        for i in 0..30u32 {
+            a.send_hit(hit(0x00AB_C100 + i));
+            clock += Duration::from_millis(2);
+            a.tick(clock);
+            host.tick(clock);
+            heard += host.take_events().iter().filter(|e| matches!(e, Event::Hit { .. })).count();
+        }
+        for _ in 0..30 {
+            clock += Duration::from_millis(10);
+            a.tick(clock);
+            host.tick(clock);
+            heard += host.take_events().iter().filter(|e| matches!(e, Event::Hit { .. })).count();
+        }
+        assert_eq!(heard, 30);
+    }
+
     /// A revive's reviver is its sender, whatever the message names, and its perks keep
     /// the bits this build knows.
     #[test]
@@ -3942,6 +4113,33 @@ mod tests {
         let items: Vec<Vec<u8>> = seen[1].iter().filter_map(|e| if let Event::Reliable { item, .. } = e { Some(item.clone()) } else { None }).collect();
         assert_eq!(items, (0..5u8).map(|i| vec![2, i]).collect::<Vec<_>>(), "the new host's items, once and in order");
         assert!(seen[1].iter().any(|e| matches!(e, Event::RelReset { id: 0 })), "the guest starts the host's stream again");
+    }
+
+    /// A host link set quiet (its game restarting for a load, split screen's lobby) goes
+    /// without a Bye: its guest waits for it (lost, not gone); one set quiet and then not
+    /// (the new run failed) says Bye as any host link does (#7090).
+    #[test]
+    fn a_quiet_host_link_leaves_its_guest_waiting() {
+        for quiet in [true, false] {
+            let (mut host, mut g, _) = host_and(1);
+            let mut a = g.pop().unwrap();
+            let mut clock = Instant::now();
+            let step = Duration::from_millis(10);
+            host.set_state(state(5.0));
+            run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::State { .. })));
+            let mut link = Link::new(host).unwrap();
+            link.set_quiet(true);
+            link.set_quiet(quiet);
+            drop(link);
+            let mut seen = Vec::new();
+            for _ in 0..50 {
+                clock += step;
+                a.tick(clock);
+                seen.extend(a.take_events());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(seen.contains(&Event::HostGone), !quiet, "quiet {quiet}: {seen:?}");
+        }
     }
 
     /// A guest that stops hearing the host reports it lost, keeps saying Hello, and

@@ -1023,11 +1023,7 @@ impl Game<'_> {
     /// ghost while sealed (its script's SetGhost 1) and House's body killable once the
     /// terminal unseals it (owner ruling 2026-11-13).
     pub fn is_fixture(&self, r: FormId) -> bool {
-        if r == FormId::PLAYER_REF
-            || !self
-                .base_data_source(r)
-                .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::IMMOBILE, |d| d.immobile))
-        {
+        if !self.is_immobile(r) {
             return false;
         }
         let calm = self.def_following(r, |d| d.template_ai).is_some_and(|d| d.aggression == Some(0) && d.assistance == Some(0));
@@ -1968,6 +1964,10 @@ impl Game<'_> {
 /// npc-behaviour-compare.md §16.4, two allied GoodspringsFaction settlers stayed at
 /// IsInCombat 0]. Kept in the script wrapper so non-script callers (`ForceCombatTarget`,
 /// Find/Ambush packages) are not blocked.
+///
+/// Also ignored when the caller and the target are in different spaces (one indoors and
+/// the other outdoors, or in two different interiors): an order that cannot reach its
+/// target through a load door does nothing (#6937, [`crosses_spaces`]).
 pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let mut target = a.form(0)?;
@@ -1979,8 +1979,30 @@ pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     if !g.is_frenzied(r) && !g.is_frenzied(target) && matches!(faction_relation(g, r, g.as_player(target)), 2 | 3) {
         return none();
     }
+    if crosses_spaces(g, r, target) {
+        return none();
+    }
     g.start_combat(r, target);
     none()
+}
+
+/// Whether a script's StartCombat from `actor` on `target` crosses spaces
+/// ([`Game::space_of`]: the worldspace outdoors, the cell indoors), so that it does nothing.
+/// Both must have a cell; a cell-less headless actor shares every space.
+///
+/// [documented: GECK wiki StartCombat, local export: a target the caller cannot see
+/// is searched for, and the search "will abort … if the target is too far away", the
+/// caller going back to non-hostile]. [hypothesis] A target behind a load door is past
+/// that reach at once, so the order has no lasting effect. The original was not watched
+/// doing this: observer check 6937-tabitha-booth-startcombat-across-spaces.
+/// BMDJBoothEntryScript (FalloutNV.esm SCPT 0x000EC069) has Tabitha start
+/// combat with the player, with no check of the quest. After the peaceful ending Tabitha walks off
+/// outdoors behind Rhonda. A player entering the booth upstairs in the broadcast
+/// building made her hostile from outside, and she came back to attack [observed: player
+/// report R-7H8PVR5G]. While she is still in the building, the order starts the fight as
+/// before.
+pub(crate) fn crosses_spaces(g: &Game, actor: FormId, target: FormId) -> bool {
+    matches!((g.space_of(actor), g.space_of(target)), (Some(a), Some(b)) if a != b)
 }
 
 /// `actor.StopCombat` ([`Game::stop_combat`]).

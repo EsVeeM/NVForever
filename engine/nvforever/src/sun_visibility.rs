@@ -1954,6 +1954,49 @@ pub(crate) mod tests {
         assert!(textures(full | K::TONEMAP_IN_SHADER) > textures(full), "the left-out list holds a bit that does add one");
     }
 
+    /// The sky's pipelines on a 16-sampler device (Metal, WebGPU's default): the sky material stays
+    /// non-bindless (`SkyDisplay` has no binding arrays), so its samplers add to the view's.
+    /// [observed 2026-12-09, M5 Pro] With the atmosphere LUT's sampler (#6125's sky part) the
+    /// default Graphics' main view (depth and motion prepasses, fog, transmission, sun visibility,
+    /// ambient occlusion: shadows 3, 4, 6, 7, transmission 25, sun visibility 42) plus the sky's
+    /// 8 + 3 came to 17, and `create_pipeline_layout` refused every sky pipeline. The glare texture
+    /// reads with the sun texture's sampler, so the sky has 8 + 2 and that view fits.
+    #[test]
+    fn sky_pipeline_fits_sixteen_fragment_samplers() {
+        use bevy::render::renderer::RenderAdapter;
+        use bevy::tasks::block_on;
+        type K = MeshPipelineViewLayoutKey;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            flags: wgpu::InstanceFlags::default(),
+            memory_budget_thresholds: default(),
+            display: None,
+            backend_options: wgpu::BackendOptions { noop: wgpu::NoopBackendOptions { enable: true, ..default() }, ..default() },
+        });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("the no-op adapter");
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..default() })).expect("the no-op device");
+        let mut world = World::new();
+        world.insert_resource(RenderDevice::from(device));
+        world.insert_resource(RenderAdapter::new(adapter));
+        world.run_system_cached(bevy::pbr::init_mesh_pipeline_view_layouts).expect("the layouts");
+        let device = world.resource::<RenderDevice>().clone();
+        let layouts = world.resource::<MeshPipelineViewLayouts>();
+        let (sky, bindless) = material_counts::<crate::sky::SkyMaterial>(&device);
+        assert!(!bindless, "a bindless sky would keep its samplers in binding arrays: this test can go");
+        assert_eq!(sky.samplers, 10, "StandardMaterial's 8, the sun's and the atmosphere LUT's");
+        let default_view = K::from(
+            MeshPipelineKey::DEPTH_PREPASS
+                | MeshPipelineKey::MOTION_VECTOR_PREPASS
+                | MeshPipelineKey::DISTANCE_FOG
+                | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE
+                | MeshPipelineKey::NVF_SUN_VISIBILITY
+                | MeshPipelineKey::NVF_AMBIENT_OCCLUSION,
+        );
+        let view = view_counts(layouts, default_view);
+        assert_eq!(view.samplers, 6);
+        assert!(view.samplers + sky.samplers <= 16, "{} + {}", view.samplers, sky.samplers);
+    }
+
     /// The automatic source's gate when the volumetric sky is shown.
     const SHOWN: AutoGate = AutoGate { row: true, sky_shown: true, traced: true, archetype: false };
 

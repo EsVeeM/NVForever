@@ -374,6 +374,11 @@ pub struct RefExtra {
     /// GameDaysPassed reaches the value ([`Game::block_package`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub package_blocked: BTreeMap<FormId, f32>,
+    /// A Dialogue package of the actor's list whose conversation with the player is over
+    /// ([`Game::let_go_talked_package`]): not chosen again until ResetAI, or until its
+    /// conditions fail (#6807).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub talked_package: Option<FormId>,
     /// The current package (first) ends when GameDaysPassed reaches the second
     /// ([`Game::end_timed_packages`]): set by SetPackDuration, or when a package with a
     /// duration and no starting hour is chosen (`Game::set_package`).
@@ -2004,6 +2009,9 @@ pub struct Game<'a> {
     /// Knockouts and getting up since the engine last took them
     /// (`crate::unconscious::News`): actor, cause, `true` when it got up.
     pub knockout_news: Vec<crate::unconscious::News>,
+    /// The actors that died in play (`Game::kill`, a hit's death) since the engine last took
+    /// them ([`Game::take_deaths`]); not corpses laid out by a new game. Not saved.
+    pub deaths: Vec<FormId>,
     /// What the magic effect archetypes did since the engine last took it
     /// (`crate::magic_archetypes::MagicNews`). Not saved.
     pub magic_news: Vec<crate::magic_archetypes::MagicNews>,
@@ -2186,6 +2194,8 @@ pub struct Game<'a> {
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and no script starts a conversation with it.
     pub coop_guest: bool,
+    /// Party mode's state (`crate::coop_party`): empty unless the lobby has it on.
+    pub party: crate::coop_party::PartyState,
     /// A co-op replication guest's: the host's actors hostile to the players in the
     /// host's world (fighting one or ready to attack one), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
@@ -3592,7 +3602,13 @@ impl<'a> Game<'a> {
             small: Default::default(),
             // Created references' trees are told from the first frame when the load
             // order's scripts use NIF block functions (docs/design/nif-blocks.md, #5247).
-            scene: crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks()),
+            scene: {
+                let mut scene = crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks());
+                for m in data.attached_models() {
+                    scene.want_model(m);
+                }
+                scene
+            },
             input: Default::default(),
             event_names: Vec::new(),
             frenzy_handlers_running: BTreeSet::new(),
@@ -3629,6 +3645,7 @@ impl<'a> Game<'a> {
             due_children: Vec::new(),
             swing_traps: Default::default(),
             knockout_news: Vec::new(),
+            deaths: Vec::new(),
             magic_news: Vec::new(),
             idle_requests: Vec::new(),
             waiting_script_idles: BTreeMap::new(),
@@ -3689,6 +3706,7 @@ impl<'a> Game<'a> {
             coop: Vec::new(),
             coop_actors: BTreeMap::new(),
             coop_guest: false,
+            party: Default::default(),
             coop_hostile: BTreeSet::new(),
             coop_deaths_taken_back: BTreeMap::new(),
             world_logic_off: false,
@@ -3873,8 +3891,10 @@ impl<'a> Game<'a> {
                 self.queue_code_mod_event(event);
             }
         }
+        // The items a party-mode talk gives or takes are one guest's, not the party's
+        // hand-outs nor the host's acquisitions (`crate::coop_party`).
         let acquired = match kind {
-            EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, .. } => Some((item, count)),
+            EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, .. } if self.party.acting.is_none() => Some((item, count)),
             _ => None,
         };
         // A script run's quest and exchanges, for its co-op hand-outs.
@@ -5179,7 +5199,9 @@ impl<'a> Game<'a> {
     }
 
     /// An extender handler or queued call (`unit` says which: "delayed call", "JIP
-    /// main-loop callback", "JohnnyGuitar event handler" ...) failed with `error`. One
+    /// main-loop callback (Mod.esp|SCPT 0x01001234)", "JohnnyGuitar Dying handler (...)":
+    /// the handler and the function it runs, [`Game::handler_unit`], #6809 ...) failed
+    /// with `error`. One
     /// whose function cannot run at all (no function script, no Function block) is
     /// reported once per handler kind and error, not on every frame it fires (#2280: up
     /// to 47,000 times a session in the player reports); other errors every time.
@@ -5212,6 +5234,30 @@ impl<'a> Game<'a> {
             }
         }
         self.emit(EventKind::ScriptError { unit, error });
+    }
+
+    /// The function a handler or callback runs, as its errors name it (#6809): a
+    /// function script's unit key (`Mod.esp|SCPT 0x01001234`), the script a lambda was
+    /// made in, a code mod's function, or the number of a handle that is no function.
+    pub(crate) fn callable_name(&self, f: &fnv_script::vm::XVal) -> String {
+        use fnv_script::vm::XVal;
+        let id = match f {
+            // A name as given: cut and escaped, as it goes into a log line.
+            XVal::Str(name) => return format!("code mod function {}", name.chars().take(64).flat_map(char::escape_debug).collect::<String>()),
+            XVal::Array(id) => return format!("array {id}"),
+            XVal::Ref(id) => *id,
+            XVal::Num(x) => *x as u32,
+        };
+        if let Some(&i) = self.lambda_slots.get(&id) {
+            return format!("a lambda in {}", self.lambdas[i].key);
+        }
+        self.callable_script(id).map_or_else(|| format!("0x{id:08X}"), |unit| unit.key())
+    }
+
+    /// The unit an extender handler's error names: the handler (`kind`, such as "JIP hit
+    /// handler") and the function it runs (#6809).
+    pub(crate) fn handler_unit(&self, kind: &str, f: &fnv_script::vm::XVal) -> String {
+        format!("{kind} ({})", self.callable_name(f))
     }
 
     /// Exact record/owned-handle identity, shared by dispatch and arity admission.
@@ -5970,6 +6016,7 @@ impl<'a> Game<'a> {
             });
         }
         self.jippp.nodes = s.jippp_nodes;
+        self.jippp.lists_replaced();
     }
 
     /// Entry point handlers may query the same perk-derived value again.
@@ -7656,6 +7703,22 @@ impl<'a> Game<'a> {
             self.say_to_unsaid.push((speaker, topic));
             return None;
         }
+        // A speaker the next frame would cut ([`Game::may_speak`]: disabled, deleted, or
+        // dead for any topic but Death) says nothing: no Say Once spent, no LineStarted, no
+        // result script run for a line that never plays. A SayTo still ends, as one that
+        // found no line [hypothesis, #7075]. The speaker is the talking actor a talking
+        // activator says its lines for ([`Game::talker`], which passes a dead one over),
+        // the place the activator. An actor's own OnDeath runs after it is dead
+        // (`Game::record_death`): its Say there of any topic but Death was cut before it
+        // was heard (by its death bark or the next frame), and is refused now; of the
+        // Death topic it is said as before.
+        let (actor, _) = self.talker(speaker);
+        if !self.may_speak(actor, speaker, topic, self.data.by_edid("Death")) {
+            if say_to {
+                self.say_to_unsaid.push((speaker, topic));
+            }
+            return None;
+        }
         // A line said through a talking activator is the activator's here ([`Game::say`]).
         if let Some(s) = self.speech.iter().find(|s| s.place() == speaker && s.topic == topic && s.said_by_script()) {
             return Some(s.info);
@@ -8006,12 +8069,12 @@ impl<'a> Game<'a> {
         // A Death line goes on after its speaker died (`crate::combat_lines`).
         let death = self.data.by_edid("Death");
         // The host's lines (co-op) end when the host says so (`Game::set_remote_speech`).
+        let mut lines = Vec::new();
         for s in self.speech.iter_mut().filter(|s| !s.remote && only.is_none_or(|o| o == s.speaker)) {
             s.remaining -= dt;
-            // Through a talking activator the activator must be there, the actor need not
-            // be (`crate::talking_activators`); the actor's death still cuts the line.
-            let place = s.place();
-            let here = self.world.peek(place).is_none_or(|w| !w.deleted()) && self.world.is_enabled(place).unwrap_or(false);
+            lines.push((s.speaker, s.info, s.place(), s.topic, s.remaining <= 1e-9, s.goodbye_at_player()));
+        }
+        for (speaker, info, place, topic, over, goodbye) in lines {
             // A Goodbye greeting at the player whose speaker is drawn into a fight
             // (`State::Combat`, #883) ends at once as if said to the end (`Game::cut_line`,
             // `Game::greets_player`) [owner statement 2026-10-27: "skip to the end of the
@@ -8020,11 +8083,11 @@ impl<'a> Game<'a> {
             // (`State::Alert` / `State::Lost`, #3663) do not end the line prematurely so a
             // Goodbye greeting started while searching is heard rather than discarded in
             // the same frame [hypothesis: a searching NPC can be talked to].
-            let fights = s.goodbye_at_player() && self.awareness.state(s.speaker) == crate::awareness::State::Combat;
-            if !here || (self.extra.get(&s.speaker).is_some_and(|e| e.dead) && Some(s.topic) != death) {
-                cut.push(s.speaker);
-            } else if s.remaining <= 1e-9 || fights {
-                ended.push((s.speaker, s.info));
+            let fights = goodbye && self.awareness.state(speaker) == crate::awareness::State::Combat;
+            if !self.may_speak(speaker, place, topic, death) {
+                cut.push(speaker);
+            } else if over || fights {
+                ended.push((speaker, info));
             }
         }
         for sp in cut {
@@ -8037,9 +8100,22 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Whether `speaker` may say a line of `topic` heard at `place` (the talking activator
+    /// it says it through, else itself; `death` is the Death topic): `place` is enabled and
+    /// not deleted, and the speaker lives, save for a Death line, which goes on after its
+    /// speaker died (`crate::combat_lines`). Through a talking activator the activator
+    /// must be there, the actor need not be (`crate::talking_activators`); the actor's
+    /// death still counts. A line that fails this is cut ([`Game::update_speech_of`]), and
+    /// a script's Say or SayTo that would fail it is refused before a line is chosen
+    /// ([`Game::say_by_script`], #7075) [hypothesis].
+    pub(crate) fn may_speak(&self, speaker: FormId, place: FormId, topic: FormId, death: Option<FormId>) -> bool {
+        let here = self.world.peek(place).is_none_or(|w| !w.deleted()) && self.world.is_enabled(place).unwrap_or(false);
+        here && !(self.is_dead(speaker) && Some(topic) != death)
+    }
+
     /// The line `self.speech[k]` is over, said to the end: its end result script runs on
     /// its speaker, then what follows the kind of line ([`Game::update_speech`]).
-    fn end_line(&mut self, k: usize) {
+    pub(crate) fn end_line(&mut self, k: usize) {
         let dv = self.dialogue_view();
         let s = self.speech.remove(k);
         let (speaker, info) = (s.speaker, s.info);
@@ -8515,6 +8591,11 @@ impl<'a> Game<'a> {
                 // OnActivate set was read on the next line of the script that called
                 // `Activate player 1`, `L5.quest.ref_activation`].
                 let ran = self.ref_event(target, event::ON_ACTIVATE, Some(Value::Ref(actor.0)), Some(actor));
+                // A control panel's door opens from its GameMode block, which a guest's game
+                // does not run for a world reference (`crate::coop_services`).
+                if mode == ActMode::Hand && actor == FormId::PLAYER_REF {
+                    self.guest_panel_activated(target);
+                }
                 Ok(serde_json::json!({"result": "script", "ran": ran}))
             }
             ActMode::Hand | ActMode::Block | ActMode::Default => self.default_activation(actor, target, mode == ActMode::Hand),
@@ -9527,7 +9608,8 @@ impl<'a> Game<'a> {
                 RunOn::Subject => subject,
                 RunOn::Target => target,
                 RunOn::Reference(r) => r.map(FormId),
-                RunOn::LinkedReference => subject.and_then(|s| self.world.placed.get(s)).and_then(|p| p.linked),
+                // SetLinkedReference's link first, as GetLinkedRef reads it (#7058).
+                RunOn::LinkedReference => subject.and_then(|s| self.linked_ref(s)),
                 RunOn::CombatTarget => subject.and_then(|s| self.combat_target_of(s)),
                 RunOn::Other(_) => None,
             };
@@ -9749,8 +9831,9 @@ impl<'a> Game<'a> {
     // ---- snapshots -----------------------------------------------------------------
 
     /// Build the save copy and refuse unsupported temporary scene references
-    /// before serializing or enqueueing it. Temporary MISC clones are omitted
-    /// from the save copy by the policy in docs/spec-notes/temporary-scene-bases.md.
+    /// before serializing or enqueueing it. Placed references of admitted
+    /// temporary scene clones (and carried temporary MISC items) are omitted from
+    /// the save copy by the policy in docs/spec-notes/temporary-scene-bases.md.
     pub fn checked_snapshot(&self) -> Result<GameSnapshot, String> {
         let snapshot = self.snapshot();
         let unsupported = snapshot
@@ -9764,9 +9847,11 @@ impl<'a> Game<'a> {
                     && (snapshot.sim.refs.contains_key(id) || !snapshot.retired_scene_bases.contains_key(base))
             });
         if let Some((reference, base)) = unsupported {
-            return Err(format!("saving reference {reference} of temporary cloned base {base} is not supported yet"));
+            let original = self.unclone(base);
+            return Err(format!("saving reference {reference} of temporary cloned base {base} (clone of {original}) is not supported yet"));
         }
         snapshot.check()?;
+        self.log_temporary_scene_omission(&snapshot);
         self.validate_retired_scene_bases(&snapshot)?;
         self.log_combat_style_snapshot_loss();
         Ok(snapshot)
@@ -9792,7 +9877,7 @@ impl<'a> Game<'a> {
                 };
             }
         }
-        let omitted_misc = self.omit_temporary_misc(&mut sim);
+        let omitted_misc = self.omit_temporary_scene_refs(&mut sim);
         let retired_scene_bases = self.retired_scene_snapshot(&sim);
         let clone_sequence_floor = (!retired_scene_bases.is_empty()).then_some(self.clone_seq);
         let mut queued = self.queued.clone();

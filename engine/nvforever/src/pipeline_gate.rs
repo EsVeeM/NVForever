@@ -264,7 +264,7 @@ fn count(gate: Res<PipelineGate>, cache: Res<PipelineCache>, mut failed: Local<H
     // has time left under this screen (`nvf_list_screen_time_left`).
     if bevy::render::render_resource::nvf_screen_paced() && bevy::render::render_resource::nvf_list_screen_time_left() {
         if let Some(list) = cache.pipeline_manifest() {
-            busy += list.ready_to_build() as u32;
+            busy += list.left_to_try() as u32;
         }
     }
     gate.0.busy.store(busy, Relaxed);

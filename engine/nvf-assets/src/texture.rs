@@ -2395,6 +2395,64 @@ pub(crate) mod bc5_tests {
         assert!(dds_texture(&dds(b"BC4U", 4, 4, 1, &[0; 8]), usage, true, false).err().unwrap().contains("BC4"));
     }
 
+    /// A legacy uncompressed 24-bit `R8G8B8` file (`DDPF_RGB`, 24 bits, masks 0xFF0000 /
+    /// 0xFF00 / 0xFF [documented: MS "Programming Guide for DDS", common formats table]) of
+    /// `w`x`h` with `mips` levels, then `payload`.
+    pub(crate) fn r8g8b8(w: u32, h: u32, mips: u32, payload: &[u8]) -> Vec<u8> {
+        rgb_masks(w, h, mips, 24, [0xFF_0000, 0xFF00, 0xFF, 0], payload)
+    }
+
+    /// A legacy uncompressed file of `bits` per texel with the R, G, B and A `masks`
+    /// (`DDPF_RGB`, with `DDPF_ALPHAPIXELS` when the alpha mask is not 0; the rows of the
+    /// layouts table of dds.md §2 and §2.1) of `w`x`h` with `mips` levels, then `payload`.
+    pub(crate) fn rgb_masks(w: u32, h: u32, mips: u32, bits: u32, masks: [u32; 4], payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 128];
+        bytes[..4].copy_from_slice(b"DDS ");
+        let flags = if masks[3] == 0 { 0x40 } else { 0x41 };
+        for (offset, value) in [(4, 124), (8, 0x2100F), (12, h), (16, w), (20, w * bits / 8), (28, mips), (76, 32), (80, flags), (88, bits), (92, masks[0]), (96, masks[1]), (100, masks[2]), (104, masks[3]), (108, 0x1000)] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// Uncompressed 24-bit files load in every role a pack's file can have, at any size: the
+    /// rows are packed tight (`(width * 24 + 7) / 8` bytes, [documented: MS "Programming
+    /// Guide for DDS", DDS File Layout]), so a 5x3 file of three levels (5x3, 2x1, 1x1) is
+    /// 54 bytes, each texel stored B, G, R and read as opaque RGBA8; the colour space follows
+    /// the role. As a normal map, whether its made-up alpha (255) counts as a specular mask
+    /// goes by the mean-alpha rule ([`FULL_MASK_MEAN`]), which looks only at levels of at
+    /// least 4x4: a 5x3 file has none, so it keeps a full mask; an 8x4 file holds none.
+    #[test]
+    fn uncompressed_24_bit_files_load_in_every_role_at_any_size() {
+        let payload: Vec<u8> = (0..54u8).collect();
+        let bytes = r8g8b8(5, 3, 3, &payload);
+        let want: Vec<u8> = payload.chunks(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        for usage in [TextureUsage::Color, TextureUsage::Linear, TextureUsage::Normal, TextureUsage::NormalTwoChannel] {
+            for bc in [true, false] {
+                let t = dds_texture(&bytes, usage, bc, false).unwrap_or_else(|e| panic!("{usage:?}, bc {bc}: {e}"));
+                let srgb = usage == TextureUsage::Color;
+                assert_eq!(t.image.texture_descriptor.format, if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm }, "{usage:?}");
+                assert_eq!((t.image.width(), t.image.height(), t.image.texture_descriptor.mip_level_count), (5, 3, 3));
+                assert_eq!(t.image.data.as_deref(), Some(want.as_slice()), "{usage:?}: tight rows, B G R to R G B A");
+                assert_eq!(t.source, Some(fnv_dds::Format::R8G8B8));
+                if usage == TextureUsage::Normal {
+                    // Known gap, not changed here: a layout without alpha used as a normal map
+                    // with a side under 4 texels gets its made-up alpha of 255 read as a full
+                    // specular mask (the tiny-map case of #6232; pbr-loader-gaps handoff).
+                    assert!(!t.lacks_alpha, "5x3: no level of 4x4 or more, so the mean-alpha rule does not apply");
+                }
+            }
+        }
+        // Every side of level 0 at least 4: the made-up alpha is all but full, so no mask.
+        let wide = r8g8b8(8, 4, 1, &[0x80; 96]);
+        for bc in [true, false] {
+            assert!(dds_texture(&wide, TextureUsage::Normal, bc, false).unwrap().lacks_alpha, "8x4, bc {bc}: no specular mask");
+        }
+        // One byte short of the tight layout: refused as cut off, never read with padded rows.
+        assert!(dds_texture(&bytes[..bytes.len() - 1], TextureUsage::Color, true, false).is_err());
+    }
+
     /// The two-channel role has handles of its own beside the Normal and Linear roles of the
     /// same file, and is among the roles a read-ahead offer and `has_or_ahead` look at.
     #[test]
@@ -2608,6 +2666,67 @@ mod dx10_tests {
         let dx10_even = dds_texture(&dx10(71, 0, 0, 8, 8, 1, &blocks), TextureUsage::Normal, true, false).unwrap();
         let legacy_even = dds_texture(&bc5_tests::dds(b"DXT1", 8, 8, 1, &blocks), TextureUsage::Normal, true, false).unwrap();
         assert!(dx10_even.lacks_alpha && legacy_even.lacks_alpha);
+    }
+
+    /// The DX10 codes of the legacy uncompressed layouts (dds.md §6.2: B8G8R8X8 and its sRGB
+    /// twin, B5G6R5, B5G5R5A1, B4G4R4A4) load as those layouts do, in every role: the same
+    /// texel bytes under the DX10 header and under the legacy masks decode to the same RGBA8
+    /// in the role's colour space, and to the values worked out from the DXGI names. The
+    /// channels of every texel hold distinct non-zero values (B5G5R5A1 also has a texel with
+    /// its alpha bit clear), so two codes or two channels swapped fail. Byte order [documented: MS "DXGI_FORMAT enumeration", Remarks, "Byte
+    /// Order (LSB/MSB)"]: whole-byte components lie in name order (B8G8R8X8 is stored B, G,
+    /// R, X); in B5G6R5 and B5G5R5A1 the first-named component, blue, is in the least
+    /// significant bits, so B5G5R5A1's alpha is the top bit. B4G4R4A4 is the legacy A4R4G4B4
+    /// (the mapping cited at fnv-dds `DXGI_FORMATS`): blue in the low nibble, alpha in the
+    /// top one. B8G8R8X8's fourth byte reads as opaque; as a 4x4 normal map it then holds no
+    /// specular mask by the mean-alpha rule ([`FULL_MASK_MEAN`], levels of 4x4 and up only),
+    /// not because the layout has no alpha.
+    #[test]
+    fn dx10_codes_of_the_legacy_uncompressed_layouts_load_as_those_layouts() {
+        let le = |v: u16| v.to_le_bytes().to_vec();
+        // Per code: the legacy bits and masks (R, G, B, A) it equals, then two texels as
+        // stored and as RGBA8. Widening: 5 bits (c << 3) | (c >> 2), 6 bits (c << 2) | (c >> 4),
+        // 4 bits c * 17.
+        let bgrx = [(vec![0x30, 0x60, 0x90, 0x00], [0x90, 0x60, 0x30, 255]), (vec![0x0A, 0x0B, 0x0C, 0x7F], [0x0C, 0x0B, 0x0A, 255])];
+        let cases = [
+            // r 8, g 48, b 28: 0x4000 | 0x0600 | 0x1C = 0x461C -> 66, 195, 231.
+            // r 31, g 1, b 16: 0xF800 | 0x0020 | 0x10 = 0xF830 -> 255, 4, 132.
+            (85u32, 16u32, [0xF800, 0x07E0, 0x001F, 0], [(le(0x461C), [66, 195, 231, 255]), (le(0xF830), [255, 4, 132, 255])]),
+            // r 6, g 17, b 27: 0x1800 | 0x0220 | 0x1B = 0x1A3B -> 49, 140, 222; alpha bit 0, then 1.
+            (86, 16, [0x7C00, 0x03E0, 0x001F, 0x8000], [(le(0x1A3B), [49, 140, 222, 0]), (le(0x9A3B), [49, 140, 222, 255])]),
+            (88, 32, [0xFF_0000, 0xFF00, 0xFF, 0], bgrx.clone()),
+            (93, 32, [0xFF_0000, 0xFF00, 0xFF, 0], bgrx),
+            // a 3, r 12, g 5, b 9: 0x3C59 -> 204, 85, 153, 51; a 14, r 2, g 10, b 7: 0xE2A7 -> 34, 170, 119, 238.
+            (115, 16, [0x0F00, 0x00F0, 0x000F, 0xF000], [(le(0x3C59), [204, 85, 153, 51]), (le(0xE2A7), [34, 170, 119, 238])]),
+        ];
+        for (code, bits, masks, texels) in cases {
+            // 5x3 with two levels (5x3, 2x1), rows packed tight: 17 texels, the two in turn.
+            let payload: Vec<u8> = (0..17).flat_map(|i| texels[i % 2].0.clone()).collect();
+            let want: Vec<u8> = (0..17).flat_map(|i| texels[i % 2].1).collect();
+            let bytes = dx10(code, 0, 0, 5, 3, 2, &payload);
+            let legacy = bc5_tests::rgb_masks(5, 3, 2, bits, masks, &payload);
+            for usage in [TextureUsage::Color, TextureUsage::Linear, TextureUsage::Normal, TextureUsage::NormalTwoChannel] {
+                for bc in [true, false] {
+                    let at = format!("dxgi {code}, {usage:?}, bc {bc}");
+                    let t = dds_texture(&bytes, usage, bc, false).unwrap_or_else(|e| panic!("{at}: {e}"));
+                    let l = dds_texture(&legacy, usage, bc, false).unwrap_or_else(|e| panic!("{at}, legacy masks: {e}"));
+                    let srgb = usage == TextureUsage::Color;
+                    assert_eq!(t.image.texture_descriptor.format, if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm }, "{at}");
+                    assert_eq!(t.image.data.as_deref(), Some(want.as_slice()), "{at}: the texels as the DXGI name lays them out");
+                    assert_eq!(t.image.data, l.image.data, "{at}: as the legacy masks decode the same bytes");
+                    assert_eq!((t.image.texture_descriptor.format, t.source, t.lacks_alpha), (l.image.texture_descriptor.format, l.source, l.lacks_alpha), "{at}");
+                    assert_eq!(t.srgb_code, code == 93, "{at}: the sRGB hint, reported whatever the role");
+                    assert!(!l.srgb_code, "{at}: a legacy header states no colour space");
+                }
+            }
+        }
+        // The fourth byte of B8G8R8X8 and of its sRGB twin reads as opaque.
+        for code in [88, 93] {
+            let bytes = dx10(code, 0, 0, 4, 4, 1, &[0x30, 0x60, 0x90, 0x10].repeat(16));
+            let normal = dds_texture(&bytes, TextureUsage::Normal, true, false).unwrap();
+            assert!(normal.image.data.as_ref().unwrap().chunks(4).all(|p| p == [0x90, 0x60, 0x30, 255]), "dxgi {code}: the unused byte reads as opaque");
+            assert!(normal.lacks_alpha, "dxgi {code}: 4x4, all-but-full alpha, so no specular mask");
+        }
     }
 
     #[test]

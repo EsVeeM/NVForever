@@ -21,11 +21,22 @@ const CREA_TEMPLATE: u32 = 0x802;
 const CREA_CHILD: u32 = 0x803;
 const CREA_LEVELED_MEMBER: u32 = 0x804;
 const CREA_LVLC: u32 = 0x805;
+const CREA_FLYER: u32 = 0x806;
+const CREA_FLYER_LVLC: u32 = 0x807;
+const CREA_MODEL_CHILD: u32 = 0x808;
+const CREA_BASE_CHILD: u32 = 0x809;
 
 const NPC_REF: FormId = FormId(0x300);
 const CREA_REF: FormId = FormId(0x301);
 const CREA_CHILD_REF: FormId = FormId(0x302);
 const CREA_LEVELED_REF: FormId = FormId(0x303);
+const FLYER_LEVELED_REF: FormId = FormId(0x304);
+const MODEL_CHILD_REF: FormId = FormId(0x305);
+const BASE_CHILD_REF: FormId = FormId(0x306);
+
+/// ACBS "Flies" (bit 5) and "Immobile" (bit 23) as authored in the record.
+const FLIES: u32 = 1 << 5;
+const IMMOBILE: u32 = 1 << 23;
 
 const TMPL_MODEL: u16 = 1 << 6;
 const TMPL_BASE: u16 = 1 << 7;
@@ -102,16 +113,24 @@ fn plugin_bytes() -> Vec<u8> {
         crea(CREA_TEMPLATE, "TestCreaTemplate", 0, 5, None),
         crea(CREA_CHILD, "TestCreaChild", 0, 5, Some((CREA_TEMPLATE, TMPL_BASE | TMPL_MODEL))),
         crea(CREA_LEVELED_MEMBER, "TestCreaLeveledMember", 0, 5, None),
+        crea(CREA_FLYER, "TestCreaFlyer", FLIES | IMMOBILE, 5, None),
+        crea(CREA_MODEL_CHILD, "TestCreaModelChild", 0, 5, Some((CREA_FLYER, TMPL_MODEL))),
+        crea(CREA_BASE_CHILD, "TestCreaBaseChild", 0, 5, Some((CREA_FLYER, TMPL_BASE))),
     ]
     .concat();
     let lvlo = [1i16.to_le_bytes().to_vec(), vec![0; 2], CREA_LEVELED_MEMBER.to_le_bytes().to_vec(), 1i16.to_le_bytes().to_vec(), vec![0; 2]].concat();
     let lvlc = record(b"LVLC", 0, CREA_LVLC, &[sub(b"EDID", z("TestCreaLvlc")), sub(b"LVLD", vec![0]), sub(b"LVLF", vec![0]), sub(b"LVLO", lvlo)]);
+    let flyer_lvlo = [1i16.to_le_bytes().to_vec(), vec![0; 2], CREA_FLYER.to_le_bytes().to_vec(), 1i16.to_le_bytes().to_vec(), vec![0; 2]].concat();
+    let flyer_lvlc = record(b"LVLC", 0, CREA_FLYER_LVLC, &[sub(b"EDID", z("TestCreaFlyerLvlc")), sub(b"LVLD", vec![0]), sub(b"LVLF", vec![0]), sub(b"LVLO", flyer_lvlo)]);
 
     let refs = [
         placed(b"ACHR", NPC_REF, NPC_BASE, 100.0),
         placed(b"ACRE", CREA_REF, CREA_BASE, 200.0),
         placed(b"ACRE", CREA_CHILD_REF, CREA_CHILD, 300.0),
         placed(b"ACRE", CREA_LEVELED_REF, CREA_LVLC, 400.0),
+        placed(b"ACRE", FLYER_LEVELED_REF, CREA_FLYER_LVLC, 500.0),
+        placed(b"ACRE", MODEL_CHILD_REF, CREA_MODEL_CHILD, 600.0),
+        placed(b"ACRE", BASE_CHILD_REF, CREA_BASE_CHILD, 700.0),
     ]
     .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestFlagsCell"))]);
@@ -121,7 +140,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"CLAS", &classes),
         top(b"NPC_", &npcs),
         top(b"CREA", &creas),
-        top(b"LVLC", &lvlc),
+        top(b"LVLC", &[lvlc, flyer_lvlc].concat()),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cells))),
     ]
     .concat()
@@ -347,4 +366,33 @@ fn template_inheritance_and_leveled_actor_resolution() {
     assert_eq!(q_on(&mut g, CREA_LEVELED_REF, "SetFunctionValue (GetActorBaseFlagsHigh)"), XVal::Num(1024.0));
     assert_eq!(q(&mut g, "SetFunctionValue (GetActorBaseFlagsHigh TestCreaLeveledMember)"), XVal::Num(1024.0));
     assert!(!g.can_knock_down(CREA_LEVELED_REF));
+}
+
+/// A creature placed through a leveled list is Immobile and Flies when its pick is: the
+/// list's own record has no ACBS to read (#7069).
+#[test]
+fn a_leveled_creatures_pick_gives_it_immobile_and_flies() {
+    let f = fixture();
+    let g = game(&f);
+    assert!(g.is_immobile(FLYER_LEVELED_REF), "the LVLC's pick is Immobile");
+    assert!(g.flies(FLYER_LEVELED_REF), "the LVLC's pick Flies");
+    assert!(!g.is_immobile(CREA_LEVELED_REF) && !g.flies(CREA_LEVELED_REF), "a pick with neither flag");
+    assert!(!g.is_immobile(CREA_REF) && !g.flies(CREA_REF));
+    assert!(!g.is_immobile(NPC_REF) && !g.flies(NPC_REF), "CREA bits ignored on NPC_");
+}
+
+/// Flies comes through a template with "Use Model/Animation", Immobile through one with
+/// "Use Base Data" (as `is_fixture` reads it), each not through the other (#7069).
+#[test]
+fn a_templated_creature_takes_flies_with_its_model_and_immobile_with_its_base_data() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(g.flies(MODEL_CHILD_REF), "Use Model/Animation supplies Flies");
+    assert!(!g.is_immobile(MODEL_CHILD_REF), "Use Model/Animation does not supply Immobile");
+    assert!(g.is_immobile(BASE_CHILD_REF), "Use Base Data supplies Immobile");
+    assert!(!g.flies(BASE_CHILD_REF), "Use Base Data does not supply Flies");
+    // A session override on the template reaches the child too.
+    q(&mut g, "SetActorBaseFlagsLow 0 TestCreaFlyer");
+    assert!(!g.flies(MODEL_CHILD_REF));
+    assert!(!g.flies(FLYER_LEVELED_REF));
 }

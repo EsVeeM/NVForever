@@ -100,3 +100,30 @@ fn numeric_systemcolor_4_uses_pipboy_and_2_uses_hudalt() {
     assert_eq!(drawn[0].colour[..3], pipboy);
     assert_eq!(drawn[1].colour[..3], [alt.red, alt.green, alt.blue]);
 }
+
+/// #6926: numeric 3 and 5 are fixed green and amber, not the HUD's colour
+/// [observed: FalloutNV.exe 1.4.0.525, menu-xml.md §3.1.2].
+#[test]
+fn numeric_systemcolor_3_and_5_are_fixed_green_and_amber() {
+    let src = MemSource::default().with(
+        "fixed.xml",
+        r#"<menu name="HUDMainMenu">
+          <systemcolor>&hudmain;</systemcolor>
+          <text name="Three"><string>3</string><systemcolor>3</systemcolor></text>
+          <text name="Five"><string>5</string><systemcolor>5</systemcolor></text>
+          <rect name="Parent"><systemcolor>3</systemcolor>
+            <text name="Child"><string>c</string></text>
+          </rect>
+        </menu>"#,
+    );
+    let mut ui = Ui::new();
+    let menu = ui.load_menu(&src, "fixed.xml").unwrap();
+    ui.update();
+    let (drawn, _) = pieces(&ui, menu, &plain, Select::Whole { kept: &[], strip: None }, false);
+    assert_eq!(drawn.len(), 3);
+    let rgb = |c: [u8; 3]| c.map(|x| f32::from(x) / 255.0);
+    assert_eq!(drawn[0].colour[..3], rgb([33, 231, 121]));
+    assert_eq!(drawn[1].colour[..3], rgb([255, 182, 66]));
+    // A child with no colour of its own inherits the fixed green.
+    assert_eq!(drawn[2].colour[..3], rgb([33, 231, 121]));
+}
