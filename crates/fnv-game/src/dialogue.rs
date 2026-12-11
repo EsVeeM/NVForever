@@ -1243,7 +1243,10 @@ impl<'a> Game<'a> {
             return Some(actor);
         }
         let me = FormId::PLAYER_REF;
-        let own = if self.own_cells.is_empty() { &self.loaded_cells } else { &self.own_cells };
+        // The player's own cells, as fast travel reads them: with no guest away
+        // ([`Game::coop_cells`] empty) the loaded cells are the player's; with one away the
+        // loaded cells hold the guest's area too, so only [`Game::own_cells`] count.
+        let own = if self.coop_cells.is_empty() { &self.loaded_cells } else { &self.own_cells };
         self.awareness
             .actors
             .iter()
