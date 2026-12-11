@@ -484,7 +484,8 @@ fn without_the_def_the_composed_shaders_are_what_they_were() {
         &["BINDLESS", "ALPHA_TO_COVERAGE", "MULTISAMPLED"],
         &["MAY_DISCARD"],
         &["MAY_DISCARD", "SOFT_EDGES", "MULTISAMPLED"],
-        &["MAY_DISCARD", "PREPASS_COVERAGE", "DEPTH_PREPASS"],
+        // The main pass of prepass coverage carries the prepass's sample count (#5823).
+        &["MAY_DISCARD", "PREPASS_COVERAGE", "COVERAGE_SAMPLES_4", "DEPTH_PREPASS"],
         &["DEPTH_PREPASS", "NORMAL_PREPASS", "LOAD_PREPASS_NORMALS", "MOTION_VECTOR_PREPASS"],
         &["NVF_AMBIENT_OCCLUSION", "DEPTH_PREPASS"],
         &SUN[..3],
@@ -539,7 +540,7 @@ fn with_the_def_the_nif_fragment_reads_the_volume() {
         assert_eq!(*span, 80);
         assert_eq!(members.iter().map(|m| (m.name.as_deref().unwrap_or(""), m.offset)).collect::<Vec<_>>(), [("origin", 0), ("dimensions", 16), ("atlas", 32), ("fit", 48), ("light", 64)]);
     };
-    let coverage: [&[&'static str]; 4] = [&[], &["MAY_DISCARD"], &["MAY_DISCARD", "SOFT_EDGES", "DEPTH_PREPASS"], &["MAY_DISCARD", "PREPASS_COVERAGE", "DEPTH_PREPASS"]];
+    let coverage: [&[&'static str]; 4] = [&[], &["MAY_DISCARD"], &["MAY_DISCARD", "SOFT_EDGES", "DEPTH_PREPASS"], &["MAY_DISCARD", "PREPASS_COVERAGE", "COVERAGE_SAMPLES_4", "DEPTH_PREPASS"]];
     for i in 0..8 {
         let mut extra: Vec<&'static str> = Vec::new();
         for (bit, set) in [&["MULTISAMPLED"][..], &["NVF_AMBIENT_OCCLUSION"], &SUN].into_iter().enumerate() {
