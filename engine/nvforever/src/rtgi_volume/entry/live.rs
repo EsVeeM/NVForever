@@ -118,11 +118,14 @@ pub(super) struct Owned {
     pub(super) rays: u32,
     kept: Option<Kept>,
     queue: wgpu::Queue,
+    /// The room taken apart for the RT effects' own structure (rt_shadows/split.rs), where their aid
+    /// asked for it and it was; the bounce light reads nothing of it.
+    pub(super) effects: Option<crate::rt_shadows::split::PartsInputs>,
 }
 
 impl Owned {
     pub(super) fn new(place: Place, emission: f32, rays: u32, kept: Kept, queue: wgpu::Queue) -> Owned {
-        Owned { place, emission, rays, kept: Some(kept), queue }
+        Owned { place, emission, rays, kept: Some(kept), queue, effects: None }
     }
 
     pub(super) fn kept(&self) -> &Kept {
@@ -585,7 +588,16 @@ fn lane_aids() -> Lane {
     let full = asked.as_deref() == Some("full");
     let on = full || asked.as_deref() == Some("1");
     let gain = match crate::dev_aids::var(GAIN_AID).filter(|v| !v.trim().is_empty()) {
-        None => 1.0,
+        // The look's gain (rt_settings.rs `LOOKS`: Pronounced's), else the bounce as it is; none
+        // under Physical lighting, whose gain on the whole bounce scales the Pip-Boy light's too
+        // (rt_settings.rs `base_of`).
+        None => {
+            let g = crate::rt_settings::tuning().map_or(1.0, |t| t.gain);
+            if g != 1.0 {
+                info!("rtgi live: the bounce light look: the Pip-Boy light's bounce x {g}");
+            }
+            g
+        }
         Some(v) => match gain_aid(&v) {
             Some(x) => {
                 info!("rtgi live: test aid {GAIN_AID}: the Pip-Boy light's bounce x {x}");

@@ -8,7 +8,7 @@
 //! puts `NoFrustumCulling` on every mesh). `Last` is the place for it: transforms and visibility
 //! are propagated then.
 
-use super::assemble::{LampSeen, MeshSeen, Observed, Seen, TextureSeen};
+use super::assemble::{LampSeen, MeshSeen, Moves, Observed, PartSeen, Seen, TextureSeen};
 use crate::effect_shaders::Overlay;
 use crate::emittance::LightEmittance;
 use crate::flashlight::PlayerFlashlight;
@@ -45,11 +45,14 @@ pub(crate) struct CaptureLimits {
     /// Lamps and directionals together.
     pub lamps: usize,
     pub rooms: usize,
+    /// What may move each shape is read (its rigs, physics): the RT lamp shadows' own structure
+    /// alone (their aid's hard arm); else every shape's part says nothing moves it.
+    pub parts: bool,
 }
 
 impl Default for CaptureLimits {
     fn default() -> CaptureLimits {
-        CaptureLimits { candidates: 40_000, live_bytes: 2 << 20, lamps: 4096, rooms: 1024 }
+        CaptureLimits { candidates: 40_000, live_bytes: 2 << 20, lamps: 4096, rooms: 1024, parts: false }
     }
 }
 
@@ -78,9 +81,14 @@ type ShapeParts<'a> = (
     &'a GlobalTransform,
     &'a InheritedVisibility,
     Option<&'a RenderLayers>,
-    (Has<SkinnedMesh>, Has<RoomHidden>, Has<Overlay>, Has<SolidCore>),
+    (Has<SkinnedMesh>, Has<RoomHidden>, Has<Overlay>, Has<SolidCore>, Has<crate::light_shadows::LightFixture>),
 );
 type UpParts<'a> = (Option<&'a ChildOf>, Option<&'a RefVisual>, Has<ActorRig>, Has<DrawOnly>, Has<CellEntity>);
+/// The rigs whose nodes are posed while the game runs: a door that opens in place, then the others
+/// (an activator's sequences, a swing trap, a wreck's loose parts, a group a script plays, an idle).
+/// The rigs' query, read only for the RT effects' parts.
+type Rigs<'w, 's> = Query<'w, 's, RigParts>;
+type RigParts = (Has<crate::doors::DoorRig>, Has<crate::activators::ActivatorRig>, Has<crate::swing_traps::TrapRig>, Has<crate::wrecks::WreckRig>, Has<crate::object_anims::GroupRig>, Has<nvf_assets::anim_play::Playing>);
 type LampParts<'a> = (
     Entity,
     &'a GlobalTransform,
@@ -105,6 +113,10 @@ pub(crate) struct Capture<'w, 's> {
     images: Res<'w, Assets<Image>>,
     models: Res<'w, ModelCache>,
     textures: Res<'w, TextureCache>,
+    /// What physics moves, and the rigs above a shape: the RT effects' parts alone (read only when
+    /// they are asked for, `CaptureLimits::parts`).
+    phys: Option<Res<'w, nvf_play::phys::PhysState>>,
+    rigs: Rigs<'w, 's>,
 }
 
 /// The light of a frame as a room has it (docs/design/rtgi-live.md "The light"): what the capture
@@ -166,6 +178,8 @@ struct Up {
     actor: bool,
     draw_only: bool,
     cell: Option<Entity>,
+    /// A rig above it (or it) whose nodes are posed while the game runs: a door's, or another's.
+    moves: Moves,
     /// How many entities are above it.
     depth: usize,
 }
@@ -295,8 +309,10 @@ fn material_numbers(m: &NifMaterial) -> Material {
 impl Lighting<'_, '_> {
     /// What `e` is under, climbed once for all that share its ancestors, each kept with how many
     /// entities are above it. More than [`DEEPEST`] above `e` is an error, found the same way
-    /// whichever entity was climbed first: a kept answer's depth adds to the climb's.
-    fn up(&self, e: Entity, known: &mut HashMap<Entity, Up>) -> Result<Up, String> {
+    /// whichever entity was climbed first: a kept answer's depth adds to the climb's. `rigs`: the rigs
+    /// above are read too, through their own query, only where it is given (one `known` is climbed
+    /// with one value of it).
+    fn up(&self, e: Entity, known: &mut HashMap<Entity, Up>, rigs: Option<&Rigs<'_, '_>>) -> Result<Up, String> {
         let too_deep = || Err(format!("a shape or lamp more than {DEEPEST} entities below its root"));
         // Asked again (a shape that is a lamp too): as it was.
         if let Some(k) = known.get(&e) {
@@ -322,6 +338,14 @@ impl Lighting<'_, '_> {
         for (i, x) in chain.into_iter().rev().enumerate() {
             if i > 0 {
                 found.depth += 1;
+            }
+            // The nearest rig wins, as the nearest reference does.
+            if let Some(Ok((door, activator, trap, wreck, group, playing))) = rigs.map(|q| q.get(x)) {
+                if door {
+                    found.moves = Moves::Door;
+                } else if activator || trap || wreck || group || playing {
+                    found.moves = Moves::Rig;
+                }
             }
             if let Ok((_, r, actor, draw_only, cell)) = self.up.get(x) {
                 found.reference = r.map(|r| r.0).or(found.reference);
@@ -358,7 +382,7 @@ impl Lighting<'_, '_> {
             if !shown.get() || !layers.unwrap_or(&world).intersects(&cam_layers) {
                 continue;
             }
-            let up = self.up(lamp, &mut known)?;
+            let up = self.up(lamp, &mut known, None)?;
             if up.cell.is_some_and(|c| c != interior) {
                 continue;
             }
@@ -490,7 +514,7 @@ impl Capture<'_, '_> {
         let mut blend_live_bytes = 0usize;
         let mut ordinary_live = HashSet::new();
         let world = RenderLayers::layer(0);
-        for (entity, mesh, mat, at, shown, layers, (skinned, room_hidden, overlay, core)) in &self.shapes {
+        for (entity, mesh, mat, at, shown, layers, (skinned, room_hidden, overlay, core, fixture)) in &self.shapes {
             census.candidates += 1;
             if census.candidates > limits.candidates {
                 return Err(format!("more than {} shapes with a NIF material", limits.candidates));
@@ -505,7 +529,7 @@ impl Capture<'_, '_> {
                 census.unseen += 1;
                 continue;
             }
-            let up = self.light.up(entity, &mut known)?;
+            let up = self.light.up(entity, &mut known, limits.parts.then_some(&self.rigs))?;
             if up.actor {
                 census.actors_and_effects += 1;
                 continue;
@@ -583,10 +607,19 @@ impl Capture<'_, '_> {
                 next
             });
             if sample_only {
-                out.emissive_blends.push(Seen { reference, mesh: mesh_at, material: material_at, world_from_local: rows(place) });
+                out.emissive_blends.push(Seen { reference, mesh: mesh_at, material: material_at, world_from_local: rows(place), part: PartSeen::default() });
                 continue;
             }
-            out.instances.push(Seen { reference, mesh: mesh_at, material: material_at, world_from_local: rows(place) });
+            // What may move it (the RT effects' parts; nothing of the bounce light's scene): a rig above
+            // it, else physics (one dynamic body: placed clutter, a dropped item); an item by its
+            // record is told on the worker.
+            let part = if limits.parts {
+                let physics = self.phys.as_deref().is_some_and(|p| p.placed_dynamic.contains_key(&reference) || p.created.get(&reference).is_some_and(|c| c.dynamic));
+                PartSeen { entity, reference, fixture, moves: super::assemble::moves_of(up.moves, physics, reference), door: false }
+            } else {
+                PartSeen { entity, reference, fixture, ..PartSeen::default() }
+            };
+            out.instances.push(Seen { reference, mesh: mesh_at, material: material_at, world_from_local: rows(place), part });
         }
         census.taken = out.instances.len();
 

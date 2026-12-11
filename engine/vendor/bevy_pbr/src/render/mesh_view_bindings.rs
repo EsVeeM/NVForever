@@ -110,10 +110,13 @@ bitflags::bitflags! {
         const NVF_CLOUD_VOLUME                 = 1 << 19;
         // NVForever RTGI volume: bindings 47-49 ([`NvfRtgiVolumeBindings`]).
         const NVF_RTGI_VOLUME                  = 1 << 20;
-        // NVForever skin colour: binding 51 ([`NvfSkinAlbedoBindings`]).
+        // NVForever skin colour: bindings 51-52 ([`NvfSkinAlbedoBindings`]).
         const NVF_SKIN_ALBEDO                  = 1 << 21;
         // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55 ([`NvfAerialLutBindings`]).
         const NVF_AERIAL_LUT                   = 1 << 22;
+        // NVForever RT effects: bindings 58-61 ([`NvfRtEffectsBindings`]). Bit 24 by the slot
+        // table (#6214); 23 is held for #5963.
+        const NVF_RT_EFFECTS                   = 1 << 24;
     }
 }
 
@@ -189,6 +192,32 @@ pub struct NvfRtgiVolumeBindings {
     pub texture: TextureView,
     pub sampler: Sampler,
 }
+
+/// NVForever RT effects (2026-11-27, engine/vendor/README.md): what a view's mesh view bind
+/// group holds for the ray-traced effects of a room (nvforever `rt_shadows`, #3009 RT look),
+/// at bindings 58 (a top level acceleration structure), 59 (a uniform: the view's lamp
+/// slots), 60 (the slots' visibility of the view's RT pass, an unfilterable float 2D texture,
+/// half resolution) and 61 (that pass's own view distances, an unfilterable float 2D texture),
+/// all seen by the fragment stage alone (2026-11-27, slice S1b). A view with it gets
+/// [`MeshPipelineViewLayoutKey::NVF_RT_EFFECTS`] and those bindings, and its pipelines
+/// `MeshPipelineKey::NVF_RT_EFFECTS`; the mesh pipeline pushes no shader def for them: the
+/// materials that trace push their own, under which alone `enable wgpu_ray_query;` and the
+/// declarations are compiled. Both sides read this one component in the same frame, so it
+/// may be inserted or removed only during extraction; the uniform's contents may change in
+/// any render set before `RenderSystems::PrepareBindGroups`. nvforever inserts it only on a
+/// device with ray queries whose limits it admitted; Bevy inserts none; without it views are
+/// as upstream's.
+#[derive(Component, Clone)]
+pub struct NvfRtEffectsBindings {
+    pub tlas: Arc<Tlas>,
+    pub uniform: Buffer,
+    pub visibility: TextureView,
+    pub depth: TextureView,
+}
+
+/// NVForever RT effects: how many mesh view bind groups were made with [`NvfRtEffectsBindings`]
+/// in this process (what a run says at its end, nvforever `rtgi_volume.rs`).
+pub static NVF_RT_EFFECTS_VIEW_BIND_GROUPS: AtomicU64 = AtomicU64::new(0);
 
 /// NVForever RTGI volume: how many mesh view bind groups [`prepare_mesh_view_bind_groups`] has
 /// made in this process, and how many of them with [`NvfRtgiVolumeBindings`]: what a run says at
@@ -370,6 +399,10 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         if value.contains(MeshPipelineKey::NVF_AERIAL_LUT) {
             result |= MeshPipelineViewLayoutKey::NVF_AERIAL_LUT;
         }
+        // NVForever RT effects.
+        if value.contains(MeshPipelineKey::NVF_RT_EFFECTS) {
+            result |= MeshPipelineViewLayoutKey::NVF_RT_EFFECTS;
+        }
 
         result
     }
@@ -480,6 +513,32 @@ pub fn nvf_rtgi_layout_entries(
             texture_3d(TextureSampleType::Float { filterable: true }),
         ),
         (49, sampler(SamplerBindingType::Filtering)),
+    ]
+}
+
+/// NVForever RT effects: the mesh view layout's entries for [`NvfRtEffectsBindings`] under
+/// `layout_key` (binding, entry): 58-61 with [`MeshPipelineViewLayoutKey::NVF_RT_EFFECTS`],
+/// none without. Fragment stage only: the vertex stage's buffer and structure counts stay
+/// upstream's.
+pub fn nvf_rt_effects_layout_entries(
+    layout_key: MeshPipelineViewLayoutKey,
+) -> Vec<(u32, BindGroupLayoutEntryBuilder)> {
+    if !layout_key.contains(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS) {
+        return Vec::new();
+    }
+    vec![
+        (58, acceleration_structure().visibility(ShaderStages::FRAGMENT)),
+        (59, uniform_buffer_sized(false, None).visibility(ShaderStages::FRAGMENT)),
+        (
+            60,
+            texture_2d(TextureSampleType::Float { filterable: false })
+                .visibility(ShaderStages::FRAGMENT),
+        ),
+        (
+            61,
+            texture_2d(TextureSampleType::Float { filterable: false })
+                .visibility(ShaderStages::FRAGMENT),
+        ),
     ]
 }
 
@@ -791,6 +850,10 @@ fn layout_entries(
             ),
             (55, sampler(SamplerBindingType::Filtering)),
         ));
+    }
+    // NVForever RT effects ([`NvfRtEffectsBindings`]).
+    for (binding, entry) in nvf_rt_effects_layout_entries(layout_key) {
+        entries = entries.extend_with_indices(((binding, entry),));
     }
 
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
@@ -1172,6 +1235,8 @@ pub fn prepare_mesh_view_bind_groups(
             Option<&NvfSkinAlbedoBindings>,
             // NVForever patch (#6073), physical aerial perspective LUT.
             Option<&NvfAerialLutBindings>,
+            // NVForever RT effects.
+            Option<&NvfRtEffectsBindings>,
         ),
         Has<ExtractedAtmosphere>,
         (
@@ -1256,6 +1321,7 @@ pub fn prepare_mesh_view_bind_groups(
                 nvf_rtgi_volume,
                 nvf_skin_albedo,
                 nvf_aerial_lut, // NVForever patch (#6073)
+                nvf_rt_effects,
             ),
             has_atmosphere,
             (
@@ -1501,6 +1567,18 @@ pub fn prepare_mesh_view_bind_groups(
             if let Some(skin) = nvf_skin_albedo {
                 layout_key |= MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO;
                 entries = entries.extend_with_indices(((51, &skin.texture), (52, &skin.spec)));
+            }
+            // NVForever RT effects: present exactly when `check_views_need_specialization`
+            // gave the view's pipelines `MeshPipelineKey::NVF_RT_EFFECTS`.
+            if let Some(rt) = nvf_rt_effects {
+                NVF_RT_EFFECTS_VIEW_BIND_GROUPS.fetch_add(1, Ordering::Relaxed);
+                layout_key |= MeshPipelineViewLayoutKey::NVF_RT_EFFECTS;
+                entries = entries.extend_with_indices((
+                    (58, rt.tlas.as_binding()),
+                    (59, rt.uniform.as_entire_binding()),
+                    (60, &rt.visibility),
+                    (61, &rt.depth),
+                ));
             }
 
             // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55.

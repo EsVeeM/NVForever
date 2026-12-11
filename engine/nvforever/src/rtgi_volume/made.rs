@@ -42,7 +42,7 @@ const POINTS: [u32; 3] = [3, 2, 4];
 const SPACING: f32 = 64.0;
 const OFFSET: f32 = 24.0;
 /// The light's constants of the aid alone.
-pub(super) const FIT: Fit = Fit { b: 0.25, g: 1.0, pay: 1.0, least: 0.25, pull: 0.25 };
+pub(super) const FIT: Fit = Fit { b: 0.25, g: 1.0, pay: 1.0, least: 0.25, pull: 0.25, direction: 0.0 };
 /// The points that do not count, and one that does and is black.
 pub(super) const UNSUPPORTED: [[u32; 3]; 3] = [[1, 0, 0], [0, 1, 2], [2, 1, 3]];
 const BLACK: [u32; 3] = [2, 0, 1];

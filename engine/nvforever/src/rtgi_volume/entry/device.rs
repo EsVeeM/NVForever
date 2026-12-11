@@ -37,6 +37,9 @@ pub(super) struct Shared {
     pub(super) acked: Option<(Place, u64)>,
     /// The visit whose light the render world ended, and why (plan.rs `Why`).
     pub(super) ended: Option<(Place, String)>,
+    /// The visit whose admitted line the main world has said (entry.rs `conclude`), for the RT
+    /// effects' contact count, which waits for it ([`Link::admitted`]).
+    pub(super) admitted: Option<Place>,
     /// Test aid: stage one says no.
     pub(super) refuse: bool,
     /// The kernels' thread was started.
@@ -68,11 +71,17 @@ pub(super) struct Shared {
 }
 
 #[derive(Resource, Clone, Default)]
-pub(super) struct Link(pub(super) Arc<Mutex<Shared>>);
+pub(crate) struct Link(pub(super) Arc<Mutex<Shared>>);
 
 impl Link {
     pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The visit whose admitted line the main world has said, read in the render world
+    /// (rt_shadows/render.rs `may_count`).
+    pub(crate) fn admitted(&self) -> Option<Place> {
+        self.lock().admitted
     }
 
     /// The handles and the kernels for the entry's thread, waited for there (never in a frame) up to
@@ -156,7 +165,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
             // a short one); a hook that failed is none.
             if s.refuse || hook_state() != HookState::Failed {
                 let rays = s.refuse || crate::rt_settings::has_ray_queries(device.wgpu_device());
-                crate::rt_settings::heard(crate::rt_settings::Answer::of_result(&answer, rays));
+                crate::rt_settings::heard(crate::rt_settings::Feature::Bounce, crate::rt_settings::Answer::of_result(&answer, rays));
             }
             match &answer {
                 Ok(()) => {

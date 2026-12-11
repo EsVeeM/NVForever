@@ -825,6 +825,28 @@ the component only where something asks for a volume, which a developer aid alon
 Bevy inserts no such component; without it the layouts and shader defs are upstream's, and the
 pipeline keys are the same keys numbered differently. A meshlet view must not get it.
 
+Another change (the RT look's lamp shadows, slice S1a, #3009, docs/design/rt-shadows.md), each
+part marked `NVForever RT effects`, for nvforever's `rt_shadows`, built as the RTGI volume's.
+nvforever inserts the component only behind its developer aid `NVF_PLAY_DEBUG_RT_SHADOWS`, on a
+device with ray queries whose stage limits it admitted:
+
+- `src/render/mesh_view_bindings.rs`: the render-world view component `NvfRtEffectsBindings` (a
+  top level acceleration structure and a uniform buffer), the layout key bit
+  `MeshPipelineViewLayoutKey::NVF_RT_EFFECTS` (24) and bindings 58-61 of the mesh view bind
+  group (58 the structure, 59 the slots' uniform; since slice S1b 60 the RT pass's half-res
+  visibility and 61 its view distances, unfilterable float textures), fragment stage only,
+  present only for a view with it (made by the public `nvf_rt_effects_layout_entries`); the
+  counter `NVF_RT_EFFECTS_VIEW_BIND_GROUPS`.
+- `src/render/mesh.rs`: `MeshPipelineKey::NVF_RT_EFFECTS` (bit 34, by the slot table of #6214, 33 held for
+  #5963; the packed fields start above it and end at bit 55, below the base mesh key's bits
+  from 58), set by
+  `check_views_need_specialization` from the same component. No shader def follows from it:
+  nvf-assets' NIF material pushes its own (`NVF_RT_SPIKE` in S1a), under which alone
+  `enable wgpu_ray_query;` and the declarations compile.
+
+Why vendored: the mesh view layout is bevy_pbr's own and has no extension point; the same
+component has to drive the key, the layout and the bind group in one frame (review of the plan,
+R1.2.2).
 Two more for the ALCS row (the ALC shadows' rewrite, 2026-11-24;
 docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
 
@@ -944,8 +966,7 @@ for nvforever's `sss/screen.rs`, built the same way as the ambient occlusion's:
   at binding 52), the layout key bit `MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO` (21) and
   bindings 51–52 of the mesh view bind group, present only for a view with it.
 - `src/render/mesh.rs`: `MeshPipelineKey::NVF_SKIN_ALBEDO` (bit 31, after the RTGI volume's
-  30, so the last flag; the bit fields above it move up by one more, the colour target format
-  then ending at bit 52, still below the base mesh key's bits from 58), set by
+  30 and before the RT effects' 32), set by
   `check_views_need_specialization` from the same component, and the shader def of the same
   name.
 
@@ -1706,6 +1727,19 @@ each part marked by a comment starting `NVForever`:
   (`nvf_list_pool`, half the compile pool's default threads), which builds each inside a
   validation error scope. For the JSON of the recipes the crate depends on `serde` and
   `serde_json` and on `wgpu-types` with `serde` (all already in the build).
+  Recipes that need ray queries (`Recipe::needs_ray_queries`: an acceleration structure in a
+  layout, or a stage def beginning `RAY_QUERY_DEF_PREFIX`, `NVF_RT_`) are held at load and
+  built ahead only after `PipelineManifest::admit_ray_queries` (nvforever's RT effects, once
+  the device admitted them with every pipeline's limits counted; #3009 RT look S1a), which
+  hands the held ones to the queue; otherwise kept in the file, never replayed (`held_back`,
+  `ray_stats`: held, released, replayed, failed, taken by the game's task, given up, counted
+  for released entries only; the `MAX_REBUILT` cap applies to the ordinary recipes first and
+  those that trace rays take only the room left;
+  `PipelineCache::pipeline_manifest` gives nvforever the list). Why:
+  replay makes a recipe's bind group layouts before its validation scope, so a saved layout
+  with a structure would be a frame error on a device without the feature. `Recipe`, `Layout`
+  and `Stage` are exported (as `PipelineRecipe*`) for nvforever's tests, which build saved
+  lists.
 - Pipeline creates paced under loading screens on macOS (#5898/#5899), `NVForever` comments in
   `src/render_resource/pipeline_cache.rs`: `nvf_set_loading_screen(up)` (set by nvforever
   `world.rs` `loading_gate` on macOS while a start's or travel's screen is up) and

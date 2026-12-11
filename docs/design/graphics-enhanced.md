@@ -5264,6 +5264,10 @@ without a cube and `metal_gain` against the sky's light (nif_material.rs `METAL_
 sky's sharp specular light on un-authored surfaces next to the reflection cube on authored
 ones needs a second specular cube on the view (a second binding beside Bevy's, or the sky's
 specular in the authored materials' own bind group); that is a follow-up.
+The ray-traced bounce light (#3009) acts with the pairing and without it, in the place of the
+sky's diffuse cube's light and of the flat ambient, the reflections left as they are (its
+hook edits only those lines, rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS`; rtgi-volume.md "Under
+Physical lighting").
 
 The reflection cube (reflection_sky.rs) is built in display values, as in the display-value
 look: its sun lobe, its ground and its room mix the directional light with the weather's or
@@ -6411,8 +6415,10 @@ No re-cut into smaller slices; #6471 (the re-cut plan) closes as not needed.
   curve and amount, whether the combined local look is the Enhanced one, how a light is
   split among spread lamps) gets its own issue and is refined after landing.
 - The stack moves to the slots free after #6125 and #6128 (engine/vendor/README.md's slot
-  table); the design call on #4985 (main's reflection pairing in place of its gated
-  Physical hook) is made before the first of the four leaves draft.
+  table). The design call on #4985 is made: under Physical lighting the bounce light follows
+  main's reflection pairing (#5367) in place of its gated Physical hook. Its physical hook
+  is the one without a gate in every run, and the pairing, where the run makes it, comes
+  after the hook and edits only the specular block [design: spooknik, 2026-12-10].
 
 ### 8.3 Lighting hooks move into vendored conditional blocks (#6219), right after the stack
 

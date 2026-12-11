@@ -4,7 +4,7 @@ use super::super::plan::{plan, Admission, Key, Now, Plan};
 use super::super::{made, Charge, HookState, Place, RtgiRequest};
 use super::device::word;
 use super::live::{BounceShown, RoomShown};
-use super::{debug_text, uncovered, wanted_of, Entry, Mode};
+use super::{debug_text, uncovered, Entry, Mode};
 use super::visit::{ramp, Admitted, Do, Frame, Limits, Phase, Stocked, Visits, Wait, GAVE_UP, SOLVED, WARM};
 use crate::rtgi_collect::worker::{Polled, Worker};
 use bevy::ecs::system::{Commands, ResMut, RunSystemOnce};
@@ -829,13 +829,14 @@ fn the_f8_modes_cycle() {
 #[test]
 fn the_uniform_carries_the_mode() {
     let volume = Arc::new(made::made([0, 0, 0]));
-    let mut request = RtgiRequest::fitted(doc(0), SOLVED, volume, made::FIT, 1.0, Arc::new(())).written_live();
+    let fit = super::super::Fit { direction: 0.75, ..made::FIT };
+    let mut request = RtgiRequest::fitted(doc(0), SOLVED, volume, fit, 1.0, Arc::new(())).written_live();
     let before = request.uniform();
     assert_eq!(before.light.w, 0.0);
     for (mode, share, view) in [(Mode::Bounce, 1.0, 1.0), (Mode::K, 1.0, 2.0), (Mode::Off, 0.0, 0.0), (Mode::On, 1.0, 0.0)] {
         assert!(super::shown(&mut request, mode, 1.0));
         let u = request.uniform();
-        assert_eq!((u.light.z, u.light.w), (share, view), "{mode:?}");
+        assert_eq!((u.light.z, u.light.w, u.direction), (share, view, 0.75), "{mode:?}");
         assert_eq!((u.light.x, u.light.y, u.fit, u.origin, u.atlas, u.dimensions), (before.light.x, before.light.y, before.fit, before.origin, before.atlas, before.dimensions), "{mode:?}: the volume's own numbers stay");
     }
     assert_eq!(request.uniform(), before, "back to the light: as it was");
@@ -862,15 +863,31 @@ fn the_debug_line() {
     assert!(!debug_text(Mode::On, Some(&room), Some(no_lane)).contains("Pip-Boy"), "without the lane, nothing of it");
 }
 
-/// The row makes the entry with display lighting, not under Physical lighting; the aid decides
-/// wherever it is set, in either lighting.
+/// The word the RT effects' contact count waits for (rt_shadows/render.rs `may_count`): shared with
+/// the visit's admitted line alone, never with a screen let go before the light or the stock light.
 #[test]
-fn the_entry_is_not_made_under_physical_lighting_unless_the_aid_asks() {
-    assert!(wanted_of(None, true, false), "the row, display lighting");
-    assert!(!wanted_of(None, true, true), "the row under Physical lighting: nothing to show");
-    assert!(!wanted_of(None, false, false), "the row off");
-    for physical in [false, true] {
-        assert!(wanted_of(Some("1".into()), false, physical), "the aid on (physical {physical})");
-        assert!(!wanted_of(Some("0".into()), true, physical), "the aid off (physical {physical})");
-    }
+fn the_admitted_word_is_shared_with_the_lit_line_alone() {
+    use bevy::ecs::world::CommandQueue;
+    let entry = || super::Entry { visits: visits(), worker: Worker::default(), link: super::Link::default(), budget: nvf_rtgi_live::Budget::default(), taken: None, again: None, travelled: None, mode: Mode::default(), fading: None, remove: None };
+    let (world, mut queue) = (World::new(), CommandQueue::default());
+    let mut commands = Commands::new(&mut queue, &world);
+    let (t0, p, q) = (Instant::now(), doc(0), doc(1));
+    let mut e = entry();
+    e.visits.frame(&at(t0, 0, Some(p)));
+    let lifted = e.visits.frame(&at(t0, 1500, Some(p)));
+    assert_eq!(lifted, [Do::Lifted(p, "at the limit of 1.5 s".into())]);
+    // The screen still up at the hold; then let go, so the refusal comes in play.
+    e.conclude(&lifted[0], true, &mut commands);
+    assert_eq!(e.link.admitted(), None, "the screen let go before the light");
+    let refused = e.visits.refused(p, ms(t0, 1600), "a test's refusal").expect("the stock light");
+    assert!(matches!(refused, Do::Stock(..)));
+    e.conclude(&refused, false, &mut commands);
+    assert_eq!(e.link.admitted(), None, "the stock light");
+    let mut e = entry();
+    e.visits.frame(&at(t0, 0, Some(q)));
+    assert!(in_time(e.visits.solved(q, ms(t0, 400))));
+    let lit = e.visits.frame(&Frame { acked: Some((q, SOLVED)), ..at(t0, 450, Some(q)) });
+    assert_eq!(lit, [Do::Lit(q)]);
+    e.conclude(&lit[0], true, &mut commands);
+    assert_eq!(e.link.admitted(), Some(q), "said with the admitted line");
 }

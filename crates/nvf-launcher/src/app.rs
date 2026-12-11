@@ -9812,11 +9812,12 @@ mod tests {
             assert!(!rule_holds(&rule("glow", &[]), Some(&menu::Kind::Switch), off, off), "{off}");
         }
         // The shared rules of #3009's rows under Physical lighting (built in, by the value): the
-        // bounce light greyed.
+        // lamp shadows greyed, the look not (it sets the bounce's gain there).
         let live_under_physical = |key: &str| nvf_settings_layout::needs(key).into_iter().filter(|r| r.parent == "physical-pbr").all(|r| rule_holds(&menu::Rule::of(r, |w| w.to_string()), None, "1", "1"));
-        assert!(!live_under_physical("rt-bounce-light"), "greyed under Physical lighting");
+        assert!(!live_under_physical("rt-lamp-shadows"), "greyed under Physical lighting");
         let live_without_physical = |key: &str| nvf_settings_layout::needs(key).into_iter().filter(|r| r.parent == "physical-pbr").all(|r| rule_holds(&menu::Rule::of(r, |w| w.to_string()), None, "0", "0"));
-        assert!(live_without_physical("rt-bounce-light"), "live with Physical lighting off");
+        assert!(live_without_physical("rt-lamp-shadows"), "live with Physical lighting off");
+        assert!(live_under_physical("rt-bounce-look"), "live under Physical lighting");
         // A switch on one of its choices, On or Off, as the INI keeps it (#5135).
         for kind in [Some(&menu::Kind::Switch), None] {
             assert!(rule_holds(&rule("terrain-anti-tiling", &["Off"]), kind, "0", "0"));
