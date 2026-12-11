@@ -985,6 +985,14 @@ the bullet and note the ruling in the spec it links to.
   seen. Ruling otherwise: such corpses are shown dead without a ragdoll (no physics, no
   fall-through warnings from them) ([physics §4.3](spec-notes/physics.md),
   [dead-on-spawn §3](spec-notes/dead-on-spawn.md))
+- **Trudy and Joe Cobb appear only once Sunny's tutorial is over (#7257).** [observed:
+  FalloutNV.esm] Both start disabled; only Sunny's last line (0x0015F8B6, reached from every
+  way out of Back in the Saddle and the campfire) or Sunny's death enables them. A player who
+  skips Sunny, or takes the campfire part and never brings the ingredients, finds no Trudy,
+  so Ghost Town Gunfight never starts (a player report). NVForever keeps the data's rule;
+  smoke `trudy-after-sunny-declined`/`-night` show the chain works. Ruling otherwise: enable
+  them on the player's first entry into the saloon after leaving Doc Mitchell. Observer check
+  7257-trudy-before-sunny asks the original ([dialogue §5.1](spec-notes/dialogue.md)).
 
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 
