@@ -26,6 +26,7 @@ use crate::head_look::HeadLookSettings;
 use crate::lips::LipState;
 use crate::lod::LodState;
 use crate::nav::NavState;
+use crate::npc_diagonal::NpcDiagonalSettings;
 use crate::perf_overlay::{FpsCounter, Low};
 use crate::player_body::PlayerBody;
 use crate::sky::SkyState;
@@ -58,7 +59,7 @@ pub(crate) fn given_switches(args: &Args, line: &[String]) -> nvf_play::settings
         .map(|a| a.split('=').next().unwrap_or(a).to_string())
         .filter(|a| !(handoff && a == "--size"))
         .collect();
-    let win = args.run_seconds.is_some() || args.log_frame_times.is_some() || args.screenshot.is_some() || args.timelapse.is_some() || args.frame_json.is_some();
+    let win = args.run_seconds.is_some() || args.pilot_batch.is_some() || args.log_frame_times.is_some() || args.screenshot.is_some() || args.timelapse.is_some() || args.frame_json.is_some();
     nvf_play::settings::GivenSwitches { given, win }
 }
 
@@ -69,6 +70,7 @@ pub fn register(app: &mut App) {
     let has_lips = app.world().contains_resource::<LipState>();
     let has_heads = app.world().contains_resource::<HeadLookSettings>();
     let has_feet = app.world().contains_resource::<FootIkSettings>();
+    let has_npc_diagonal = app.world().contains_resource::<NpcDiagonalSettings>();
     let has_nav = app.world().contains_resource::<NavState>();
     let has_body = app.world().contains_resource::<PlayerBody>();
     if has_lips {
@@ -112,6 +114,21 @@ pub fn register(app: &mut App) {
                 switches: "--no-foot-ik",
                 get: |w| w.resource::<FootIkSettings>().enabled,
                 set: |w, on| w.resource_mut::<FootIkSettings>().enabled = on,
+                slider: None,
+            },
+        );
+    }
+    if has_npc_diagonal {
+        add_setting(
+            app,
+            Setting {
+                key: "npc-diagonal-movement",
+                group: GROUP_WORLD,
+                label: "NPC diagonal movement",
+                note: "On: NPCs going at an angle while facing a target turn their legs toward where they go; the upper body stays on the target. Off: their feet slide.",
+                switches: "--npc-diagonal-movement --no-npc-diagonal-movement",
+                get: |w| w.resource::<NpcDiagonalSettings>().on,
+                set: |w, on| w.resource_mut::<NpcDiagonalSettings>().on = on,
                 slider: None,
             },
         );
@@ -178,6 +195,7 @@ pub fn register(app: &mut App) {
         );
         nvf_play::settings::set_older_key(app, "camera-motion", "head-bob");
         nvf_play::settings::set_older_split(app, "head-bob", |v| vec![("camera-motion", v.to_string())]);
+        register_third_motion(app);
         add_setting(
             app,
             Setting {
@@ -396,6 +414,146 @@ fn register_picture_rows(app: &mut App) {
             switches: "--no-grade",
             get: |w| w.resource::<SkyState>().grade,
             set: |w, on| w.resource_mut::<SkyState>().grade = on,
+            slider: None,
+        },
+    );
+}
+
+/// The third-person body motion rows (`crate::third_motion::ThirdMotionSettings`, kept in
+/// `PlayerBody::third_motion`): the main switch, the head's list, the diagonal switch, then
+/// the sliders, in NVF Features › Visual Only after Camera Motion; every row but the main
+/// switch greyed while it is off (`nvf_settings_layout::NEEDS`) [design: owner 2026-12-07, #6536:
+/// that place, the main switch off by default]. A strength slider's part 0..1 is 0-200%
+/// (100% the default); Lower camera indoors' is 0-16 units. Then the Detached camera's lean
+/// into starts, stops and turns, which the motion draws but which sits with that camera.
+fn register_third_motion(app: &mut App) {
+    use crate::third_motion::{HeadLook, ThirdMotionSettings};
+    fn motion(w: &World) -> &ThirdMotionSettings {
+        &w.resource::<PlayerBody>().third_motion
+    }
+    fn motion_mut(w: &mut World) -> Mut<'_, PlayerBody> {
+        w.resource_mut::<PlayerBody>()
+    }
+    fn head_look_names() -> Vec<String> {
+        HeadLook::ALL.iter().map(|h| h.name().to_string()).collect()
+    }
+    fn take_head_look(w: &mut World, text: &str) -> bool {
+        match nvf_play::settings::choice_of(text, &head_look_names(), |v| choice_index(v, HeadLook::ALL.len())) {
+            Some(i) => {
+                motion_mut(w).third_motion.head_look = HeadLook::from_index(i);
+                true
+            }
+            None => false,
+        }
+    }
+    /// A strength: the part `p` is the multiplier `2p`, shown as 0-200% in 10% steps.
+    fn strength(get: fn(&World) -> f32, set: fn(&mut World, f32)) -> Slider {
+        Slider { get, set, min: 0.0, step: 0.05, shown: Some(|v| format!("{:.0}%", v * 200.0)) }
+    }
+    add_setting(
+        app,
+        Setting {
+            key: "third-person-motion",
+            group: GROUP_PICTURE,
+            label: "Third-person body motion",
+            note: "On: in third person your body leans into a run, trails its movement, turns into diagonals and sways on quick turns; the camera follows softly.",
+            switches: "--third-person-motion --no-third-person-motion",
+            get: |w| motion(w).on,
+            set: |w, on| motion_mut(w).third_motion.on = on,
+            slider: None,
+        },
+    );
+    add_choice_list(
+        app,
+        Setting {
+            key: "third-person-head-look",
+            group: GROUP_PICTURE,
+            label: "Head follows the view",
+            note: "Where your head turns while your weapon is away: Off, Always (to where the camera looks), or While moving (only as you move).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| head_look_names(),
+            chosen: |w| motion(w).head_look.name().to_string(),
+            pick: take_head_look,
+            save: |w| motion(w).head_look.name().to_string(),
+            load: take_head_look,
+            ask_keep: false,
+        },
+    );
+    add_setting(
+        app,
+        Setting {
+            key: "third-person-diagonal",
+            group: GROUP_PICTURE,
+            label: "Diagonal body turn",
+            note: "On: running forward at an angle turns your legs toward where you go while your upper body keeps facing your aim. Off: the body stays square to the view.",
+            switches: "",
+            get: |w| motion(w).diagonal,
+            set: |w, on| motion_mut(w).third_motion.diagonal = on,
+            slider: None,
+        },
+    );
+    for (key, label, note, slider) in [
+        (
+            "third-person-lean",
+            "Body lean",
+            "How far your body tilts into the way you run, forward and to the sides; at 100% about 6 degrees at a full run.",
+            strength(|w| motion(w).lean, |w, v| motion_mut(w).third_motion.lean = v),
+        ),
+        (
+            "third-person-lag",
+            "Movement lag",
+            "How far your body trails behind as you start, stop and turn your run, and how far the camera trails a climb or a fall.",
+            strength(|w| motion(w).lag, |w, v| motion_mut(w).third_motion.lag = v),
+        ),
+        (
+            "third-person-turn-sway",
+            "Turn sway",
+            "How far your body sways against a quick turn of the view, less while aiming; your head keeps facing the view.",
+            strength(|w| motion(w).turn_sway, |w, v| motion_mut(w).third_motion.turn_sway = v),
+        ),
+        (
+            "third-person-head-bob",
+            "Third-person head bob",
+            "How far the third-person camera rises and falls with your steps as you move.",
+            strength(|w| motion(w).head_bob, |w, v| motion_mut(w).third_motion.head_bob = v),
+        ),
+        (
+            "third-person-interior-drop",
+            "Lower camera indoors",
+            "How far the third-person camera comes down indoors, so rooms are seen from nearer your shoulder.",
+            Slider {
+                get: |w| motion(w).interior_drop,
+                set: |w, v| motion_mut(w).third_motion.interior_drop = v,
+                min: 0.0,
+                step: 1.0 / 16.0,
+                shown: Some(|v| match (v * 16.0).round() as i32 {
+                    1 => "1 unit".to_owned(),
+                    n => format!("{n} units"),
+                }),
+            },
+        ),
+    ] {
+        add_setting(app, Setting::slider(key, GROUP_PICTURE, label, note, slider));
+    }
+    // The Detached camera's lean into starts, stops and turns: in Gameplay › Camera after
+    // `detached-camera-idles`, greyed while `detached-camera` is off
+    // (`nvf_settings_layout::NEEDS`), on by default; kept with the body motion it is drawn
+    // with, but needing none of its rows [design: owner 2026-12-08, #6536].
+    add_setting(
+        app,
+        Setting {
+            key: "detached-camera-lean",
+            group: GROUP_MENUS,
+            label: "Lean into starts, stops and turns",
+            note: "On: with 360-degree movement your body leans forward as you set off at a run, back as you stop, and into your turns, with your weapon away.",
+            switches: "",
+            get: |w| motion(w).accel_lean,
+            set: |w, on| motion_mut(w).third_motion.accel_lean = on,
             slider: None,
         },
     );
@@ -852,7 +1010,7 @@ fn register_counter_rows(app: &mut App) {
         row(
             "fps-counter-gpu",
             "Counter: GPU use",
-            "GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells; on macOS the whole GPU's.",
+            "GPU use, once a second. Windows: busiest engine of all programs. Linux: whole device, or the game alone if the driver tells. macOS: whole GPU.",
             |w| w.resource::<FpsCounter>().rows.gpu,
             |w, on| w.resource_mut::<FpsCounter>().rows.gpu = on,
         ),
@@ -937,6 +1095,7 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("quality", "it reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI"),
     ("head-tracking", "actors' animation, not the picture"),
     ("foot-ik", "actors' animation, not the picture"),
+    ("npc-diagonal-movement", "actors' animation, not the picture"),
     ("sky-clock", "a benchmark's clock stands still"),
     ("monitor", "the window is the benchmark's own (--size)"),
     ("resolution", "the window is the benchmark's own (--size)"),
@@ -1543,6 +1702,24 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         },
     );
     nvf_play::settings::set_disabled_status(app, "latency-reduction", |w| (!crate::anti_lag::available(w)).then_some("Not on this GPU"));
+    // Deferred present (deferred_present.rs, Neon plan item 5), off by default [design: the
+    // owner, 2026-12-06: an experimental row, so the frame of input delay is the player's
+    // choice]; greyed while frame generation or latency reduction owns the present
+    // (nvf-settings-layout `NEEDS_CHOICE`/`NEEDS`), and off for those whatever the row says.
+    #[cfg(not(target_os = "android"))]
+    add_setting(
+        app,
+        Setting {
+            key: DEFERRED_PRESENT_KEY,
+            group: GROUP_GRAPHICS,
+            label: "Deferred present (experimental)",
+            note: DEFERRED_PRESENT_NOTE,
+            switches: "",
+            get: |w| w.get_resource::<crate::deferred_present::DeferredPresent>().is_some_and(|present| present.on),
+            set: |w, on| w.get_resource_or_init::<crate::deferred_present::DeferredPresent>().on = on,
+            slider: None,
+        },
+    );
     // Ambient occlusion: a list of its three choices like Sun shadows' [design, #3075:
     // \"AO's row to match ALC shadows' Off/Performance/Quality"]; the INI's older
     // on/off (1/0, true/false, on/off, yes/no) still loads, as Quality and Off.
@@ -2589,6 +2766,15 @@ pub(crate) const FRAME_GENERATION_NOTE: &str = "Frames made between the real one
 /// the command line's choice over the INI.
 pub(crate) const FRAME_GENERATION_SWITCHES: &str = "--frame-generation";
 
+/// The Deferred present row (`deferred_present.rs`), off by default [design: the owner,
+/// 2026-12-06: an experimental row, so the frame of input delay is the player's choice]: a
+/// thread of its own hands the finished frame to the window. Desktop only (the Android loading
+/// screen presents the window itself and would not draw while it is deferred).
+#[cfg(not(target_os = "android"))]
+pub(crate) const DEFERRED_PRESENT_KEY: &str = "deferred-present";
+#[cfg(not(target_os = "android"))]
+pub(crate) const DEFERRED_PRESENT_NOTE: &str = "On: a thread of its own hands each finished frame to the window, so the renderer does not wait for a free image. Up to one frame of delay.";
+
 /// The Generated frames row (#2317): DLSS Frame Generation's frames per real frame
 /// (`frame_gen::DlssgFrames`), dimmed unless DLSS is the Frame generation choice; 3x and 4x only
 /// where the GPU offers them (`dlss::frame_generation_max`, `DLSSGState::numFramesToGenerateMax`).
@@ -2746,8 +2932,10 @@ mod fsr_settings_tests {
     fn the_shared_rules_name_real_choices() {
         let upscalers: Vec<&str> = UPSCALERS.iter().map(|(n, _)| *n).collect();
         let frame_gen: Vec<&str> = crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name()).collect();
+        let voice_modes = vec!["Push to Talk", "Open Mic"];
         for (row, parent, choices) in nvf_play::settings_layout::SHOWN_WITH {
             let names = match *parent {
+                "coop-voice-mode" => &voice_modes,
                 UPSCALER_KEY => &upscalers,
                 FRAME_GENERATION_KEY => &frame_gen,
                 other => panic!("{row}: a rule on {other}; name its choices here"),
@@ -3813,6 +4001,26 @@ dlss-model=Preset K
         }
     }
 
+    /// The Deferred present row: off at the start [design: the owner, 2026-12-06: an
+    /// experimental row, so the frame of input delay is the player's choice], a switch of its
+    /// resource, and its note within the page's limit.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn deferred_present_is_off_by_default_and_switches_its_resource() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let mut app = rows_app();
+        let i = row(&app, DEFERRED_PRESENT_KEY);
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.switches), (GROUP_GRAPHICS, "Deferred present (experimental)", ""));
+        assert!(DEFERRED_PRESENT_NOTE.chars().count() <= 200);
+        assert!(!(s.get)(app.world()), "off at the start");
+        (s.set)(app.world_mut(), true);
+        assert!(app.world().resource::<crate::deferred_present::DeferredPresent>().on);
+        assert!((s.get)(app.world()));
+        (s.set)(app.world_mut(), false);
+        assert!(!(s.get)(app.world()));
+    }
+
     /// #3032 stage 3: the Volumetric light switch is off in a vanilla start and switches
     /// `Graphics::volumetric_light`; its strength slider runs 0 to 200 % in steps of 10 from
     /// 100 % and is greyed while the switch is off (`settings_layout::NEEDS`); Sun shafts are
@@ -4424,6 +4632,14 @@ mod display_precedence_tests {
         let out = app.world().resource::<Args>().clone();
         let _ = std::fs::remove_dir_all(&dir);
         out
+    }
+
+    #[test]
+    fn pilot_batch_keeps_cli_size_over_saved_borderless() {
+        let cli = ["nvforever", "--play", "--pilot-batch", "batch.json", "--size", "320x180"];
+        let ini = "[Settings]\nborderless=1\nresolution=1920x1080;desktop\n";
+        let worker = run_with_ini(&cli, ini, "pilot-batch-sized");
+        assert_eq!((worker.window, worker.size.as_str()), (WindowChoice::Windowed, "320x180"));
     }
 
     /// #3884: in a timed/test run (`--run-seconds`), an explicit `--size` keeps the run

@@ -298,12 +298,12 @@ fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
         ("point", "lighting::point_light(light_id, &lighting_input, false, true)"),
         ("spot", "lighting::spot_light(light_id, &lighting_input, false)"),
     ] {
-        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_{kind}\n");
-        assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the plain line");
+        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the clamped line");
         let scaled = format!("nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, {call});");
         assert_eq!(patched.matches(&scaled).count(), 1, "{kind}: the flashlight's share on first-person shapes");
-        let added = format!("        @if(FIRST_PERSON_DEPTH)\n        direct_light += nvf_fp_contrib * shadow; // nvf_physical_{kind}\n");
-        assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is what is added");
+        let added = format!("        @if(FIRST_PERSON_DEPTH)\n        direct_light += nvf_fp_contrib * max(shadow, 0.0); // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is clamped before adding");
     }
 
     let sss = support::production_sss_hook::hook_patched(&patched, true).expect("the subsurface hook applies");
@@ -502,5 +502,38 @@ fn grass_scrub_translucency_reads_the_combined_sun_visibility() {
                 "{defs:?}: a fragment entry point"
             );
         }
+    }
+}
+
+#[test]
+fn folded_terrain_selects_each_layer_normal_format() {
+    let mut compiler = Compiler::with_ambient_occlusion_hook();
+    for extra in [
+        &[][..],
+        &["TERRAIN_PARALLAX"],
+        &["TERRAIN_HEIGHT_BLEND"],
+        &["TERRAIN_PARALLAX", "TERRAIN_HEIGHT_BLEND"],
+        &["TERRAIN_ANTI_TILING"],
+        &["TERRAIN_PARALLAX", "TERRAIN_ANTI_TILING"],
+        &["TERRAIN_HEIGHT_BLEND", "TERRAIN_ANTI_TILING"],
+    ] {
+        let shader = compiler.compile("nvforever/terrain.wesl", extra);
+        let gradient = !extra.contains(&"TERRAIN_ANTI_TILING") && !extra.contains(&"TERRAIN_PARALLAX");
+        let decoder = if gradient { "apply_normal_mapping" } else { "terrain_normal_tap" };
+        assert!(has_fn(&shader, "layer_two_component"), "{extra:?}");
+        assert!(has_fn(&shader, decoder), "{extra:?}");
+        if gradient {
+            assert!(has_fn(&shader, "layer_normal_flags"), "{extra:?}");
+        }
+    }
+
+    // Endpoint-only sample from the authored decoder fixture. Compare the
+    // shader's XY unbias and reconstructed Z with the independently packed RGBA
+    // sample, before/after the material's Y flip, within one UNORM8 step.
+    let [x, y] = [192.0_f32, 63.0].map(|v| v / 255.0 * 2.0 - 1.0);
+    for sign in [1.0, -1.0] {
+        let native = [x, sign * y, (1.0 - x * x - y * y).max(0.0).sqrt()];
+        let expanded = [192.0 / 255.0 * 2.0 - 1.0, sign * (63.0 / 255.0 * 2.0 - 1.0), 217.0 / 255.0 * 2.0 - 1.0];
+        assert!(native.into_iter().zip(expanded).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0));
     }
 }

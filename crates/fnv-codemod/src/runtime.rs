@@ -16,6 +16,7 @@ use rand_core::{RngCore, SeedableRng};
 use semver::Version;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
@@ -121,6 +122,11 @@ impl MemoryBudget {
             })
             .is_ok()
     }
+}
+
+struct InstanceIdentity {
+    index: usize,
+    id: u64,
 }
 
 struct Limits {
@@ -345,6 +351,7 @@ pub struct ComponentInfo {
 }
 
 pub struct Host {
+    config_home: Option<PathBuf>,
     engine: &'static Engine,
     linker: Linker<Data>,
     cache: Option<Cache>,
@@ -352,11 +359,17 @@ pub struct Host {
     save_seed: u64,
     start_time: Duration,
     time: GameTime,
+    engine_frame: Option<u32>,
     mods: Vec<RunningMod>,
+    pending_box_purges: Vec<InstanceIdentity>,
     registry: Registry,
     call_stack: Vec<usize>,
     saved: BTreeMap<String, CodeModSaveState>,
     visual_start: usize,
+    /// Epochs a visual tick may run ([`VISUAL_EPOCHS`]); a test that checks something
+    /// other than time raises it, as the tests share one engine whose epoch every
+    /// parallel test's frame advances (#7120).
+    visual_epochs: u64,
     ticker: Option<TickerLease<'static>>,
     visual_host: Option<Arc<dyn VisualHost>>,
 }
@@ -392,6 +405,10 @@ impl Drop for GameplayStore<'_> {
     fn drop(&mut self) {
         if let Some(tier) = self.tier.take() {
             let host = &mut self.frame.host;
+            host.pending_box_purges.push(InstanceIdentity {
+                index: self.index,
+                id: tier.store.data().instance_id,
+            });
             let module = &host.mods[self.index];
             host.saved.insert(
                 module.id.clone(),
@@ -444,6 +461,7 @@ impl fnv_game::functions::codemod::Runtime for VmDispatch {
                 return Err("code-mod VM re-entry denied".into());
             }
         };
+        host.purge_faulted_boxes(Some(game));
         if !matches!(
             host.registry.by_name(&game.data.table, name),
             Some(fnv_game::functions::Kind::CodeMod { .. })
@@ -473,11 +491,12 @@ impl Host {
         let cache = cache_trust.and_then(|trust| match Cache::open(trust) {
             Ok(cache) => Some(cache),
             Err(e) => {
-                tracing::warn!("code-mod cache unavailable: {e:#}");
+                tracing::warn!("codemod[host]: cache unavailable: {e:#}");
                 None
             }
         });
         Ok(Self {
+            config_home: None,
             engine,
             linker,
             cache,
@@ -485,11 +504,14 @@ impl Host {
             start_time,
             loaded: Loaded::default(),
             time: GameTime::default(),
+            engine_frame: None,
             mods: Vec::new(),
+            pending_box_purges: Vec::new(),
             registry: Registry::default(),
             call_stack: Vec::new(),
             saved: BTreeMap::new(),
             visual_start: 0,
+            visual_epochs: VISUAL_EPOCHS,
             ticker: None,
             visual_host: None,
         })
@@ -666,10 +688,10 @@ impl Host {
         vfs: Option<&Vfs>,
         mut game: Option<&mut Game<'_>>,
     ) -> BTreeMap<String, String> {
+        self.purge_faulted_boxes(game.as_deref_mut());
         let mut failed = BTreeMap::new();
-        let ini = discovery
-            .home
-            .as_deref()
+        self.config_home.clone_from(&discovery.home);
+        let ini = self.config_home.as_deref()
             .map(crate::config::overrides)
             .unwrap_or_default();
         for (id, reason) in &plan.disabled {
@@ -697,6 +719,7 @@ impl Host {
                     &package.read_bytes(vfs)?,
                     game.as_deref_mut(),
                     extensions::State::from_package(package, &ini)?,
+                    false,
                     |engine| TICKERS.acquire(engine),
                 )
             })();
@@ -718,9 +741,15 @@ impl Host {
         bytes: &[u8],
         game: &mut Game<'_>,
     ) -> Result<()> {
-        self.load_impl(manifest, bytes, Some(game), Default::default(), |engine| {
-            TICKERS.acquire(engine)
-        })
+        self.purge_faulted_boxes(Some(game));
+        self.load_impl(
+            manifest,
+            bytes,
+            Some(game),
+            Default::default(),
+            false,
+            |engine| TICKERS.acquire(engine),
+        )
     }
 
     fn load_with_ticker(
@@ -729,7 +758,14 @@ impl Host {
         bytes: &[u8],
         acquire: impl FnOnce(&Engine) -> Result<TickerLease<'static>>,
     ) -> Result<()> {
-        self.load_impl(manifest, bytes, None, Default::default(), acquire)
+        self.load_impl(
+            manifest,
+            bytes,
+            None,
+            Default::default(),
+            false,
+            acquire,
+        )
     }
 
     fn load_impl(
@@ -738,19 +774,24 @@ impl Host {
         bytes: &[u8],
         mut game: Option<&mut Game<'_>>,
         extensions: extensions::State,
+        replace: bool,
         acquire: impl FnOnce(&Engine) -> Result<TickerLease<'static>>,
     ) -> Result<()> {
         let id = &manifest.id;
+        let existing = self.mods.iter().position(|module| module.id == *id);
         ensure!(
-            !self.mods.iter().any(|m| m.id == *id),
+            replace || existing.is_none(),
             "code mod {id} already loaded this session"
         );
+        let index = existing.unwrap_or(self.mods.len());
         ensure!(
             self.saved.len()
                 + self
                     .mods
                     .iter()
-                    .filter(|m| m.gameplay.is_some() && !self.saved.contains_key(&m.id))
+                    .filter(|m| m.id != *id
+                        && m.gameplay.is_some()
+                        && !self.saved.contains_key(&m.id))
                     .count()
                 < fnv_save::MAX_CODE_MODS
                 || self.saved.contains_key(id),
@@ -762,6 +803,21 @@ impl Host {
         );
         let (pre, info) = self.prepare(manifest, bytes)?;
         let instance_id = next_instance_id()?;
+        if let Some(index) = existing {
+            let module = &mut self.mods[index];
+            if let Some(tier) = module.gameplay.take() {
+                self.saved.insert(
+                    id.clone(),
+                    persistence::snapshot_tier(&module.version, &tier),
+                );
+                if let Some(game) = game.as_deref_mut() {
+                    game.code_mod_purge_boxes(tier.store.data().instance_id);
+                }
+            }
+            *module.visual.lock().unwrap() = None;
+            self.loaded.write().unwrap().remove(id);
+            self.registry.remove_mod(index);
+        }
         let total = Arc::new(MemoryBudget {
             used: AtomicUsize::new(0),
             cap: manifest.limits.memory_bytes(),
@@ -782,14 +838,17 @@ impl Host {
                 },
                 game.as_deref_mut(),
                 extensions,
-                instance_id,
+                InstanceIdentity {
+                    index,
+                    id: instance_id,
+                },
             )
         });
         let gameplay = match gameplay {
             Ok(gameplay) => gameplay,
             Err(e) => {
                 self.loaded.write().unwrap().remove(id);
-                self.registry.remove_mod(self.mods.len());
+                self.registry.remove_mod(index);
                 if let Some(game) = game {
                     game.code_mod_purge_boxes(instance_id);
                 }
@@ -813,7 +872,10 @@ impl Host {
                     },
                     None,
                     gameplay.store.data().extensions.visual_config(),
-                    next_instance_id()?,
+                    InstanceIdentity {
+                        index,
+                        id: next_instance_id()?,
+                    },
                 )
             };
             match contain_host_panic(start) {
@@ -821,14 +883,21 @@ impl Host {
                 Err(e) => tracing::warn!("codemod[{id}]: visual init failed: {e:?}"),
             }
         }
-        self.mods.push(RunningMod {
+        let module = RunningMod {
             id: id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.to_string(),
             gameplay: Some(gameplay),
             visual,
-            frame_fuel: FRAME_FUEL,
-        });
+            frame_fuel: existing.map_or(FRAME_FUEL, |i| self.mods[i].frame_fuel),
+            frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].frame_time),
+            last_frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].last_frame_time),
+        };
+        if let Some(index) = existing {
+            self.mods[index] = module;
+        } else {
+            self.mods.push(module);
+        }
         Ok(())
     }
 
@@ -839,7 +908,7 @@ impl Host {
         limits: Limits,
         mut game: Option<&mut Game<'_>>,
         extensions: extensions::State,
-        instance_id: u64,
+        identity: InstanceIdentity,
     ) -> Result<Tier> {
         let id = &manifest.id;
         let visual = limits.reclaim.is_none();
@@ -875,8 +944,8 @@ impl Host {
                 bridge: bridge.clone(),
                 permissions: manifest.permissions.clone(),
                 prefix: manifest.function_prefix.clone(),
-                mod_index: self.mods.len(),
-                instance_id,
+                mod_index: identity.index,
+                instance_id: identity.id,
                 init: false,
                 storage,
                 extensions,
@@ -918,7 +987,15 @@ impl Host {
             .get_func(&mut store, "on-config-changed")
             .map(|f| f.typed(&store))
             .transpose()?;
-        let mod_index = self.mods.len();
+        let mod_index = identity.index;
+        let game_loaded = instance
+            .get_func(&mut store, "on-game-loaded")
+            .map(|f| f.typed::<(), ()>(&store))
+            .transpose()?;
+        let tick = instance
+            .get_func(&mut store, "on-tick")
+            .map(|f| f.typed::<(), ()>(&store))
+            .transpose()?;
         store.data_mut().init = true;
         let outcome = {
             let frame = CallFrame::new(self, mod_index);
@@ -947,16 +1024,99 @@ impl Host {
             on_event,
             on_hook,
             on_config,
+            game_loaded,
+            tick,
         })
+    }
+
+    /// Replace a dev instance in its original load position. Preparation errors
+    /// leave the previous instance running. A failed init leaves the saved data
+    /// available for a retry, with no live registrations from either instance.
+    pub fn reload_in_game(&mut self, package: &Package, game: &mut Game<'_>) -> Result<()> {
+        self.purge_faulted_boxes(Some(game));
+        let manifest = &package.manifest;
+        for requirement in &manifest.load.requires {
+            let loaded = self.loaded.read().unwrap();
+            let valid = loaded
+                .get(&requirement.id)
+                .and_then(|version| Version::parse(version).ok())
+                .is_some_and(|version| requirement.version.matches(&version));
+            ensure!(
+                valid,
+                "requirement {} {} did not load",
+                requirement.id,
+                requirement.version
+            );
+        }
+        let ini = self.config_home.as_deref().map(crate::config::overrides).unwrap_or_default();
+        let bytes = package.bytes()?;
+        self.load_impl(
+            manifest,
+            &bytes,
+            Some(game),
+            extensions::State::from_package(package, &ini)?,
+            true,
+            |engine| TICKERS.acquire(engine),
+        )
+    }
+
+    /// Deliver the restored game's lifecycle notification in load order.
+    pub fn game_loaded(&mut self, game: &mut Game<'_>) {
+        self.run_stage(game, || GuestCall::GameLoaded);
+    }
+
+    /// Deliver the gameplay tick after the VM has finished its frame.
+    pub fn gameplay_frame(&mut self, game: &mut Game<'_>) {
+        self.run_stage(game, || GuestCall::Tick);
+    }
+
+    fn run_stage(&mut self, game: &mut Game<'_>, call: impl Fn() -> GuestCall<'static>) {
+        self.purge_faulted_boxes(Some(game));
+        for index in 0..self.mods.len() {
+            let Some(tier) = &self.mods[index].gameplay else {
+                continue;
+            };
+            let call = call();
+            if call.is_exported(tier) {
+                let _ = self.run_gameplay(index, Some(game), call);
+            }
+        }
+    }
+
+    pub fn frame_times(&self) -> impl Iterator<Item = (&str, Duration)> {
+        self.mods
+            .iter()
+            .map(|module| (module.id.as_str(), module.frame_time))
+    }
+
+    pub fn last_frame_times(&self) -> impl Iterator<Item = (&str, Duration)> {
+        self.mods
+            .iter()
+            .map(|module| (module.id.as_str(), module.last_frame_time))
     }
 
     pub fn begin_frame(&mut self, time: GameTime) {
         if time.frame != self.time.frame {
             for module in &mut self.mods {
                 module.frame_fuel = FRAME_FUEL;
+                if self.engine_frame.is_none() {
+                    module.last_frame_time = std::mem::take(&mut module.frame_time);
+                }
             }
         }
         self.time = time;
+    }
+
+    /// The engine samples host time once per render frame. The game's inline
+    /// stages still update simulation time and reset their own fuel budget.
+    pub fn begin_engine_frame(&mut self, time: GameTime, frame: u32) {
+        if self.engine_frame != Some(frame) {
+            for module in &mut self.mods {
+                module.last_frame_time = std::mem::take(&mut module.frame_time);
+            }
+            self.engine_frame = Some(frame);
+        }
+        self.begin_frame(time);
     }
 
     pub fn gameplay_active(&self, id: &str) -> bool {
@@ -1016,6 +1176,7 @@ impl Host {
     }
 
     fn shutdown_impl(&mut self, mut game: Option<&mut Game<'_>>) {
+        self.purge_faulted_boxes(game.as_deref_mut());
         for i in 0..self.mods.len() {
             let id = self.mods[i].id.clone();
             let _ = self.lifecycle_call(&id, game.as_deref_mut(), GuestCall::Shutdown);
@@ -1030,9 +1191,10 @@ impl Host {
     fn lifecycle_call(
         &mut self,
         id: &str,
-        game: Option<&mut Game<'_>>,
+        mut game: Option<&mut Game<'_>>,
         call: GuestCall<'_>,
     ) -> Result<Option<u64>> {
+        self.purge_faulted_boxes(game.as_deref_mut());
         let Some(index) = self
             .mods
             .iter()
@@ -1044,6 +1206,19 @@ impl Host {
         Ok(Some(used))
     }
 
+    pub fn function_signature<'a>(
+        &'a self,
+        game: &Game<'_>,
+        name: &str,
+    ) -> Option<(&'a str, &'a fnv_game::functions::codemod::Signature)> {
+        let fnv_game::functions::Kind::CodeMod { mod_index, sig, .. } =
+            self.registry.by_name(&game.data.table, name)?
+        else {
+            return None;
+        };
+        Some((&self.mods.get(mod_index)?.id, self.registry.signature(sig)?))
+    }
+
     /// Invoke the game's named function registry using VM values.
     pub fn call_function(
         &mut self,
@@ -1052,6 +1227,7 @@ impl Host {
         ctx: &Ctx,
         args: Vec<XVal>,
     ) -> std::result::Result<XVal, GuestError> {
+        self.purge_faulted_boxes(Some(game));
         let kind = self.registry.by_name(&game.data.table, name);
         if !matches!(kind, Some(fnv_game::functions::Kind::CodeMod { .. }))
             && capability(&game.data.table, name) != Capability::Gameplay
@@ -1132,6 +1308,14 @@ impl Host {
         Ok(value)
     }
 
+    fn purge_faulted_boxes(&mut self, game: Option<&mut Game<'_>>) {
+        if let Some(game) = game {
+            for identity in self.pending_box_purges.drain(..) {
+                game.code_mod_purge_boxes(identity.id);
+            }
+        }
+    }
+
     fn run_gameplay(
         &mut self,
         index: usize,
@@ -1151,6 +1335,7 @@ impl Host {
             tier: Some(tier),
         };
         let tier = running.tier.as_mut().expect("running tier");
+        let start = Instant::now();
         let result = contain_host_panic(|| {
             tier.store.set_fuel(budget)?;
             ensure!(budget != 0, "gameplay frame fuel exhausted");
@@ -1163,6 +1348,7 @@ impl Host {
         let used = budget - tier.store.get_fuel()?;
         let module = &mut running.frame.host.mods[index];
         module.frame_fuel -= used;
+        module.frame_time += start.elapsed();
         match result {
             Ok(value) => {
                 module.gameplay = running.tier.take();
@@ -1173,11 +1359,13 @@ impl Host {
                     "codemod[{}]: gameplay stopped after {used} fuel: {e:?}",
                     module.id
                 );
-                if let Some(game) = game {
-                    game.code_mod_show_message(format!(
-                        "Code mod {} stopped. See the log.",
-                        module.name
-                    ));
+                let message = game.as_ref().map(|_| {
+                    format!("Code mod {} stopped. See the log.", module.name)
+                });
+                drop(running);
+                self.purge_faulted_boxes(game.as_deref_mut());
+                if let (Some(game), Some(message)) = (game, message) {
+                    game.code_mod_show_message(message);
                 }
                 Err(e)
             }
@@ -1215,7 +1403,8 @@ impl Host {
             tier.set_time(self.time);
             let result = {
                 let _epoch = ticker.enter();
-                contain_host_panic(|| Ok(tier.call_visual(dt, VISUAL_EPOCHS)?))
+                let epochs = self.visual_epochs;
+                contain_host_panic(|| Ok(tier.call_visual(dt, epochs)?))
             };
             if let Err(e) = result {
                 tracing::error!("codemod[{}]: visual tier stopped: {e:?}", module.id);
@@ -1234,6 +1423,8 @@ struct Tier {
     on_config: Option<TypedFunc<(String,), ()>>,
     call_function:
         Option<TypedFunc<bridge::FunctionArgs, (std::result::Result<types::Value, String>,)>>,
+    game_loaded: Option<TypedFunc<(), ()>>,
+    tick: Option<TypedFunc<(), ()>>,
 }
 
 impl Tier {
@@ -1268,6 +1459,8 @@ struct RunningMod {
     gameplay: Option<Tier>,
     visual: Arc<VisualSlot>,
     frame_fuel: u64,
+    frame_time: Duration,
+    last_frame_time: Duration,
 }
 
 #[cfg(test)]

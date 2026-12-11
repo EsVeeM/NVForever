@@ -475,6 +475,11 @@ impl Gen<'_> {
             Some((_, n)) => (None, n),
             None => (None, w),
         };
+        // A classic `set Quest.var to ...` becomes `Quest.var := ...` here. Only the
+        // first token names the destination when the RHS needs the extender parser.
+        if let Some(h) = head.filter(|_| self.set_line && p.i == 1 && p.peek().is_some_and(|t| t.is(XKind::Op, ":="))) {
+            return self.remote(h, name).map(val_expr);
+        }
         let is_local = head.is_none() && self.var(name).is_some();
         if !is_local {
             if let Some(f) = self.xfunction(name) {
@@ -747,6 +752,22 @@ impl Gen<'_> {
                     return None;
                 }
                 continue;
+            }
+            // Source-only string slots accept bare names as text, even when they
+            // spell an axis or a form. Leave variables and expressions to value parsing.
+            if f.opcode.is_some_and(|o| {
+                self.table.param_enc(o, args.len()) == ParamEnc::String
+                    && self.table.get(o).is_some_and(|f| f.native_decode_deferred)
+            }) && !p.peek2().is_some_and(|n| n.kind == XKind::LBracket || n.is(XKind::Op, "->")) {
+                if let Some(t) = p.peek().filter(|t| {
+                    t.kind == XKind::Word && !t.text.contains('.')
+                        && !self.var(&t.text).is_some_and(|v| matches!(&v.ty, crate::unit::VarType::Other(s) if s == "string_var"))
+                        && (self.form(&t.text).is_some() || self.xfunction(&t.text).is_none())
+                }) {
+                    args.push(XExpr::Str { s: t.text.clone() });
+                    p.next();
+                    continue;
+                }
             }
             // A string variable given by name to an xNVSE function's plain string
             // parameter, on a line that is that call alone, is its name as text [observed: nvse-sixth,

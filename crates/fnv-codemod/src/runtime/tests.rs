@@ -248,6 +248,8 @@ fn visual_and_gameplay_share_memory_and_gameplay_keeps_priority() {
     };
     for visual in ["i32.const 5 memory.grow drop", ""] {
         let mut host = host();
+        // Memory, not time: a busy machine must not stop the empty tick (#7120).
+        host.visual_epochs = u64::MAX / 2;
         let wasm = fixture(
             "",
             "",

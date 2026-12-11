@@ -42,7 +42,7 @@ pub mod ui;
 
 pub use reputation::{change as reputation_change, crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
 pub use actor::{actor_value, actor_value_capped, actor_value_parts, temporary as actor_value_temporary, add_damage as add_actor_value_damage, restore as restore_actor_value_damage, av_by_name, av_code, set_current as set_actor_value_current, weapon_anim_code, AV_NAMES};
-pub use actor::{essential, inspect_actor_value, inspect_actor_value_base, faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
+pub use actor::{essential, inspect_actor_value, inspect_actor_value_base, faction_rank, faction_relation, factions_of, factions_relation, mine_spares, sets_off_mine};
 pub use misc::clock_now;
 pub use objects::scale_of;
 pub use player::refuse_power_armor;
@@ -734,6 +734,20 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1211, "AttachAshPile", Impl(objects::attach_ash_pile)),
             (0x115D, "SetSceneIsComplex", NoOp("performance switch of the original's AI")),
             (0x1196, "SetCellImageSpace", Impl(misc::set_cell_image_space)),
+            // New Vegas Drivables 1.0.2 NPC ride and route commands.
+            (0x42D8, "DrvStartRide", Impl(crate::drivables::ride_command)),
+            (0x42D9, "DrvStartRideTo", Impl(crate::drivables::ride_command)),
+            (0x42DA, "DrvStartChase", Impl(crate::drivables::ride_command)),
+            (0x42DB, "DrvStopRide", Impl(crate::drivables::ride_command)),
+            (0x42DC, "DrvGetRideState", Impl(crate::drivables::ride_command)),
+            (0x42DD, "DrvGetRideDriver", Impl(crate::drivables::ride_command)),
+            (0x42DE, "DrvGetRideTarget", Impl(crate::drivables::ride_command)),
+            (0x42DF, "DrvSetRideSpeed", Impl(crate::drivables::ride_command)),
+            (0x42E0, "DrvSetRideAggression", Impl(crate::drivables::ride_command)),
+            (0x40EC, "DrvSeatPlayer", Impl(crate::drivables::ride_command)),
+            (0x40ED, "DrvRecordRoute", Impl(crate::drivables::ride_command)),
+            (0x40EE, "DrvMarkRoute", Impl(crate::drivables::ride_command)),
+            (0x40EF, "DrvContinueRide", Impl(crate::drivables::ride_command)),
             (0x1104, "SetWeather", Impl(crate::weather::set_weather)),
             (0x103E, "IsRaining", Impl(crate::weather::is_raining)),
             (0x104B, "IsSnowing", Impl(crate::weather::is_snowing)),
@@ -817,6 +831,12 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1205, "TriggerScreenBlood", Impl(fo3::trigger_screen_blood)),
             (0x1227, "FadeSFX", Impl(fo3::fade_sfx)),
             (0x1231, "KillQuestUpdates", Impl(fo3::kill_quest_updates)),
+            // New Vegas Drivables 1.0.2 encounter and race commands.
+            (0x42EF, "DrvAddDriver", Impl(crate::drivables_encounters::call)),
+            (0x42F0, "DrvStartEncounter", Impl(crate::drivables_encounters::call)),
+            (0x42F1, "DrvGetEncounterAlive", Impl(crate::drivables_encounters::call)),
+            (0x42F6, "DrvStartRace", Impl(crate::drivables_encounters::call)),
+            (0x42F7, "DrvEndRace", Impl(crate::drivables_encounters::call)),
             (0x116F, "GetLastPlayerAction", Impl(fo3::get_last_player_action)),
             // New Vegas Drivables 1.0.2 status queries.
             (0x42E3, "DrvGetPlayerVehicle", Impl(crate::drivables::query)),

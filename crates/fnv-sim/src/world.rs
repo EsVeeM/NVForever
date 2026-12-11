@@ -50,8 +50,17 @@ pub const DEFAULT_RESPAWN_HOURS: f32 = 72.0;
 /// game answers `GetGameSetting iHoursToRespawnCell`].
 pub const RESPAWN_SETTING: &str = "iHoursToRespawnCell";
 
-/// Whether merchant containers restock at the midnight that starts GameDaysPassed `day`:
-/// days that are 0 or 3 modulo 7, i.e. twice a week, 3 and 4 days apart.
+/// The game settings naming the two weekdays merchants restock on (GetDayOfWeek's
+/// numbering, 0 Sunday): `iMerchantRespawnDay1` and `iMerchantRespawnDay2`, by default 0
+/// and 3; "setting both of these values below 0 or above 6 will prevent merchants from
+/// ever restocking" [documented: GECK wiki Merchant Restocking; no master defines them
+/// [observed], so the built-in defaults hold, `crate::settings::builtin_default`] (#7070).
+pub const MERCHANT_RESTOCK_SETTINGS: [&str; 2] = ["iMerchantRespawnDay1", "iMerchantRespawnDay2"];
+
+/// Whether merchant containers restock at the midnight that starts GameDaysPassed `day`,
+/// given the two restock weekdays (`days`, [`MERCHANT_RESTOCK_SETTINGS`]; one outside
+/// 0..=6 is never a restock day): by default days that are 0 or 3 modulo 7, i.e. twice a
+/// week, 3 and 4 days apart.
 /// [observed in game, Ringo's cash box 0x001629C0 in two saves
 /// (docs/spec-notes/simulation.md §3): refills only ever came just after midnights 7, 10,
 /// 14, 17, 21, 24 and 28, and an emptied box was passed over at midnights 8, 9, 13, 15,
@@ -59,8 +68,9 @@ pub const RESPAWN_SETTING: &str = "iHoursToRespawnCell";
 /// emptied and whatever its last restock. That the schedule is global (GameDaysPassed
 /// modulo 7, the same for every merchant) rather than per container is hypothesis: both
 /// saves agree, other merchants are not captured]
-pub fn is_merchant_restock_day(day: i64) -> bool {
-    matches!(day.rem_euclid(7), 0 | 3)
+pub fn is_merchant_restock_day(day: i64, days: [i64; 2]) -> bool {
+    let weekday = day.rem_euclid(7);
+    days.iter().any(|&d| (0..=6).contains(&d) && d == weekday)
 }
 
 impl Default for SimConfig {
@@ -221,7 +231,8 @@ pub struct RefState {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub dropped_by: Option<FormId>,
     /// A created item reference the player dropped (by hand, a script's drop, a weapon
-    /// lost from the player's hand): in co-op every player sees it and any one can take
+    /// lost from the player's hand), or a co-op host's NPC dropped as it died
+    /// ([`World::drop_death_weapon`]): in co-op every player sees it and any one can take
     /// it [design]. Saved with the reference.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub player_drop: bool,
@@ -246,6 +257,13 @@ pub struct RefState {
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub shot: bool,
+    /// A dropped item still at the place the drop put it: the point it was dropped from,
+    /// its holder's position at the item's height. The engine checks the way from there to
+    /// the item before it gives the item collision, so an item put [`DROP_AHEAD`] in front
+    /// of a holder facing a wall is not left in or behind the wall (#6804); it is cleared
+    /// once the item moves. Saved with the reference.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dropped_from: Option<[f32; 3]>,
 }
 
 impl RefState {
@@ -1190,6 +1208,7 @@ impl<'a> World<'a> {
             made_at: None,
             made_rot: None,
             shot: false,
+            dropped_from: None,
             outfitted: false,
         })
     }
@@ -1309,9 +1328,18 @@ impl<'a> World<'a> {
             }
         }
         // A weapon held in the hands before one thrown or laid, then the highest damage.
+        // A 0%-condition broken weapon is skipped as broken armour is (#7054): outfitting
+        // sets it equipped without `World::equip`'s broken check, and a review would pick
+        // it, have `equip` refuse it and try nothing else [design: the owner's rule,
+        // 2026-10-11, at `World::equip`: NPCs never equip a broken weapon]. The unit in use
+        // is judged (the one held, else the one `set_equipped` takes, sound units first),
+        // so a stack with a sound unit stays a choice and one with no condition is whole.
         let mut weapon: Option<((bool, f32), FormId)> = None;
         for &i in &carried {
             let Some(it) = self.forms.item(i).filter(|it| it.kind == ItemKind::Weapon && it.drawable && !it.not_for_npcs) else { continue };
+            if inv.condition_in_use(i).is_none_or(|c| c <= 0.0) {
+                continue;
+            }
             let key = (!it.thrown, it.weapon_damage.unwrap_or(0.0));
             if weapon.is_none_or(|(best, _)| (key.0 && !best.0) || (key.0 == best.0 && key.1 > best.1)) {
                 weapon = Some((key, i));
@@ -1340,7 +1368,8 @@ impl<'a> World<'a> {
     /// cause them to review their inventory and equip the best armor and weapon they
     /// have" [documented: GECK wiki AddItem notes]. Best is the outfitting's own choice
     /// ([`World::equip_default`]); each chosen item not yet equipped is equipped, taking
-    /// off what shares its slot (a weapon replaces the weapon held). A broken weapon or a
+    /// off what shares its slot (a weapon replaces the weapon held). A broken weapon is
+    /// never the choice, so a sound one replaces one that broke in the hands (#7054); a
     /// locked slot keeps what is there. Before the actor's first outfitting nothing happens
     /// (that outfitting chooses from everything it then carries). Returns each item put
     /// on with what came off for it (the caller runs OnEquip and OnUnequip).
@@ -1459,7 +1488,8 @@ impl<'a> World<'a> {
     /// and GameHour (12) disagree by half a day, while saves keep them together]
     fn restock_merchants(&mut self, from: f64, to: f64) -> Result<(), SimError> {
         let (first, last) = (from.floor() as i64 + 1, to.floor() as i64);
-        let Some(day) = (first..=last).rev().take(7).find(|&d| is_merchant_restock_day(d)) else {
+        let days = self.merchant_restock_days();
+        let Some(day) = (first..=last).rev().take(7).find(|&d| is_merchant_restock_day(d, days)) else {
             return Ok(());
         };
         let due: Vec<(FormId, FormId)> = self
@@ -1903,6 +1933,39 @@ impl<'a> World<'a> {
         self.drop_groups(from, item, groups, Placing::Ahead)
     }
 
+    /// The weapon an actor drops as it dies: its equipped unit as [`World::drop_equipped`],
+    /// or one carried unit as [`World::drop_item`] when none is equipped. Each new
+    /// reference is listed beside the body ([`RefState::dropped_by`]). With `shared` (a
+    /// co-op host's world: the one world every player sees) it is also marked
+    /// [`RefState::player_drop`], so replication sends it to the guests and a pickup by
+    /// any player takes it for all [design: the host makes the drop, the guests' games
+    /// make none].
+    pub fn drop_death_weapon(&mut self, actor: FormId, item: FormId, shared: bool) -> Result<Vec<FormId>, SimError> {
+        let refs = match self.drop_equipped(actor, item) {
+            Ok(refs) if !refs.is_empty() => refs,
+            _ => self.drop_item(actor, item, 1)?,
+        };
+        for r in &refs {
+            if let Ok(s) = self.get(*r) {
+                s.dropped_by = Some(actor);
+                s.player_drop |= shared;
+            }
+        }
+        Ok(refs)
+    }
+
+    /// A co-op guest's side of a death drop: the unit [`World::drop_death_weapon`] would
+    /// drop (the equipped one, or one carried unit when none is equipped) leaves the
+    /// actor's inventory and no reference is placed. The host's world made the drop and
+    /// its reference is sent to the guest, so the guest's copy of the body must not keep a
+    /// second copy of the weapon [design]. Returns whether a unit was taken.
+    pub fn take_death_weapon(&mut self, actor: FormId, item: FormId) -> Result<bool, SimError> {
+        let equipped: i32 = self.inventory(actor)?.take_equipped(item).iter().map(|g| g.1).sum();
+        let taken = if equipped > 0 { equipped } else { self.inventory(actor)?.remove(item, 1) };
+        self.prune_equip_locks(actor);
+        Ok(taken > 0)
+    }
+
     fn drop_groups(&mut self, from: FormId, item: FormId, groups: Vec<(Extra, i32)>, placing: Placing) -> Result<Vec<FormId>, SimError> {
         let holder = self.get(from)?.clone();
         // A z rotation turns clockwise seen from above and 0 faces +Y (world.md §4), so
@@ -1946,6 +2009,7 @@ impl<'a> World<'a> {
                     made_at: None,
                     made_rot: None,
                     shot: false,
+                    dropped_from: Some([holder.pos[0], holder.pos[1], pos[2]]),
                 },
             );
             self.note_dynamic_touch(id, Some(item));
@@ -2058,6 +2122,11 @@ impl<'a> World<'a> {
     /// Only a materialised actor is read ([`World::peek`]); `equip_at` materialises it.
     pub fn equip_check(&self, actor: FormId, item: FormId, at: Pick) -> Result<bool, SimError> {
         self.equip_check_inner(actor, item, at, false)
+    }
+
+    /// The preflight used by scripted EquipItem, including its broken-weapon rule.
+    pub fn equip_scripted_check(&self, actor: FormId, item: FormId) -> Result<bool, SimError> {
+        self.equip_check_inner(actor, item, Pick::ANY, true)
     }
 
     fn equip_check_inner(&self, actor: FormId, item: FormId, at: Pick, allow_broken: bool) -> Result<bool, SimError> {
@@ -2581,6 +2650,12 @@ impl<'a> World<'a> {
         self.advance_hours(seconds * scale / 3600.0)
     }
 
+    /// The two weekdays merchants restock on ([`MERCHANT_RESTOCK_SETTINGS`]), as the
+    /// settings hold them now (a plugin's or a run-time change, else the built-in 0 and 3).
+    pub fn merchant_restock_days(&self) -> [i64; 2] {
+        MERCHANT_RESTOCK_SETTINGS.map(|s| self.setting_f32(s).map_or(-1, |v| v as i64))
+    }
+
     /// The respawn delay in game hours: the config's, else the `iHoursToRespawnCell`
     /// setting from the plugins, else [`DEFAULT_RESPAWN_HOURS`].
     pub fn respawn_hours(&self) -> f32 {
@@ -2932,6 +3007,7 @@ impl<'a> World<'a> {
                 made_at: Some((cell, pos)),
                 made_rot: Some(rot),
                 shot: false,
+                dropped_from: None,
             },
         );
         self.note_dynamic_touch(id, Some(base));
