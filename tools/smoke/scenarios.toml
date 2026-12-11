@@ -42663,6 +42663,24 @@ forbid = [
 ]
 
 [[scenario]]
+name = "ultra-luxe-comps-each-level"
+source = "issue #7219 (player report: the Ultra-Luxe floor manager gave no winnings comps), docs/spec-notes/blackjack.md §4 \"The winnings quest\": each comp line's end script stops VCasinoCompsUltraLuxe (0x00160301) and no script starts it again, so the engine starts the casino's winnings quest (CSNO DATA casino_winnings_quest) while the winnings level is 1 or more (fnv_game::casino::start_winnings_quest): the White Glove floor manager comes with Small Fry at 3,750 net chips and again with Big Winner at 7,500"
+note = "SetCasinoWinnings (JohnnyGuitar) on UltraLuxeCasinoData (max winnings 15000) sets the level as a round would: 3750 is level 1, 7500 level 2. The quest script (SCPT 0x001614D4) gives the floor manager (VMS18WhiteGloveFloorManagerREF) his Dialogue package UltraLuxeFloorManagerDialoguePackage at each level; the comp lines are GREETING INFOs 001602FB (Small Fry) and 001602FC (Big Winner)"
+areas = ["casino", "dialogue", "quests", "scripts"]
+paths = ["crates/fnv-game/src/casino.rs", "crates/fnv-game/src/nvse_itr1.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "6:setcasinowinnings UltraLuxeCasinoData 3750;6.3:close;70:setcasinowinnings UltraLuxeCasinoData 7500;70.3:close" }
+args = ["--cell", "ULCasino", "--play", "--hour", "21", "--no-voice", "--no-messages"]
+run_seconds = 140
+expect = [
+  { re = 'VMS18WhiteGloveFloorManagerREF says \[GREETING\] 0x001602FB ', label = "the floor manager comes with the Small Fry comp at level 1" },
+  { re = 'casino: UltraLuxeCasinoData at winnings level 2: its winnings quest VCasinoCompsUltraLuxe starts', label = "level 2 starts the winnings quest again after the Small Fry line stopped it" },
+  { re = 'VMS18WhiteGloveFloorManagerREF says \[GREETING\] 0x001602FC ', label = "he comes again with the Big Winner comp at level 2" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
 name = "trudy-after-sunny-declined"
 source = "#7257 (player report): Trudy was not in the Prospector Saloon at the start of a game and Ghost Town Gunfight never started. TrudyRef, GSJoeCobbRef and GSJoeCobbTriggerRef are placed Initially Disabled; the end script of Sunny's last line 0x0015F8B6 (VCG02LastObjective) enables them, and every way out of Back in the Saddle reaches it through follow-ups (here the first: 0x0010A1E2, 0x0015D97C, 0x0015F8B6). [observed: FalloutNV.esm, fnvtool esm decode, script decompile, dialogue lines; docs/spec-notes/dialogue.md §5.1]"
 note = "a game from Goodsprings at 10:00: Trudy is disabled before Sunny; the player meets Sunny in the saloon and takes the tutorial (VCG02 10), the shooting lesson is stood in for (objective 10 completed), then the player activates Sunny and ends the tutorial at her first choice. Sunny's lines run to 0x0015F8B6, which enables Trudy; the player stands in Joe Cobb's trigger, the two argue, and Trudy's answer 0x00104C54 sets VMS16 5. After the argument she walks to her bar spot (GSTrudyAtBarPackage8x12, 8-20). The night case is trudy-after-sunny-night; the original's side is observer check 7257-trudy-before-sunny"
