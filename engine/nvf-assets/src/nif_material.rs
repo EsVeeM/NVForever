@@ -650,6 +650,30 @@ fn blended_discard_applies(descriptor: &RenderPipelineDescriptor, mesh_key: Mesh
         && descriptor.depth_stencil.as_ref().is_none_or(|d| d.depth_write_enabled != Some(true) && !d.stencil.is_enabled())
 }
 
+/// The main pass's shader def by which every lit alpha-blended shape that
+/// [`lit_blend_display_applies`] admits has its colour scaled as an unlit one's is
+/// ([`blend_colour_scale`]), so its blend puts about what the game's display-value blend
+/// puts [hypothesis, docs/spec-notes/nif.md §6 "Alpha blend of lit glass", #5910]. Not
+/// glass alone: decals, cobwebs and any other lit SRC_ALPHA / INV_SRC_ALPHA shape take it
+/// too; only the Prospector Saloon's glasses were looked at in frames. Only with the
+/// original's lighting order (not under Physical lighting).
+pub const LIT_BLEND_DISPLAY_DEF: &str = "NVF_LIT_BLEND_DISPLAY";
+
+/// Whether a pipeline takes [`LIT_BLEND_DISPLAY_DEF`]: the main pass of a plain alpha blend
+/// (SRC_ALPHA / INV_SRC_ALPHA; not premultiplied window glass, additive or multiplied
+/// shapes), not under Physical lighting (`physical`), and not hair (its edges keep their
+/// look, nif.md §6 "Hair"), a landscape layer (its alpha is the painted opacity of one
+/// texture over another, not glass) or the Pip-Boy screen. Whether the shape is lit is
+/// read in the shader (an unlit one is scaled there already).
+fn lit_blend_display_applies(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: &NifSurfaceKey, physical: bool) -> bool {
+    mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_ALPHA
+        && !physical
+        && !key.hair
+        && !key.terrain_layer
+        && !key.pipboy_screen
+        && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
+}
+
 /// Give a pipeline [`BLENDED_DEF`] where [`blended_discard_applies`]. Call last in
 /// `specialize`, after everything that turns on depth writes or alpha to coverage.
 fn blended_discard(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
@@ -1241,6 +1265,13 @@ impl MaterialExtension for NifSurface {
             depth_stencil.bias.constant = raster_bias(depth_stencil.bias.constant);
             if key.bind_group_data.decal {
                 depth_stencil.bias = decal_bias(depth_stencil.bias);
+            }
+        }
+        if lit_blend_display_applies(descriptor, key.mesh_key, &key.bind_group_data, crate::authored::physical_pbr()) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(LIT_BLEND_DISPLAY_DEF));
+                static NOTED: std::sync::Once = std::sync::Once::new();
+                NOTED.call_once(|| info!("nif material: every lit alpha blend (glass and any other; not hair, landscape layers or the Pip-Boy screen) takes the display-value blend factor ({LIT_BLEND_DISPLAY_DEF}, #5910)"));
             }
         }
         // Last: it reads the depth write and alpha to coverage set above.
@@ -2602,6 +2633,50 @@ mod tests {
         assert_eq!(blend_colour_scale(1.0), 1.0);
         assert_eq!(blend_colour_scale(0.0), 0.0);
         assert_eq!(blend_colour_scale(2.0), 1.0);
+    }
+
+    #[test]
+    fn lit_glass_blends_about_as_in_display_values() {
+        let display = |v: f32| v.powf(1.0 / MULTIPLY_GAMMA);
+        let linear = |v: f32| v.powf(MULTIPLY_GAMMA);
+        // The drinking glass of #5910 (drinkingglass01.nif, KitchenUtensils01.dds: alpha
+        // about 0.58 on the glass), lit to display 0.35 over a dark bar wall (display 0.1).
+        let (lit, a, behind) = (0.35, 0.58, 0.1);
+        let game = lit * a + behind * (1.0 - a);
+        let bevy = display(linear(lit) * a + linear(behind) * (1.0 - a));
+        let ours = display(linear(lit) * blend_colour_scale(a) * a + linear(behind) * (1.0 - a));
+        // Linear light made a film 0.03 brighter than the display-value blend; the factor
+        // brings it within 0.005.
+        assert!(bevy - game > 0.03, "{bevy} {game}");
+        assert!((ours - game).abs() < 0.005, "{ours} {game}");
+    }
+
+    #[test]
+    fn lit_blend_display_def_on_plain_blends_of_the_main_pass_only() {
+        let main = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+        let mut prepass = main.clone();
+        prepass.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+        let glass = NifSurfaceKey::from(&NifSurface::default());
+        let blend = MeshPipelineKey::BLEND_ALPHA;
+        assert!(lit_blend_display_applies(&main, blend, &glass, false));
+        // Not glass alone: any other lit plain blend, a decal among them, takes it too
+        // (nif.md §6 "Alpha blend of lit glass").
+        assert!(lit_blend_display_applies(&main, blend, &NifSurfaceKey::from(&NifSurface { decal: true, ..default() }), false));
+        // Not in a prepass, nor under Physical lighting.
+        assert!(!lit_blend_display_applies(&prepass, blend, &glass, false));
+        assert!(!lit_blend_display_applies(&main, blend, &glass, true));
+        // Not on opaque, premultiplied (window panes), additive or multiplied draws.
+        for other in [MeshPipelineKey::BLEND_OPAQUE, MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, MeshPipelineKey::BLEND_MULTIPLY] {
+            assert!(!lit_blend_display_applies(&main, other, &glass, false), "{other:?}");
+        }
+        // Not on hair, landscape layers or the Pip-Boy screen.
+        for surface in [
+            NifSurface { hair: true, ..default() },
+            NifSurface { terrain_repeat: 256.0, ..default() },
+            NifSurface { pipboy_screen: true, ..default() },
+        ] {
+            assert!(!lit_blend_display_applies(&main, blend, &NifSurfaceKey::from(&surface), false), "{surface:?}");
+        }
     }
 
     #[test]
