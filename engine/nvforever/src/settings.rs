@@ -1988,6 +1988,9 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     // Read once at the start like Authored materials; the row keeps the next start's choice
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
+    // The ray-traced lighting rows (#3009): read once at the start like Physical lighting, off in
+    // every preset, greyed while the device refused their feature in this run (rt_settings.rs).
+    crate::rt_settings::add_rows(app, GROUP_GRAPHICS);
     // World decal limit (#3776; decals.rs).
     crate::decals::add_row(app, GROUP_GRAPHICS);
     // #5135: eye adaptation runs under the run's Physical lighting even with the light glow
@@ -4015,6 +4018,7 @@ dlss-model=Preset K
             ("physical-pbr", &["--graphics-only"]),
             ("subsurface-scattering", &["--graphics-only"]),
             ("ssgi", &["--graphics-only"]),
+            (crate::rt_settings::BOUNCE_KEY, &["--graphics-only"]),
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
@@ -4938,7 +4942,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "smooth-terrain", "subsurface-scattering"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "smooth-terrain", "subsurface-scattering"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

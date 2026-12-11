@@ -207,8 +207,12 @@ after `resolution`: a list, so before the switch `borderless`), #3783's `occlusi
 `decal-limit` (Graphics › Detail and Distance, after `smooth-terrain`), #3843's
 `localized-dt-dr` (Gameplay › Combat), `physical-pbr` (Lighting and Effects, after
 `night-sky-detail`; read at the next start), `subsurface-scattering` (after
-`physical-pbr`; read at the next start), `ssgi` (after `subsurface-scattering`), #4690's
-`tonemap-preset` (after `ssgi`, a list of the presets found at the start), split screen's `split-layout`
+`physical-pbr`; read at the next start), `ssgi` (after `subsurface-scattering`), #3009's ray-traced row
+`rt-bounce-light` (after `ssgi`, before `tonemap-preset`; off in every preset, read at the next start;
+greyed while Physical lighting is on, a rule on a switch's choice `Off`; greyed with a short reason
+while it is off and the device refused its feature in this run (on, it stays live so it can be
+turned off, the reason in its note), `engine/nvforever/src/rt_settings.rs`), #4690's
+`tonemap-preset` (after `rt-bounce-light`, a list of the presets found at the start), split screen's `split-layout`
 (Display › Screen, after `borderless`; greyed while Co-op is off), and the Pip-Boy glance's
 `PipBoyGlance` (NVF Features › Gameplay, after `sprint`: the owner's word, 2026-11-27). The
 original puts the HUD and Pip-Boy colours and the crosshair in its Display category

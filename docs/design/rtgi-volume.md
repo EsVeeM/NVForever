@@ -25,7 +25,7 @@ The uniform is 80 bytes (`rtgi_volume.wesl` `NvfRtgiVolume`):
 | dimensions | W, H, D, the points without the shell | how far a read is moved off the surface |
 | atlas | 1 / the texture's sides | D + 2, a slab's texels along z |
 | fit | pay, least, thin | pull |
-| light | b, g, share | 0 |
+| light | b, g, share | F8 view |
 
 ## The texture
 
@@ -111,6 +111,20 @@ the reflection gate. It is always put in, and reported as installed only once th
 stored. When a line is missing or there twice, the source stays as it was and one error is logged
 (`HookState::Failed`): then no view may get a volume.
 
+## Under Physical lighting
+
+[design] Under the Physical lighting row the light loop is another text
+(`lights/display_shader.rs` `PHYSICAL_EDITS`): there is no display-value sum, so the hook has no
+line to go into, and `lights.rs` does not make it there (`RTGI volume: not under physical PBR yet
+...`, `HookState::Failed`): no view gets a volume. The row does not make the entry either
+(`rtgi_volume/entry.rs` `wanted_of`, `rtgi entry: not under Physical lighting yet ...`), and the
+Ray-traced bounce light row is greyed there (`nvf_settings_layout::NEEDS_CHOICE`, its stored value
+kept for a start without Physical lighting). The developer aid `NVF_PLAY_DEBUG_RTGI_ENTRY=1` still
+makes the entry, but its device stage refuses it there (`rtgi entry: the device: refused, the
+lighting hook is not installed; stock light in every interior, nothing taken`), so no room is
+taken or solved; the refusal is not the device's and does not grey the row. The solver's physical
+source (rtgi-solver.md "The physical source") is not used by the game.
+
 ## The owner
 
 The main world's `RtgiRequest` says what the player's view is to have: for which place, the number
@@ -123,7 +137,10 @@ Each extraction makes a plan of it (`rtgi_volume/plan.rs`, a pure function) and 
 (`gpu.rs`), before anything is specialised:
 
 - **First bind** of a visit: only under the loading screen of a start or a travel, until it first
-  settles, and only with a world camera whose view is drawn in that frame. The screen waits for
+  settles, and only with a world camera whose view is drawn in that frame (the component changes the
+  view's layout key and every mesh pipeline key it draws, so a first binding in play would specialise
+  them again in front of the player; the entry's late admission binds its empty texture under the
+  screen for that, rtgi-entry.md). The screen waits for
   pipelines that were asked for, so those of what is loaded, in range and not culled are asked for
   while it is up. A request that comes later waits for the next visit, in the stock light. What comes into view later asks for its pipeline then and is skipped until it
   is ready, as any other.
@@ -164,6 +181,14 @@ when:
 
 While bevy_pbr's layouts or the hook are not there yet it is asked again in the next frame. What it
 cannot promise: an allocation may still fail, which ends the game as any other.
+
+The entry ([rtgi-entry](rtgi-entry.md)) asks a first stage of it once a device, before any room is
+read (`stage_one`: the fullest layout with the light volume's arrays, the format, and the kernels' ray
+queries and limits); a bind still asks the above of its texture. Its volume comes as an ordinary
+solved request, carrying the atlas's charge on the entry's budget, which the texture's holder lets go
+after the last submission that can use it. The first bind's latch stays open through its wait, as the
+screen does not settle while it waits; a travel under the start's screen no longer closes it before
+the start settles, and another destination under the same screen opens it again.
 
 ## The check on the GPU
 
