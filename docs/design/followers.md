@@ -58,10 +58,12 @@ are not built.
 
 - **"Changing cells will teleport the teammate to the player."** `Game::bring_teammates`,
   run when the player goes through a load door (`Game::default_activation`) or is moved by
-  MoveTo: each teammate not told to wait (not on a Guard package, as the companions' Wait
-  packages are) is put beside the player, in
+  MoveTo: each teammate not told to wait (`Game::told_to_wait`: not on a Guard package, as
+  the companions' Wait packages are; its script's `Waiting` not set, whatever its package;
+  not paused by the script function Wait, #7370) is put beside the player, in
   the player's cell, facing the player's way, 160 units to the left (a second one to the right,
-  then 320 units …) [hypothesis: a Guard package is what "told to wait" looks like; observed
+  then 320 units …) [hypothesis: a Guard package or `Waiting` is what "told to wait" looks
+  like; od_03's Boone stayed behind on his PATROL package with `Waiting` 1; observed
   for the place: od_03 put a following Boone about 170 units left of the player and a
   little ahead through Novac's motel door, owner-decision-captures.md §7; the original also
   brought a teammate on a Patrol package along, on the player's own spot, by MoveTo and

@@ -133,10 +133,20 @@ impl Game<'_> {
         self.is_teammate(actor) || self.package_follows_player(actor)
     }
 
-    /// Whether a teammate was told to wait: its current package is a Guard package (the
-    /// companions' Wait packages are, chosen by their `Waiting` variable) [hypothesis].
+    /// Whether a teammate was told to wait, any of:
+    /// - its current package is a Guard package (the companions' Wait packages are, chosen
+    ///   by their `Waiting` variable) [hypothesis];
+    /// - its script's `Waiting` variable is set, whatever package it runs: od_03's Boone,
+    ///   on his PATROL package with `Waiting` 1, stayed behind at a load door, and came
+    ///   through it with `Waiting` 0 [observed: owner-decision-captures.md §7,
+    ///   npc-behaviour-compare.md §13; hypothesis: that the variable is what kept him]
+    ///   (#7370);
+    /// - it waits after the script function Wait ([`Game::waits`]) [documented: GECK wiki
+    ///   Wait; design: a paused follower is not brought along] (#7370).
     pub fn told_to_wait(&mut self, actor: FormId) -> bool {
-        self.current_package(actor).and_then(|p| self.package_def(&p)).is_some_and(|d| d.ty == PackageType::Guard)
+        // Chosen first, so `waits` compares the wait with the package now current.
+        let guard = self.current_package(actor).and_then(|p| self.package_def(&p)).is_some_and(|d| d.ty == PackageType::Guard);
+        guard || self.waits(actor) || self.ref_var_named(actor, crate::companion_wheel::var::WAITING).is_some_and(|v| v != 0.0)
     }
 
     /// The player has just changed cells (a load door, MoveTo, fast travel), from `from`
@@ -148,7 +158,7 @@ impl Game<'_> {
     /// PATROL package, not following, through a door and by MoveTo, and left him behind
     /// with `Waiting` 1 (od_03 and the `followers` campaign, owner-decision-captures.md §7,
     /// npc-behaviour-compare.md §13); hypothesis: that waiting is what kept him, read here
-    /// as a Guard package; owner decision 2026-10-23: an actor on a Follow package that is
+    /// by [`Game::told_to_wait`], and a follower paused by Wait stays too (#7370); owner decision 2026-10-23: an actor on a Follow package that is
     /// not a teammate (Deputy Beagle in the Primm hotel) comes along at once too, not on
     /// foot through the door seconds later]. They go to [`Game::teleported`] like a MoveTo
     /// and to [`Game::brought_along`] for the log. Returns them.
@@ -166,7 +176,8 @@ impl Game<'_> {
                 .map(|(r, _)| *r)
                 .collect();
             for r in candidates {
-                if self.present(r) && self.follows_player(r) && self.was_near(r, from_cell, from_pos) {
+                // `follows_player` chooses the package first, so `waits` reads it (#7370).
+                if self.present(r) && self.follows_player(r) && !self.waits(r) && self.was_near(r, from_cell, from_pos) {
                     who.push(r);
                 }
             }
