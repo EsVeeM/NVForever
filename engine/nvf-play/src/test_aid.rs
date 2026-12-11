@@ -40,6 +40,11 @@
 //!   one colour and that colour's brightest channel ([`one_colour`]: `<n> % of the view is one
 //!   colour (level <l> of 255)`), for a scenario to check without reading the file: a view the
 //!   world is not drawn into is one bright colour, a black one one dark colour.
+//! - `NVF_PLAY_TEST_SHOT_LEVELS=1`: each of those shots also logs the mean colour of two bands
+//!   of the view ([`band_levels`]: `levels top (r, g, b), ground (r, g, b)`), the top three tenths
+//!   (the sky in a level view) and the rows from 55 % to 80 % down (the ground before the
+//!   player, above the HUD), 0-255 a channel, for a scenario to check how bright the sky and the
+//!   ground are drawn (#6054).
 //! - `NVF_PLAY_TEST_SHOT_DIFF=1`: each of those shots also logs how far it is from the one before
 //!   and from the one before that ([`picture_difference`]), with the tolerance that gives another
 //!   pair as far apart in time ([`difference_tolerance`]), for a scenario that switches something
@@ -1109,6 +1114,21 @@ fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands:
                 last.push(shot);
             });
         }
+        if std::env::var_os("NVF_PLAY_TEST_SHOT_LEVELS").is_some() {
+            let name = name.clone();
+            shot.observe(move |ev: On<ScreenshotCaptured>| {
+                let size = ev.image.texture_descriptor.size;
+                let bgra = matches!(ev.image.texture_descriptor.format, bevy::render::render_resource::TextureFormat::Bgra8Unorm | bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb);
+                if let Some(data) = ev.image.data.as_deref() {
+                    let (w, h) = (size.width as usize, size.height as usize);
+                    let [top, ground] = [(0.0, 0.3), (0.55, 0.8)].map(|(a, b)| band_levels(data, w, h, a, b, bgra));
+                    info!(
+                        "test aid: {name}: levels top ({:.1}, {:.1}, {:.1}), ground ({:.1}, {:.1}, {:.1})",
+                        top[0], top[1], top[2], ground[0], ground[1], ground[2]
+                    );
+                }
+            });
+        }
         if std::env::var_os("NVF_PLAY_TEST_SHOT_FLATNESS").is_some() {
             shot.observe(move |ev: On<ScreenshotCaptured>| {
                 let size = ev.image.texture_descriptor.size;
@@ -1160,6 +1180,26 @@ fn picture_difference(a: &[u8], b: &[u8], width: usize, height: usize) -> (f64, 
 /// brightest channel (the lower end of its level, 0-248). A view the world has not been drawn
 /// into is one colour (#1520): the clear colour, bright; a black one is one dark colour.
 /// `pixels`: four bytes each, row by row.
+/// Test aid `NVF_PLAY_TEST_SHOT_LEVELS`: the mean red, green and blue (0-255) of the rows from
+/// `from` to `to` (shares of the height, top down), every fourth pixel of every fourth row.
+/// `pixels`: four bytes each, row by row, blue first when `bgra`.
+fn band_levels(pixels: &[u8], width: usize, height: usize, from: f64, to: f64, bgra: bool) -> [f64; 3] {
+    let rows = |share: f64| ((height as f64 * share) as usize).min(height);
+    let (mut sum, mut seen) = ([0u64; 3], 0u64);
+    for y in (rows(from)..rows(to)).step_by(4) {
+        for x in (0..width).step_by(4) {
+            if let Some(p) = pixels.get((y * width + x) * 4..(y * width + x) * 4 + 3) {
+                let rgb = if bgra { [p[2], p[1], p[0]] } else { [p[0], p[1], p[2]] };
+                for (s, c) in sum.iter_mut().zip(rgb) {
+                    *s += u64::from(c);
+                }
+                seen += 1;
+            }
+        }
+    }
+    sum.map(|s| s as f64 / seen.max(1) as f64)
+}
+
 fn one_colour(pixels: &[u8], width: usize, height: usize) -> (u32, u8) {
     let mut counts = std::collections::HashMap::<[u8; 3], u32>::new();
     let mut seen = 0u32;
@@ -1279,6 +1319,29 @@ mod tests {
         hud[(h * 4 / 5) * w * 4..].fill(0);
         assert_eq!(one_colour(&hud, w, h), (100, 144));
         assert_eq!(one_colour(&[0u8, 0, 0, 255].repeat(w * h), w, h), (100, 0), "a black view: one dark colour");
+    }
+
+    /// A red sky over a black ground (#6054): the top band reads the sky's colour, the ground
+    /// band the ground's, in red, green, blue order whichever way the window stores them.
+    #[test]
+    fn band_levels_read_sky_and_ground_apart() {
+        let (w, h) = (64, 40);
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            let c: [u8; 4] = if y < h / 2 { [200, 60, 40, 255] } else { [10, 0, 4, 255] };
+            for _ in 0..w {
+                rgba.extend_from_slice(&c);
+            }
+        }
+        assert_eq!(band_levels(&rgba, w, h, 0.0, 0.3, false), [200.0, 60.0, 40.0]);
+        assert_eq!(band_levels(&rgba, w, h, 0.55, 0.8, false), [10.0, 0.0, 4.0]);
+        let bgra: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+        assert_eq!(band_levels(&bgra, w, h, 0.0, 0.3, true), [200.0, 60.0, 40.0]);
+        // Half sky, half ground: the mean of the two.
+        assert_eq!(band_levels(&rgba, w, h, 0.0, 1.0, false), [105.0, 30.0, 22.0]);
+        // An empty band or picture reads 0, not NaN.
+        assert_eq!(band_levels(&rgba, w, h, 0.5, 0.5, false), [0.0; 3]);
+        assert_eq!(band_levels(&[], 0, 0, 0.0, 1.0, false), [0.0; 3]);
     }
 
     use super::*;

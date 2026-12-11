@@ -5,6 +5,8 @@ use crate::catalog::{self, Catalog, Kind, Row};
 use crate::catalog::rule_holds;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
+use crate::path_box::{self, PathBox, PathKind};
+use crate::system_dialog;
 use crate::theme;
 use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
@@ -274,6 +276,9 @@ pub struct App {
     mod_notes: HashMap<String, String>,
     /// Each mod's install source line, from the last folder scan: the row's tooltip.
     mod_sources: HashMap<String, String>,
+    /// The `mod-order.txt` lines already logged as not a mod this run, so a reload does not
+    /// write the same line into `mods.log` again.
+    not_mods_logged: HashSet<String>,
     /// The mod table's optional columns: priority and plugin count. Both start hidden.
     mod_col_priority: bool,
     mod_col_plugins: bool,
@@ -314,6 +319,12 @@ pub struct App {
     /// The tool whose first Run is waiting on that notice: its row and its stored path, so a row
     /// removed or edited meanwhile drops the question instead of starting another program.
     tool_ask: Option<(usize, String)>,
+    /// The open path box (off Windows, where there is no file picker) and what it is for.
+    path_box: Option<PathBox<PathFor>>,
+    /// The desktop's file dialog while one is open (off Windows, `system_dialog.rs`), on a thread
+    /// of its own, with the path box to open instead when no dialog could be shown. Dropping it
+    /// (the launcher closing) closes the dialog program too.
+    path_dialog: Option<(system_dialog::Dialog, PathBox<PathFor>)>,
     /// The Downloads tab's archives, from the home's `downloads` folder.
     downloads_list: Option<Vec<(String, u64)>>,
     /// The download the Downloads tab is asking to remove.
@@ -632,6 +643,24 @@ enum ModAct {
     Backup,
 }
 
+/// What the file dialog's or the path box's answer is for: the action a picked file runs on Windows.
+enum PathFor {
+    InstallMod,
+    AddTool,
+    /// A tool row's Locate…: its row and its stored path, so a row removed or edited while the
+    /// box is open drops the answer instead of moving another tool (as `tool_ask` does).
+    LocateTool(usize, String),
+    /// The tool editor's Program box, for the tool whose editor opened it: an answer after the
+    /// editor closed or moved to another tool is dropped.
+    ToolEditPath(usize),
+    /// The NVForever.ini card's Game program box.
+    IniExe,
+    /// The Game page's game folder box.
+    GameFolder,
+    /// The Game page's program row: written to `[Launcher] Exe` at once.
+    LauncherExe,
+}
+
 /// What a click on a Tools tab row asked for. Applied after the rows are drawn.
 enum ToolAct {
     Run(usize),
@@ -905,6 +934,7 @@ impl App {
             folder_types: HashMap::new(),
             mod_notes: HashMap::new(),
             mod_sources: HashMap::new(),
+            not_mods_logged: HashSet::new(),
             mod_col_priority: false,
             mod_col_plugins: false,
             clashes: HashMap::new(),
@@ -926,6 +956,8 @@ impl App {
             tool_edit_work: String::new(),
             tool_acks: Default::default(),
             tool_ask: None,
+            path_box: None,
+            path_dialog: None,
             downloads_list: None,
             library_remove: None,
             keep_jobs: Vec::new(),
@@ -1819,6 +1851,7 @@ impl eframe::App for App {
         self.manual_window(ctx);
         self.backup_cut_window(ctx);
         self.master_ask_window(ctx);
+        self.path_box_window(ctx);
         // Last, after everything that can draw a link (a post's Markdown is in the central
         // panel): egui's own link opening would skip the https rule.
         for url in take_links(ctx) {
@@ -1866,7 +1899,7 @@ fn manual_nodes(ui: &mut egui::Ui, node: &mut crate::fomod::ManFile, prefix: &st
     }
 }
 
-fn fit_to_screen(ctx: &egui::Context) -> Vec2 {
+pub(crate) fn fit_to_screen(ctx: &egui::Context) -> Vec2 {
     let size = ctx.viewport_rect().size();
     Vec2::new((size.x - 32.0).max(280.0), (size.y - 32.0).max(200.0))
 }
@@ -2202,7 +2235,10 @@ fn mod_file_keys(folder: &Path) -> Vec<String> {
             }
             let Ok(rel) = path.strip_prefix(&root) else { continue };
             let key = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-            if !key.is_empty() {
+            // MO2's record of the mod at its top (`meta.ini`) is not a file for the game, so two
+            // mods installed by MO2 do not conflict over it [observed: an MO2-installed mod's
+            // folder holds one, docs/spec-notes/ext-jg-nif-camera.md]. One deeper down is kept.
+            if !key.is_empty() && !crate::modlist::is_mo2_meta(&key) {
                 out.push(key);
             }
         }
@@ -3038,9 +3074,13 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Game program").small()).on_hover_text("[Launcher] Exe. Empty uses the program beside the launcher.");
             ui.add(egui::TextEdit::singleline(&mut self.ini.exe).hint_text("beside the launcher").desired_width((ui.available_width() - 160.0).max(120.0)));
-            if cfg!(windows) && ui.button("Choose…").clicked() {
-                if let Some(f) = pick_file("nvforever") {
-                    self.ini.exe = f.display().to_string();
+            if ui.button("Choose…").clicked() {
+                if cfg!(windows) {
+                    if let Some(f) = pick_file("nvforever") {
+                        self.ini.exe = f.display().to_string();
+                    }
+                } else {
+                    self.ask_path(PathBox::new("Game program", PathKind::File, PathFor::IniExe).with_text(&self.ini.exe));
                 }
             }
         });
@@ -3679,6 +3719,12 @@ impl App {
         self.mods = std::fs::read_to_string(home.plugins_file()).ok().map(|t| plugins::PluginList::parse(&t));
         self.drop_gone_plugins();
         self.mod_rows = load_mod_rows(&home);
+        let listed = std::fs::read_to_string(home.root.join("mod-order.txt")).unwrap_or_default();
+        for row in fnv_install::mod_order::read_mod_order(&listed) {
+            if !row.separator && fnv_install::plugins::not_a_mod_folder(&row.name) && self.not_mods_logged.insert(row.name.to_ascii_lowercase()) {
+                self.log_mod(&format!("left {} out of the mod list: a folder the game writes or an asset folder, not a mod", row.name));
+            }
+        }
         self.mod_tags = std::fs::read_to_string(home.root.join(MOD_TAGS)).ok().map(|text| fnv_install::mod_tags::read_tags(&text)).unwrap_or_default();
         self.tools = std::fs::read_to_string(home.root.join(TOOLS)).ok().map(|text| tools::read_tools(&text)).unwrap_or_default();
         self.tool_acks = std::fs::read_to_string(home.root.join(TOOL_ACKS)).ok().map(|text| tools::read_acks(&text)).unwrap_or_default();
@@ -4272,7 +4318,7 @@ impl App {
         let files = self.overwrite_list.clone().unwrap_or_default();
         let total: u64 = files.iter().map(|(_, size)| *size).sum();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Overwrite").small().color(theme::p().accent_text)).on_hover_text("Files the game or a tool wrote outside every mod. They beat the files of every mod in the list.");
+            ui.label(RichText::new("Overwrite").small().color(theme::p().accent_text)).on_hover_text("The launcher's overwrite folder. The game does not load it, so these files win over no mod until you make a mod from them.");
             let count = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
             ui.label(RichText::new(count).small().color(theme::p().weak));
             if total > 0 {
@@ -4290,19 +4336,19 @@ impl App {
             let can_make = !running && !files.is_empty();
             let make = ui.add_enabled(can_make, egui::Button::new("Make a mod from it"));
             let make = if can_make {
-                make.on_hover_text("Moves everything here into a new mod at the top of the list, where these files keep winning.")
+                make.on_hover_text("Moves everything here into a new mod at the bottom of the list, where its files win.")
             } else if running {
                 make.on_disabled_hover_text("The game is running.")
             } else {
                 make.on_disabled_hover_text("Nothing to move yet: Overwrite is empty.")
             };
             if make.clicked() {
-                self.make_mod_from_overwrite(0);
+                self.make_mod_from_overwrite(None);
             }
         });
         egui::ScrollArea::both().id_salt("overwrite-files").auto_shrink([false, false]).show(ui, |ui| {
             if files.is_empty() {
-                ui.label(RichText::new("Nothing here. Files a tool writes while the game runs show up here.").small().color(theme::p().weak));
+                ui.label(RichText::new("Nothing here. The game and tools do not write here yet: a file put in this folder can be made into a mod.").small().color(theme::p().weak));
                 return;
             }
             egui::Grid::new("overwrite-grid").striped(true).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
@@ -4327,9 +4373,14 @@ impl App {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 190.0).max(80.0);
             ui.add(egui::TextEdit::singleline(&mut self.tool_name).hint_text("Name the tool").desired_width(width));
-            if ui.button("Add a tool…").on_hover_text("Pick a program, a .sh file or an AppImage. Nothing is copied.").clicked() {
-                if let Some(path) = pick_file("Add a tool") {
-                    self.add_tool(&path);
+            let hover = if cfg!(windows) { "Pick a program, a .sh file or an AppImage. Nothing is copied." } else { "Pick a program, a .sh file or an AppImage in a file dialog, or type its path when the system has none. Nothing is copied." };
+            if ui.button("Add a tool…").on_hover_text(hover).clicked() {
+                if cfg!(windows) {
+                    if let Some(path) = pick_file("Add a tool") {
+                        self.add_tool(&path);
+                    }
+                } else {
+                    self.ask_path(PathBox::new("Add a tool", PathKind::File, PathFor::AddTool));
                 }
             }
         });
@@ -4354,7 +4405,9 @@ impl App {
                     if ui.add_enabled(found, egui::Button::new("Run")).on_hover_text("Starts the program with the arguments on its row.").clicked() {
                         act = Some(ToolAct::Run(index));
                     }
-                    if !found && ui.button("Locate…").clicked() {
+                    let locate = if found { None } else { Some(ui.button("Locate…")) };
+                    let locate = if cfg!(windows) { locate } else { locate.map(|b| b.on_hover_text("Pick where the program is now in a file dialog, or type its path when the system has none.")) };
+                    if locate.is_some_and(|b| b.clicked()) {
                         act = Some(ToolAct::Locate(index));
                     }
                     if ui.button("Edit…").clicked() {
@@ -4380,8 +4433,13 @@ impl App {
         match act {
             Some(ToolAct::Run(index)) => self.ask_or_run_tool(index),
             Some(ToolAct::Locate(index)) => {
-                if let Some(path) = pick_file("Locate the tool") {
-                    self.set_tool_path(index, &path);
+                if cfg!(windows) {
+                    if let Some(path) = pick_file("Locate the tool") {
+                        self.set_tool_path(index, &path);
+                    }
+                } else {
+                    let stored = self.tools.get(index).map(|t| t.path.trim().to_string()).unwrap_or_default();
+                    self.ask_path(PathBox::new("Locate the tool", PathKind::File, PathFor::LocateTool(index, stored)));
                 }
             }
             Some(ToolAct::Edit(index)) => self.begin_tool_edit(index),
@@ -4410,9 +4468,16 @@ impl App {
                 ui.label(RichText::new("Program").small().color(theme::p().weak));
                 ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width((ui.available_width() - 130.0).max(80.0)));
                 if ui.button("Locate…").clicked() {
-                    if let Some(path) = pick_file("Locate the tool") {
+                    if cfg!(windows) {
+                        if let Some(path) = pick_file("Locate the tool") {
+                            let game_root = self.game().map(|g| g.root);
+                            self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
+                        }
+                    } else {
+                        // The box takes full paths: a stored path relative to the game folder is shown resolved.
                         let game_root = self.game().map(|g| g.root);
-                        self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
+                        let shown = if self.tool_edit_path.trim().is_empty() { String::new() } else { tools::resolved_path(&self.tool_edit_path, game_root.as_deref()).display().to_string() };
+                        self.ask_path(PathBox::new("Locate the tool", PathKind::File, PathFor::ToolEditPath(index)).with_text(&shown));
                     }
                 }
             });
@@ -5007,9 +5072,14 @@ impl App {
     fn mods_buttons(&mut self, ui: &mut egui::Ui, h: f32) {
         let running = self.running();
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), h), Layout::left_to_right(Align::Center), |ui| {
-            if ui.add_enabled(!running, egui::Button::new("Install mod…")).on_hover_text("Pick an archive to install. Dropping a file or a folder on the list works too.").clicked() {
-                if let Some(path) = pick_file("Install a mod") {
-                    self.begin_install(path);
+            let hover = if cfg!(windows) { "Pick an archive to install. Dropping a file or a folder on the list works too." } else { "Pick an archive to install in a file dialog, or type its path when the system has none. Dropping a file or a folder on the list works too." };
+            if ui.add_enabled(!running, egui::Button::new("Install mod…")).on_hover_text(hover).clicked() {
+                if cfg!(windows) {
+                    if let Some(path) = pick_file("Install a mod") {
+                        self.begin_install(path);
+                    }
+                } else {
+                    self.ask_path(PathBox::new("Install a mod", PathKind::FileOrFolder, PathFor::InstallMod));
                 }
             }
             ui.add_enabled(false, egui::Button::new("Add staged mod…")).on_disabled_hover_text("Adds a folder where it is, without copying it. Not built yet.");
@@ -5231,8 +5301,7 @@ impl App {
                                 });
                                 if self.mod_col_priority {
                                     let real_at = self.mod_rows.iter().take(i + 1).filter(|r| !r.separator).count();
-                                    let real_n = self.mod_rows.iter().filter(|r| !r.separator).count();
-                                    let prio = crate::modlist::priority(real_at.saturating_sub(1), real_n);
+                                    let prio = crate::modlist::priority(real_at.saturating_sub(1));
                                     mod_cell(ui, MOD_COL_PRIORITY, |ui| {
                                         ui.label(RichText::new(prio.to_string()).small().monospace().color(theme::p().weak)).on_hover_text("Priority. A higher number sits lower and wins a loose-file conflict.");
                                     });
@@ -5418,6 +5487,21 @@ impl App {
         let find = self.plugin_find.trim().to_ascii_lowercase();
         let present = self.mods_present.clone();
         let is_esm: Vec<bool> = list.entries.iter().map(|e| e.name.to_ascii_lowercase().ends_with(".esm")).collect();
+        // Not loading: a master problem, no file the game can open (checked once the files are
+        // known), or a header that cannot be read [hypothesis: the engine fails to open it too].
+        let files_known = self.master_files_key.is_some();
+        let left_out: Vec<bool> = list
+            .entries
+            .iter()
+            .map(|e| {
+                let key = e.name.to_ascii_lowercase();
+                matches!(self.master_checks.get(&key), Some(crate::modlist::MasterCheck::Problems(_)))
+                    || (files_known && !self.plugin_files.contains(&key))
+                    || matches!(self.plugin_masters.get(&key), Some(plugins::Masters::Unreadable))
+            })
+            .collect();
+        let active: Vec<bool> = list.entries.iter().map(|e| e.active).collect();
+        let load_index = crate::modlist::load_indices(&active, &left_out);
         let n = list.entries.len();
         let is_base: Vec<bool> = list.entries.iter().map(|e| e.name.eq_ignore_ascii_case("FalloutNV.esm")).collect();
         let fixed = is_base.iter().take_while(|b| **b).count();
@@ -5468,7 +5552,10 @@ impl App {
                             }
                             let place = if sorted { "Load position. A higher number loads later." } else { "Priority. A plugin lower in this list loads later." };
                             ui.label(RichText::new(format!("{i:02}")).small().monospace().color(theme::p().weak)).on_hover_text(place);
-                            ui.label(RichText::new(format!("{:02X}", i)).monospace().color(theme::p().weak)).on_hover_text("Mod index.");
+                            match load_index.get(i).copied().flatten() {
+                                Some(index) => ui.label(RichText::new(format!("{index:02X}")).monospace().color(theme::p().weak)).on_hover_text("Mod index: the plugin's place among the plugins that load, the first two digits of its form IDs in a save."),
+                                None => ui.label(RichText::new("—").monospace().color(theme::p().weak)).on_hover_text("No mod index: this plugin does not load (it is off, its file is not found or cannot be read, it is left out for its masters, or it is past the 255th)."),
+                            };
                             if ui.add_enabled(!base, egui::Checkbox::without_text(&mut e.active)).changed() {
                                 self.mods_dirty = true;
                                 toggled = true;
@@ -5707,6 +5794,77 @@ impl App {
 
     fn ask_new_profile(&mut self) {
         self.save_as_profile();
+    }
+
+    /// Asks for a path off Windows: the desktop's file dialog on a thread of its own, or `ask`
+    /// itself (the path box) where there is none (macOS; `system_dialog.rs`). While a dialog is
+    /// open the buttons start no second one.
+    fn ask_path(&mut self, ask: PathBox<PathFor>) {
+        if self.path_dialog.is_some() {
+            return;
+        }
+        if cfg!(target_os = "macos") {
+            self.path_box = Some(ask);
+            return;
+        }
+        // The text the box would open with is where the dialog starts, when it is a full path.
+        let start = Some(PathBuf::from(ask.text.trim())).filter(|p| p.is_absolute());
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let commands = system_dialog::dialog_commands(ask.kind, &ask.title, start.as_deref(), &desktop);
+        match system_dialog::Dialog::start(commands) {
+            Ok(dialog) => {
+                self.path_box = None;
+                self.path_dialog = Some((dialog, ask));
+            }
+            Err(_) => self.path_box = Some(ask),
+        }
+    }
+
+    /// The file dialog's answer once it is in, and the path box while one is open: either answer
+    /// runs what the picker's answer runs on Windows.
+    fn path_box_window(&mut self, ctx: &egui::Context) {
+        if let Some((dialog, _)) = &self.path_dialog {
+            if !dialog.is_finished() {
+                // Nothing else wakes the window when the dialog closes.
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            } else if let Some((dialog, ask)) = self.path_dialog.take() {
+                match dialog.answer() {
+                    system_dialog::Answer::Picked(path) => self.path_answer(ask.purpose, path),
+                    system_dialog::Answer::Cancelled => {}
+                    system_dialog::Answer::Failed => self.path_box = Some(ask),
+                }
+            }
+        }
+        let Some(open_box) = self.path_box.as_mut() else { return };
+        match open_box.show(ctx) {
+            path_box::Answer::Open => {}
+            path_box::Answer::Cancel => self.path_box = None,
+            path_box::Answer::Path(path) => {
+                let Some(done) = self.path_box.take() else { return };
+                self.path_answer(done.purpose, path);
+            }
+        }
+    }
+
+    /// Runs what a picked path is for, with the guards against a target that changed meanwhile.
+    fn path_answer(&mut self, purpose: PathFor, path: PathBuf) {
+        match purpose {
+            PathFor::InstallMod => self.begin_install(path),
+            PathFor::AddTool => self.add_tool(&path),
+            PathFor::LocateTool(index, stored) => {
+                if self.tools.get(index).is_some_and(|t| t.path.trim() == stored) {
+                    self.set_tool_path(index, &path);
+                }
+            }
+            PathFor::ToolEditPath(index) if self.tool_edit == Some(index) => {
+                let game_root = self.game().map(|g| g.root);
+                self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
+            }
+            PathFor::ToolEditPath(_) => {}
+            PathFor::IniExe => self.ini.exe = path.display().to_string(),
+            PathFor::GameFolder => self.game_edit = path.display().to_string(),
+            PathFor::LauncherExe => self.set_launcher_key("Exe", &path.display().to_string()),
+        }
     }
 
     /// Names a separator in the mod list. A separator is not a mod and it is not installed.
@@ -6560,14 +6718,6 @@ impl App {
             *act = Some(ModAct::Separator(index, false));
             ui.close();
         }
-        if ui.button("Rename…").clicked() {
-            *act = Some(ModAct::Rename(index));
-            ui.close();
-        }
-        if ui.button("Remove…").clicked() {
-            *act = Some(ModAct::Recycle(index));
-            ui.close();
-        }
     }
 
     fn apply_mod_act(&mut self, act: ModAct) {
@@ -6766,6 +6916,11 @@ impl App {
                 return;
             }
         };
+        // A folder by such a name is not listed as a mod, so the renamed mod would vanish.
+        if fnv_install::plugins::not_a_mod_folder(&to) {
+            self.message = Some((format!("{to} is a name the game uses for its own folders in the mods folder. Pick another name."), true));
+            return;
+        }
         let Some(home) = self.home.clone() else { return };
         match Self::rename_mod_dir(&home.mods(), &from, &to) {
             Ok(()) => {
@@ -8008,12 +8163,12 @@ impl App {
         if index >= self.mod_rows.len() {
             return;
         }
-        self.make_mod_from_overwrite(index.saturating_add(1));
+        self.make_mod_from_overwrite(Some(index));
     }
 
-    /// Moves the overwrite folder into a new mod at `at` in the list (0 is the top, where these
-    /// files go on beating every mod they share a file with).
-    fn make_mod_from_overwrite(&mut self, at: usize) {
+    /// Moves the overwrite folder into a new mod under the row `below`, or at the bottom of the
+    /// list (the highest priority, where its files win) when `below` is `None`.
+    fn make_mod_from_overwrite(&mut self, below: Option<usize>) {
         let Some(dir) = self.overwrite_dir() else {
             self.message = Some(("Overwrite is not available.".into(), true));
             return;
@@ -8037,12 +8192,13 @@ impl App {
         match std::fs::rename(&dir, &dest) {
             Ok(()) => {
                 let _ = std::fs::create_dir_all(&dir);
-                let at = at.min(self.mod_rows.len());
+                let at = crate::modlist::new_mod_position(self.mod_rows.len(), below);
+                let bottom = at == self.mod_rows.len();
                 self.mod_rows.insert(at, ModRow::module(name.clone(), true));
                 self.overwrite_list = None;
                 self.adopt_new_plugins();
                 self.log_mod(&format!("installed {name} from overwrite"));
-                let where_ = if at == 0 { "at the top of the list" } else { "under this row" };
+                let where_ = if bottom { "at the bottom of the list" } else { "under this row" };
                 self.message = Some((format!("Made {name} {where_}. The game folder was not used. Rename it from the menu if you want another name."), false));
             }
             Err(e) => self.message = Some((format!("{}: {e}", dir.display()), true)),
@@ -8657,11 +8813,16 @@ impl App {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let reserve = if cfg!(windows) { 190.0 } else { 360.0 };
+                // Browse… and Save everywhere; Find game folder off Windows too.
+                let reserve = if cfg!(windows) { 190.0 } else { 450.0 };
                 ui.add(egui::TextEdit::singleline(&mut self.game_edit).desired_width(ui.available_width() - reserve));
-                if cfg!(windows) && ui.button("Browse…").clicked() {
-                    if let Some(d) = pick_folder("Your Fallout: New Vegas folder") {
-                        self.game_edit = d.display().to_string();
+                if ui.button("Browse…").clicked() {
+                    if cfg!(windows) {
+                        if let Some(d) = pick_folder("Your Fallout: New Vegas folder") {
+                            self.game_edit = d.display().to_string();
+                        }
+                    } else {
+                        self.ask_path(PathBox::new("Your Fallout: New Vegas folder", PathKind::Folder, PathFor::GameFolder).with_text(&self.game_edit));
                     }
                 }
                 if !cfg!(windows) && ui.button("Find game folder").clicked() {
@@ -8712,9 +8873,14 @@ impl App {
                 Some(p) => ui.label(format!("Starts {}", p.display())),
                 None => ui.label(RichText::new(format!("{} was not found beside the launcher.", launch::GAME_EXE)).color(theme::p().bad)),
             };
-            if cfg!(windows) && ui.button("Choose the game program…").clicked() {
-                if let Some(f) = pick_file("nvforever") {
-                    self.set_launcher_key("Exe", &f.display().to_string());
+            if ui.button("Choose the game program…").clicked() {
+                if cfg!(windows) {
+                    if let Some(f) = pick_file("nvforever") {
+                        self.set_launcher_key("Exe", &f.display().to_string());
+                    }
+                } else {
+                    let shown = self.exe.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                    self.ask_path(PathBox::new("Game program", PathKind::File, PathFor::LauncherExe).with_text(&shown));
                 }
             }
         });
@@ -9013,7 +9179,8 @@ fn pick_file(title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).pick_file()
 }
 
-/// No picker off Windows (Cargo.toml): the path is typed.
+/// No picker library off Windows (Cargo.toml): the buttons start the desktop's file dialog
+/// (`system_dialog.rs`), or open the path box (`path_box.rs`) when there is none.
 #[cfg(not(windows))]
 fn pick_folder(_: &str) -> Option<PathBuf> {
     None
@@ -9130,6 +9297,20 @@ fn preview(body: &str, open: bool) -> (&str, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mo2s_meta_ini_at_the_top_is_not_a_mod_file() {
+        let t = std::env::temp_dir().join(format!("nvf-app-metaini-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("sound").join("fx")).unwrap();
+        std::fs::create_dir_all(t.join("fomod")).unwrap();
+        std::fs::write(t.join("meta.ini"), "[General]\n").unwrap();
+        std::fs::write(t.join("sound").join("fx").join("meta.ini"), "").unwrap();
+        std::fs::write(t.join("fomod").join("info.xml"), "").unwrap();
+        std::fs::write(t.join("readme.txt"), "").unwrap();
+        assert_eq!(mod_file_keys(&t), ["fomod/info.xml", "readme.txt", "sound/fx/meta.ini"]);
+        std::fs::remove_dir_all(&t).ok();
+    }
 
     #[test]
     fn a_dot_folder_in_the_mods_folder_is_not_searched_for_mods() {

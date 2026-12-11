@@ -711,6 +711,19 @@ setting for every directional light, so the first-person arms' shade light (`pla
 The phase is applied again when a new sun is spawned (a worldspace switch) and when
 something else puts cascades on the sun (`sky::set_shadows`, the settings page).
 
+**Both sides of every NIF shape in the sun's maps** (#7153, [design]): the sun's cascades
+(and the arms' shade light, the other orthographic shadow view) draw NIF shapes without
+face culling; the camera's passes and lamps' maps keep it (`nif_material.rs`
+`shadow_both_sides`). A building shell modelled only from the street has no faces turned
+toward a sun behind it, so with the back faces culled the whole store was missing from the
+maps and only a few ledges cast: at the player report's Freeside spot (FreesideWorld,
+-2946, -3606, 17:40, sun azimuth about 260°) the store
+`architecture\urban\georgetown\gtstorecornerc01.nif` (0x00113508) and its neighbours threw
+two straight bars across a sunlit street instead of shading it [observed 2026-12-10:
+hiding `georgetown` models took the bars away; with both sides drawn the street lies in
+the buildings' shade]. A closed shape casts as before, since its faces toward the sun lie
+nearer the sun than those away. Smoke `freeside-store-shadow` keeps the frame.
+
 ### 3.3 Bloom (`bloom`)
 
 On the tonemapped picture (linear values 0..1): the brightest channel over 0.82 with a soft knee
@@ -5672,6 +5685,66 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   one-dimensional passes sized by depth [documented: Jimenez, Sundstedt and Gutierrez
   2009, "Screen-Space Perceptual Rendering of Human Skin"; Jimenez et al. 2015,
   "Separable Subsurface Scattering"] (`sss/screen.rs`, `sss_screen.wesl`).
+  *The fog and the split* (#6854): the pass draws the blurred diffuse share times the
+  skin's post-scatter colour plus the specular light, so the fog cannot go on the diffuse
+  share the skin's fragments draw. It did until #6854 (found by reading the code, not yet
+  pictured): the fog's colour came back multiplied by the skin's and the highlights went
+  unfogged, so fogged faces and hands would stand out darker and skin-tinted [hypothesis].
+  Now the material's post-lighting step, on a fragment carrying the skin's mark, fogs the
+  whole colour (diffuse share × post-scatter colour + specular) and the specular light
+  alone, each as every other surface is fogged (fog.rs, with the haze and the aerial
+  perspective); the diffuse share leaves as max(fogged whole − fogged specular, 0) over
+  the post-scatter colour (the clamp a guard: the whole colour is never below its specular
+  light, and a fog that keeps the order of colours keeps it so), and the specular buffer
+  holds the fogged specular light (sss.wesl `nvf_skin_split_fogged`). What the pass then
+  draws [design; the arithmetic in sss/screen.rs tests
+  `the_skin_split_fogs_the_recombined_colour_once`,
+  `display_fog_under_the_blur_is_the_blur_of_the_fogged_colours` and
+  `display_fog_under_the_blur_with_a_changing_skin_colour_takes_either_sign`]: where the
+  blur leaves the light as drawn (always once the kernel's 8 mm spans under half a pixel,
+  sss_screen.wesl `px_per_mm`: beyond about 700 units of view depth at 720 lines drawn and
+  the default `--fov 75` [design: computed from the code, sss/screen.rs `prepare`'s focal
+  length over `MM_PER_UNIT`, not measured]), the fogged whole colour, up to the 8-bit
+  post-scatter colour (binding 51 keeps its square root in 8 bits). Under the blur each
+  tap's share comes fogged, the fog applied before the blur, so the pixel is the blur of
+  the fogged colours, not the fog of the blurred colour. The two are the same, for any
+  blur, under a fog affine in the colour (colour × T + L, T the same over the few
+  millimetres the blur reaches): the game's fog blended in linear light, which is the
+  interiors' (sky.rs `apply_cell_fog_scaled` hands fog.rs `falloff` display = false for an
+  interior cell's fog, true for the weather's fog outdoors [documented: sky.rs]), and the
+  Physical aerial perspective LUT (physical_aerial.wesl `nvf_apply_physical_aerial`,
+  colour × transmittance + in-scatter). Under Physical lighting, which the split needs,
+  that LUT takes the game fog's place outdoors whenever it is made (physical_aerial.rs
+  `update_physical_aerial`: not indoors, an atmospheric fog, the LUT ready;
+  physical_aerial_hook.rs compiles its call in place of the game fog's) [hypothesis: read
+  from the code; the run below shows the stills, not which fog drew them], so the split's
+  skin is normally fogged exactly indoors and out. The fog blended in display values
+  (fog.rs `GAME_FOG`, outdoors where the LUT is not there) is concave in the colour. Where
+  the skin's post-scatter colour and specular light are the same across the kernel, the
+  blurred skin there comes out darker than the fog of the blurred colour, never brighter,
+  by the gap between them: fog share 0.3, fog display value 0.75, two taps at half weight
+  with whole colours 0.01 and 1 and no specular light give 0.460 against 0.513, about 10 %
+  darker in linear light, and a 2:1 step between the taps under 1 %. Where the
+  post-scatter colour (or the specular light) changes between taps the error takes either
+  sign: each tap carries (fogged whole − fogged specular) over its own post-scatter
+  colour, its diffuse share times the fog's slope from its specular light, steeper on
+  darker skin, and the pass multiplies the blur by the centre's colour, so a bright centre
+  tapping darker skin (a mole, the lips) comes out brighter: the same fog, diffuse share 1
+  and no specular light at both taps, post-scatter colour 0.6 at the centre tapping 0.2 at
+  half weight, give 0.674 against 0.579, about 16 % brighter, and the other way round
+  0.250 against 0.281, about 11 % darker. The desert haze and the display-value aerial
+  perspective blend in display values too and should behave alike [hypothesis: the
+  aerial's sun lobe not worked through]. The hairline shade still multiplies the finished
+  pixel, its fog included, as before. No smoke scenario covers the linear interior fog:
+  `physical-skin-fog-screen` and `physical-skin-fog` stand outdoors under a weather
+  FalloutNV.esm carries (DLC01PittWthrBasic01), used only for its thick near fog (23 % at
+  1,000 units; under the dust storm's 1 % their stills showed no difference [observed]),
+  by the code under the aerial perspective LUT [hypothesis]. Run on 2026-12-10 (RTX 5070
+  Ti, 1280x720) with Sunny turned to the camera, at 600 units, inside the blur's reach,
+  upstream main drew her face and arms darker than her fogged armour and this change draws
+  them fogged like the rest, up to 23 to 26 of 255 levels apart on the skin [observed].
+  Without the split (multisampling, `NVF_SSSS=0`, Subsurface scattering off) the
+  material's step is the one line it was and none of this compiles.
 - **Skin, revision of 2026-11-26** (experimental, the owner to tune by eye; the numbers
   are starting values from the owner's skin research notes, [hypothesis] unless the table
   says otherwise): the shadow is read on skin and hair to 30° past the terminator (the

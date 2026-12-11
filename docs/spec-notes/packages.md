@@ -598,6 +598,11 @@ normal package behavior"]:
     CMNY): it picks it up (the default activation); flora: it harvests it; furniture: it
     sits (or lies) on it; an actor, a container or anything else: it goes up to it (for a
     specific reference, within the target's distance);
+  - the player is looked for only by a package naming them (§10); one looking for NPCs or
+    "Actors: Any" (object types 14 / 28), or anything else, passes them over [hypothesis,
+    #7076: open. Whether the masters' four NPC and one Actors: Any Find packages mean the
+    player too is not recorded; an observer check settles it: run one with the player the
+    only living NPC in its search area and see whether the actor goes up to the player];
   - furniture another actor sits on, or is on its way to, is passed over, and the
     furniture it sets off to is kept for it, as for Use Item At (since 2026-11-08)
     [hypothesis, from an owner report: in Tale of Two Wastelands nobody looked to sit at
@@ -1256,7 +1261,12 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   actor within 1000 units [stand-in] with a line says PLAYERFIREWEAPON,
   PLAYERTHROWGRENADE or PLAYERLAYMINE, at most once per `fCommentOnPlayerActionsTimer`
   (60 s) for the area [hypothesis: the setting's meaning]. Walking actors react too. Log
-  `… comments on the player (<topic>, <d> units away)`.
+  `… comments on the player (<topic>, <d> units away)`. PLAYERINIRONSITES ("used when
+  the player has an actor in their iron sights" [documented: Topics Tab, spelled
+  PLAYERIRONSITES there]; 13 quests have lines for it [observed: FalloutNV.esm, #6981]):
+  when the player aims down a gun's sights and the crosshair's first reference at any
+  range is a new actor, that actor (not the nearest) says it if it is within 1000 units
+  and has a line, on the same timer [hypothesis: who speaks and the timer].
 - **Observe Combat Behavior** (the ObserveCombat topic: "actors in 'spectator' mode --
   watching a combat but not joining in" [documented: Misc Tab]): an actor within 1000
   units of the player and 1500 of a fighter (a resident in Combat, or the player while

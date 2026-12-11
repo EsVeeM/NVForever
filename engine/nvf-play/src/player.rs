@@ -23,6 +23,9 @@ pub mod safe;
 #[path = "player_control_event_tests.rs"]
 mod control_event_tests;
 
+#[cfg(test)]
+mod rate_feel_tests;
+
 use crate::bindings::{Bindings, Control, ControlInput};
 use crate::control::PlayerControl;
 use crate::phys::cells::Space;
@@ -2273,12 +2276,27 @@ pub fn sim_pitch(pitch: f32) -> f32 {
     -pitch
 }
 
+/// Whether [`sync_sim`] writes the character's pose into the simulation's player this frame:
+/// when it `changed` since the last write, or when the simulation no longer `held` it (a
+/// save put back replaced the simulation's world, #6805), except while a travel is under
+/// its loading screen (`travelling`, [`crate::loading::Loading::travelling`]). The game has
+/// then put the player at the far side of a door (or of a MoveTo), which the character
+/// reaches only when the `Travel` goes out; writing the old pose back put the player in the
+/// cell left until then, so the actors brought along through the door were checked against
+/// a player still indoors and nvforever's `residents.rs` `brought_onto_navmesh` left Boone
+/// in a wall [observed: smoke `follower-door-off-navmesh`, #7233].
+pub(crate) fn writes_sim_pose(changed: bool, held: bool, travelling: bool) -> bool {
+    changed || !(held || travelling)
+}
+
 /// The simulation's player reference stands where the character does, in the cell of the
 /// worldspace being played (`PhysState::worldspace`, which door travel changes) or the interior.
+/// Whether it writes this frame: [`writes_sim_pose`].
 fn sync_sim(
     phys: Res<PhysState>,
     player: Res<Player>,
     d: Res<PlayWorld>,
+    loading: Option<Res<crate::loading::Loading>>,
     mut sim: ResMut<SimState>,
     mut last: Local<Option<SimPose>>,
 ) {
@@ -2295,7 +2313,8 @@ fn sync_sim(
     // (`crate::script`'s `restore_save`) replaces the simulation's world, whose player then
     // stood where the save had it until the player moved (#6805).
     let held = sim.world.peek(FormId::PLAYER_REF).is_some_and(|s| s.pos == c.feet && s.cell == cell.map(FormId));
-    if *last == Some(now) && held {
+    let travelling = loading.is_some_and(|l| l.travelling());
+    if !writes_sim_pose(*last != Some(now), held, travelling) {
         return;
     }
     *last = Some(now);
@@ -2365,6 +2384,18 @@ mod tests {
     /// #6805: the fall-through rule waits for the game's placement, and a player found
     /// under the terrain at the world origin goes back where the game put them, not onto
     /// the origin's terrain.
+    /// #7233: the character's unchanged pose is not written back over the place the game
+    /// put the player at while a travel is under its screen; a save put back (#6805) and a
+    /// moved character still are.
+    #[test]
+    fn the_pose_is_not_written_back_over_a_travel_under_its_screen() {
+        assert!(!writes_sim_pose(false, true, false), "unchanged and held: nothing to write");
+        assert!(writes_sim_pose(false, false, false), "a save put back: written again (#6805)");
+        assert!(!writes_sim_pose(false, false, true), "a door's travel waiting: the game's place stays");
+        assert!(writes_sim_pose(true, false, true), "the character moved (the travel went out): written");
+        assert!(writes_sim_pose(true, true, false));
+    }
+
     #[test]
     fn the_fall_rule_waits_for_the_placement_and_never_keeps_the_origin() {
         // WastelandNV's cell (0, 0) as the reports found it: terrain z 7256, feet at z 2.

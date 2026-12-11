@@ -366,6 +366,10 @@ pub struct Host {
     call_stack: Vec<usize>,
     saved: BTreeMap<String, CodeModSaveState>,
     visual_start: usize,
+    /// Epochs a visual tick may run ([`VISUAL_EPOCHS`]); a test that checks something
+    /// other than time raises it, as the tests share one engine whose epoch every
+    /// parallel test's frame advances (#7120).
+    visual_epochs: u64,
     ticker: Option<TickerLease<'static>>,
     visual_host: Option<Arc<dyn VisualHost>>,
 }
@@ -507,6 +511,7 @@ impl Host {
             call_stack: Vec::new(),
             saved: BTreeMap::new(),
             visual_start: 0,
+            visual_epochs: VISUAL_EPOCHS,
             ticker: None,
             visual_host: None,
         })
@@ -1398,7 +1403,8 @@ impl Host {
             tier.set_time(self.time);
             let result = {
                 let _epoch = ticker.enter();
-                contain_host_panic(|| Ok(tier.call_visual(dt, VISUAL_EPOCHS)?))
+                let epochs = self.visual_epochs;
+                contain_host_panic(|| Ok(tier.call_visual(dt, epochs)?))
             };
             if let Err(e) = result {
                 tracing::error!("codemod[{}]: visual tier stopped: {e:?}", module.id);

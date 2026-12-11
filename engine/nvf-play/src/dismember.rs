@@ -59,6 +59,11 @@ pub struct Dismembered {
 pub struct Dismemberment {
     pub checks: Vec<Check>,
     rng: SplitMix,
+    /// The test aid `NVF_PLAY_TEST_DISMEMBER_ROLL` (a number from 0 to 1): every roll comes
+    /// out so, for checks about what follows a fate rather than its chance (#7165: which
+    /// part goes decides the kill camera's path, and the seeded rolls shift with the
+    /// timing of the hits before).
+    forced: Option<f32>,
     settings: Option<Settings>,
     /// Parts gone so far (for the run report).
     pub severed: u32,
@@ -67,7 +72,23 @@ pub struct Dismemberment {
 
 impl Default for Dismemberment {
     fn default() -> Dismemberment {
-        Dismemberment { checks: Vec::new(), rng: SplitMix(0xD15E), settings: None, severed: 0, exploded: 0 }
+        Dismemberment { checks: Vec::new(), rng: SplitMix(0xD15E), forced: forced_roll(std::env::var("NVF_PLAY_TEST_DISMEMBER_ROLL").ok().as_deref()), settings: None, severed: 0, exploded: 0 }
+    }
+}
+
+/// The roll the test aid `NVF_PLAY_TEST_DISMEMBER_ROLL` asks for: a number from 0 to 1,
+/// else none (and a warning for anything else set).
+fn forced_roll(v: Option<&str>) -> Option<f32> {
+    let v = v?.trim();
+    match v.parse::<f32>() {
+        Ok(r) if (0.0..=1.0).contains(&r) => {
+            info!("dismember: every roll is {r} (NVF_PLAY_TEST_DISMEMBER_ROLL)");
+            Some(r)
+        }
+        _ => {
+            warn!("dismember: NVF_PLAY_TEST_DISMEMBER_ROLL={v}: not a number from 0 to 1, rolls are rolled");
+            None
+        }
     }
 }
 
@@ -124,7 +145,7 @@ pub fn resolve(
                 let sole_part = data.parts.len() == 1;
                 let blow = Blow { on_hit: k.on_hit, corpse: k.corpse, crippled: k.crippled, overkill: k.overkill, max_health: k.max_health, bloody_mess, sole_part };
                 let (pe, ps) = dismember::chances(part, &blow, &settings);
-                let fate = dismember::decide(part, &blow, &settings, k.roll.unwrap_or_else(|| d.rng.next_f32()));
+                let fate = dismember::decide(part, &blow, &settings, k.roll.or(d.forced).unwrap_or_else(|| d.rng.next_f32()));
                 let absolute = if sole_part && !part.severable() && part.explodable() && part.location() == 0 && part.explodable_absolute() { ", sole Absolute torso" } else { "" };
                 (fate, format!("overkill {:.0} of limb share {:.0}, explode {pe:.0} %, sever {ps:.0} %{absolute}{}", k.overkill, dismember::limb_health(part, k.max_health), if bloody_mess { ", Bloody Mess" } else { "" }))
             }
@@ -204,6 +225,19 @@ mod tests {
     use crate::hitvol::PosedParts;
     use fnv_combat::data::{BodyPart, BodyPartData};
     use fnv_sim::{SimConfig, World as SimWorld};
+
+    /// The test aid `NVF_PLAY_TEST_DISMEMBER_ROLL` takes a number from 0 to 1, else rolls
+    /// are rolled (#7165).
+    #[test]
+    fn the_forced_dismember_roll_is_a_number_from_0_to_1() {
+        assert_eq!(forced_roll(Some("0.5")), Some(0.5));
+        assert_eq!(forced_roll(Some(" 0 ")), Some(0.0));
+        assert_eq!(forced_roll(Some("1")), Some(1.0));
+        for other in ["1.5", "-0.1", "sever", "", "NaN"] {
+            assert_eq!(forced_roll(Some(other)), None, "{other}");
+        }
+        assert_eq!(forced_roll(None), None);
+    }
 
     fn resolve_check(parts_list: Vec<BodyPart>, on_hit: OnHit, target: FormId) -> (Vec<Dismembered>, Vec<(i32, bool)>, u32, u32) {
         resolve_check_with_roll(parts_list, on_hit, target, None)

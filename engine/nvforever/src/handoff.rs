@@ -68,7 +68,8 @@
 //! a console line that loads would load again in every new run), except test aid
 //! `NVF_PLAY_TEST_HANDOFF_EXIT=1`: the new run ends once it has taken over and its world
 //! is in (the save put back) or its main menu is open, so a smoke run does not leave it
-//! running; and the aids that
+//! running; `NVF_PLAY_TEST_HANDOFF_HOLD=<s>`: once the old run has ended, the new run's main
+//! thread stops that long (a slow machine's load or one long frame); and the aids that
 //! only measure (`nvf_play::MEASURING_AIDS`), so a session played by hand logs its hitches
 //! after a load.
 //!
@@ -136,6 +137,12 @@ pub const GIVE_UP_MARGIN_SECS: f64 = 15.0;
 
 /// The one test aid the new run keeps (module notes).
 const EXIT_AID: &str = "NVF_PLAY_TEST_HANDOFF_EXIT";
+/// Test aid `NVF_PLAY_TEST_HANDOFF_HOLD=<seconds>`, kept for the new run like
+/// [`EXIT_AID`]: once the old run has ended, the new run's main thread stops this long
+/// (once), as a slow machine's load or one long frame would (#2407: loads of 20-37 s), so
+/// a check can see what waits on it (split screen's player 2, #7090). A run that is not a
+/// load's new run ignores it.
+const HOLD_AID: &str = "NVF_PLAY_TEST_HANDOFF_HOLD";
 
 /// How often the old run updates while it waits [engineering choice: often enough to see
 /// the new run's file soon, rarely enough to leave the computer to the new run].
@@ -259,6 +266,16 @@ impl Handoff {
         }
     }
 
+    /// The new run's process while this run waits for it to take over (split screen names
+    /// it to player 2's game, `crate::split`).
+    pub fn new_run(&self) -> Option<u32> {
+        match &self.0 {
+            #[cfg(not(target_os = "android"))]
+            Leaving::Waiting(s) => Some(s.child.id()),
+            _ => None,
+        }
+    }
+
     /// Whether what it is leaving for is a load (not the main menu).
     pub fn loading(&self) -> bool {
         matches!(&self.0, Leaving::Covered(Some(_), _) | Leaving::Asked(Some(_)))
@@ -344,7 +361,7 @@ pub fn new_run_args(keep: &[String], what: Option<&LoadRequest>, placement: Opti
 #[cfg(any(not(target_os = "android"), test))]
 fn remove_driving_aids(command: &mut std::process::Command, keys: impl IntoIterator<Item = std::ffi::OsString>) {
     for key in keys {
-        if key.to_str().is_some_and(|key| key == "NVF_PLAY_AIDS_FROM_SCRIPTS" || (nvf_play::drives_run(key) && key != EXIT_AID)) {
+        if key.to_str().is_some_and(|key| key == "NVF_PLAY_AIDS_FROM_SCRIPTS" || (nvf_play::drives_run(key) && key != EXIT_AID && key != HOLD_AID)) {
             command.env_remove(&key);
         }
     }
@@ -977,7 +994,19 @@ pub fn lower_cover(windows: Query<(&Window, &bevy::window::RawHandleWrapper), Wi
 
 /// The new run's save waits while [`Hidden`] says the old run has not ended
 /// (`ScriptState::held`; module notes, step 2).
-pub fn hold_restore(hidden: Option<Res<Hidden>>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
+pub fn hold_restore(hidden: Option<Res<Hidden>>, script: Option<ResMut<nvf_play::script::ScriptState>>, mut aid: Local<(bool, bool)>) {
+    // Test aid [`HOLD_AID`]: once, as the old run has ended (`Hidden` is there from the
+    // new run's first frame; `reveal` takes it away as soon as it is released).
+    let (seen, stalled) = &mut *aid;
+    *seen |= hidden.is_some();
+    if *seen && !*stalled && hidden.as_deref().is_none_or(|h| h.released) {
+        *stalled = true;
+        if let Some(secs) = std::env::var(HOLD_AID).ok().and_then(|v| v.parse::<f64>().ok()) {
+            info!("test aid {HOLD_AID}: the old run has ended; this run's main thread stops {secs} s");
+            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+            info!("test aid {HOLD_AID}: this run goes on");
+        }
+    }
     let held = hidden.is_some_and(|h| !h.released);
     if let Some(mut s) = script.filter(|s| s.held != held) {
         s.held = held;
