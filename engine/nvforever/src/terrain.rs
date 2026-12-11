@@ -323,6 +323,9 @@ pub struct TerrainLayers {
     /// diffuse's alpha (module notes, "Heights from
     /// a diffuse's alpha"); none while the switch is off ([`sync_alpha_heights`]).
     pub alpha_heights: u32,
+    /// Bit `k` (`0..6`) set when layer `k`'s normal map is a two-component format
+    /// (`Bc5RgUnorm` or `Rg8Unorm`), packed into `counts.y` at [`TWO_COMP_NORMAL_BITS_SHIFT`].
+    pub two_comp_normals: u32,
     #[texture(51)]
     pub diffuse0: Option<Handle<Image>>,
     #[texture(52)]
@@ -469,6 +472,9 @@ pub struct TerrainLayersUniform {
 /// Where the height-map bits start in `counts.y` ([`TerrainLayersUniform`]).
 pub const HEIGHT_BITS_SHIFT: u32 = 8;
 
+/// Where the per-layer two-component normal-map bits start in `counts.y` ([`TerrainLayersUniform`]).
+pub const TWO_COMP_NORMAL_BITS_SHIFT: u32 = 16;
+
 /// The most layers of the terrain parallax march's linear search, on a surface seen edge-on
 /// (one straight down), before the relief search ([`PARALLAX_RELIEF_STEPS`]) [design, #3322
 /// round 2: Bevy's default count. At 8, at the ground pack's depth 0.08 and a view 20 degrees
@@ -587,12 +593,13 @@ pub const FEATURE_PARALLAX: u32 = 4;
 impl From<&TerrainLayers> for TerrainLayersUniform {
     fn from(l: &TerrainLayers) -> Self {
         let normals = [&l.normal0, &l.normal1, &l.normal2, &l.normal3, &l.normal4, &l.normal5];
-        let bits = normals.iter().enumerate().filter(|(_, n)| n.is_some()).fold(0u32, |b, (i, _)| b | 1 << i);
+        let normal_bits = normals.iter().enumerate().filter(|(_, n)| n.is_some()).fold(0u32, |b, (i, _)| b | 1 << i);
         let most = if l.tile > 0.0 { FOLDED_LAYERS } else { FOLDED_LAYERS_WITH_UV };
         let key = TerrainLayersKey::from(l);
         let features = if l.height_blend { FEATURE_HEIGHT_BLEND } else { 0 } | if key.anti_tiling { FEATURE_ANTI_TILING } else { 0 } | if key.parallax { FEATURE_PARALLAX } else { 0 };
         let repeat = if nvf_assets::terrain_sampling::repeat_valid(l.texture_repeat) { l.texture_repeat } else { 0.0 };
-        let bits = bits | l.height_bits() << HEIGHT_BITS_SHIFT;
+        let two_comp = (l.two_comp_normals & normal_bits) << TWO_COMP_NORMAL_BITS_SHIFT;
+        let bits = normal_bits | l.height_bits() << HEIGHT_BITS_SHIFT | two_comp;
         let parallax = Vec4::new(l.parallax_scale(), PARALLAX_LAYERS, PARALLAX_FADE.0, PARALLAX_FADE.1);
         let d = l.layer_depths();
         TerrainLayersUniform {
@@ -1308,10 +1315,20 @@ impl TerrainCtx<'_, '_, '_> {
         let alphas: Vec<Option<HeightMap>> = layers.iter().take(FOLDED_LAYERS).map(|l| self.alpha_height(l)).collect();
         let base_alpha = tex.as_deref().and_then(|t| self.alpha_height(t));
         let mut textures = Vec::with_capacity(layers.len());
-        for l in layers {
+        let mut two_comp_normals = 0u32;
+        for (k, l) in layers.iter().enumerate() {
             let diffuse = self.image(l, true)?;
-            let normal = self.tm.cache.normals.get(l).cloned().and_then(|n| self.normal(&n));
-            textures.push((diffuse, normal));
+            let normal = self.tm.cache.normals.get(l).and_then(|path| {
+                let a = &mut *self.assets;
+                a.textures.normal_with_format(path, &a.data, &mut a.images, a.formats.as_deref())
+            });
+            if let Some((_, format, _)) = &normal {
+                use bevy::render::render_resource::TextureFormat;
+                if k < FOLDED_LAYERS && matches!(format, TextureFormat::Bc5RgUnorm | TextureFormat::Rg8Unorm) {
+                    two_comp_normals |= 1u32 << k;
+                }
+            }
+            textures.push((diffuse, normal.map(|(image, _, _)| image)));
         }
         let mut textures = textures.into_iter();
         let mut next = || textures.next().map_or((None, None), |(d, n)| (Some(d), n));
@@ -1346,7 +1363,7 @@ impl TerrainCtx<'_, '_, '_> {
         let texture_repeat = self.tm.settings.tile;
         let parallax = parallax_wanted(self.tm.graphics.as_deref());
         let extension = TerrainLayers {
-            count: layers.len() as u32, tile, height_blend, anti_tiling, texture_repeat, parallax, parallax_depths, base_depth, alpha_heights,
+            count: layers.len() as u32, tile, height_blend, anti_tiling, texture_repeat, parallax, parallax_depths, base_depth, alpha_heights, two_comp_normals,
             diffuse0, normal0, diffuse1, normal1, diffuse2, normal2, diffuse3, normal3, diffuse4, normal4, diffuse5, normal5, burn,
             height0, height1, height2, height3, height4, height5, height_base, ..default()
         };
@@ -4730,7 +4747,7 @@ mod tests {
             let folded = ctx.folded_material(Some("old.dds".into()), &layers, 256.0).unwrap();
             let material = ctx.assets.materials.get(&base).unwrap();
             let normal_h = material.base.normal_map_texture.as_ref().unwrap().clone();
-            bc5_fixture::normal(&ctx.assets.images, &normal_h, size);
+            bc5_fixture::normal(&ctx.assets.images, &normal_h, size, normal == "unsigned.dds");
             assert_ne!(normal_h, linear);
             assert!(material.base.flip_normal_map_y);
             assert_eq!(material.base.reflectance, 0.2);
@@ -4741,6 +4758,7 @@ mod tests {
             assert_eq!(material.base.normal_map_texture, Some(normal_h.clone()));
             let ext = &material.extension;
             assert_eq!(ext.count, FOLDED_LAYERS as u32);
+            assert_eq!(ext.two_comp_normals, if normal == "unsigned.dds" { 0b11_1111 } else { 0 });
             for slot in [&ext.normal0, &ext.normal1, &ext.normal2, &ext.normal3, &ext.normal4, &ext.normal5] {
                 assert_eq!(slot.as_ref(), Some(&normal_h));
             }
@@ -4785,12 +4803,23 @@ mod tests {
             let slots = [&ext.normal0, &ext.normal1, &ext.normal2, &ext.normal3, &ext.normal4, &ext.normal5];
             for (i, slot) in slots.into_iter().enumerate() {
                 if i < count {
-                    bc5_fixture::normal(&ctx.assets.images, slot.as_ref().unwrap(), if i % 3 == 1 { UVec2::new(3, 5) } else { UVec2::splat(4) });
+                    bc5_fixture::normal(&ctx.assets.images, slot.as_ref().unwrap(), if i % 3 == 1 { UVec2::new(3, 5) } else { UVec2::splat(4) }, i % 3 == 2);
                     if i >= 3 { assert_eq!(slot, slots[i - 3]); }
                 } else { assert!(slot.is_none()); }
             }
+            let expected = if count == FOLDED_LAYERS { 0b10_0100 } else { 0 };
+            assert_eq!(ext.two_comp_normals, expected);
+            assert_eq!(TerrainLayersUniform::from(ext).counts.y >> TWO_COMP_NORMAL_BITS_SHIFT, expected);
             assert_eq!(ctx.folded_material(None, &layers[..count], 256.0), Some(h));
         }
+        // The renderer removes RENDER_WORLD-only images from the main store.
+        // A newly assembled terrain material must read the stored source format.
+        let normal = ctx.normal("unsigned.dds").unwrap();
+        ctx.assets.images.remove(normal.id()).unwrap();
+        let new = ctx.folded_material(None, &layers[2..3], 256.0).unwrap();
+        let ext = &ctx.tm.folded.get(&new).unwrap().extension;
+        assert_eq!(ext.normal0, Some(normal));
+        assert_eq!(ext.two_comp_normals, 1);
     }
 
     /// The LTEX a cell's read-ahead decodes are those its quadrants draw: per

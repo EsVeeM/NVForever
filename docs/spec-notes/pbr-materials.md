@@ -861,6 +861,21 @@ reflection); computed on the CPU from what the renderer already lights the room 
   the sun.
 - **Falls back** to stage 1's interior content exactly when no lamp reaches the box and the
   box is the default one.
+- **A probe for each room near the eye** [design, #6108]. With the camera's cube alone, every
+  authored surface reflected the room the eye stood in: looking from Hidden Valley's small,
+  lamp-lit corridor (room marker 000E3498) through the door into McNamara's large command
+  room (000E3499), the command room's metal floor and pillars showed the corridor's bright
+  box, and one step in they showed the command room's own dimmer one [observed 2026-12-11,
+  a local metallic set on the war room's textures; the player report of #6108]. In an
+  interior with room markers, the 8 room boxes nearest the eye (0 for a box holding it,
+  within 4096 units; Bevy's reflection probes per view) each get a light probe whose cube
+  is that room's analytic room: its own box, the lamps reaching it, seen from the eye moved
+  into the box (the nearest point of it from outside, the eye itself inside), so a room's
+  reflection does not jump when the eye crosses into it. A fragment inside a probe's box
+  reads that probe's cube, any other the camera's. Same refill steps, worker fills and fades
+  as the camera's cube; chosen by distance, not by view, so turning around makes none.
+  Not under Physical lighting, where the camera's cube is paired with the sky's diffuse cube
+  (`engine/nvforever/src/reflection_sky/room_probes.rs`).
 - **When it is written.** With a room or ground lamps, besides stage 1's steps: the eye moved
   64 units from the last fill, a box moved 32, another set of lamps, a lamp's colour past
   1/128 or its place or radius past 8. Indoors against outdoors, another interior cell,

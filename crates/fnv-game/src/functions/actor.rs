@@ -1440,6 +1440,15 @@ pub fn mine_spares(g: &Game, owner: Option<FormId>, actor: FormId) -> bool {
     theirs.contains(&owner) || theirs.iter().any(|&f| matches!(reaction(g, owner, f), 2 | 3))
 }
 
+/// Whether `actor`, within an armed floor mine's trigger radius, can set it off: alive,
+/// not a creature flagged "Flies" ([`Game::flies`]: "floor projectiles like mines do not
+/// get triggered" [documented: GECK wiki Animation Tab], #7360), and not spared by the
+/// mine's `owner` ([`mine_spares`]). Light Step's entry point is applied after this, by
+/// the engine.
+pub fn sets_off_mine(g: &Game, owner: Option<FormId>, actor: FormId) -> bool {
+    !g.is_dead(actor) && !g.flies(actor) && !mine_spares(g, owner, actor)
+}
+
 /// `actor.GetFactionRelation other` ([`faction_relation`]).
 pub fn get_faction_relation(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;

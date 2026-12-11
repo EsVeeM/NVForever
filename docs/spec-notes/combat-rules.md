@@ -1260,6 +1260,10 @@ the player puts down. Code: `fnv_combat::mine` (rules), `nvf_play::mines` (in pl
   player's own mines never go off for the player. They spare the player's teammates too,
   which is a hypothesis: they are the player's side. `iProjectileMineShooterCanTrigger` is
   1 in the data, which the owner's rule overrides; what the setting does is open.
+  A creature flagged "Flies" never sets one off [documented: GECK wiki Animation Tab,
+  "floor projectiles like mines do not get triggered"]: cazadors, bloatflies, eyebots and
+  Mister Gutsies, ED-E among them, the flag read through a leveled list's pick or a "Use
+  Model/Animation" template (`Game::flies`; `functions::sets_off_mine`, #7360).
 - **Fuse** [owner 2026-10-19: the player's Explosives skill sets how long you have, about
   3 s nominal]: the PROJ timer × (0.35 + 0.65 × the Explosives of whoever set it off ÷
   100), never below `fMinesDelayMin` [design, #1659]. For the frag mine (timer 3) that is

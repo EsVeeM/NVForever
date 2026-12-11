@@ -32,6 +32,12 @@
 //! `test aid: not ready after 60 s; the aids go on (missing: …)` and starts them anyway.
 //! `--run-seconds` is lengthened by the wait.
 //!
+//! With `NVF_PLAY_TEST_WAIT_CROSSING=1` as well, the same aids' clock stands still while a
+//! seamless door's crossing moves the player, a held black included, and goes on from
+//! there after it ([`wait_crossings`]): a scenario's next E then comes once the first
+//! crossing into a place never drawn is over, however long its pipelines take on the
+//! machine (#7325). `--run-seconds` is lengthened by the crossings too.
+//!
 //! - `NVF_PLAY_TEST_START_SETTINGS=<key>[,…]`: switch these rows of the settings page on at
 //!   the start, once the INI is read, as a click on each row would (`settings: <key> on`);
 //!   a row on already stays on.
@@ -807,6 +813,28 @@ pub(crate) fn wait_ready(
     }
 }
 
+/// `NVF_PLAY_TEST_WAIT_CROSSING=1`: the world aids' clock stands still while a seamless
+/// door's crossing moves the player (`crate::pause::WorldAidClock::crossing`), so a step
+/// due during a held black comes once it is over; logs `test aid: the world aids' clock
+/// stood still <s> s for a seamless crossing` as each crossing ends [design, #7325]. It
+/// reads the aids' clock from its parts, as [`wait_ready`] does.
+pub(crate) fn wait_crossings(
+    (time, play_clock): (Res<Time>, Res<crate::pause::PlayClock>),
+    staged: Option<Res<crate::seamless::Staged>>,
+    clock: Option<ResMut<crate::pause::WorldAidClock>>,
+) {
+    let Some(mut clock) = clock.filter(|c| c.waits_crossings()) else { return };
+    let now = time.elapsed_secs() + play_clock.stopped_secs();
+    let under_way = staged.as_deref().is_some_and(|s| s.crossing());
+    // Nothing to write between crossings.
+    if !under_way && !clock.crossing_under_way() {
+        return;
+    }
+    if let Some(stood) = clock.crossing(under_way, now) {
+        info!("test aid: the world aids' clock stood still {stood:.2} s for a seamless crossing (NVF_PLAY_TEST_WAIT_CROSSING)");
+    }
+}
+
 /// Scheduled actions.
 #[derive(Resource, Default)]
 struct Aids {
@@ -839,6 +867,10 @@ pub(crate) fn setup(app: &mut App) {
     if crate::pause::WorldAidClock::from_env().waits_ready() {
         app.add_systems(Startup, || info!("test aid: NVF_PLAY_TEST_WAIT_READY: the aids wait until the game is fully loaded, then count from 0"))
             .add_systems(Update, wait_ready.in_set(PlaySet::Input).before(crate::control::read_controls));
+    }
+    if crate::pause::WorldAidClock::from_env().waits_crossings() {
+        app.add_systems(Startup, || info!("test aid: NVF_PLAY_TEST_WAIT_CROSSING: the world aids' clock stands still while a seamless crossing is under way"))
+            .add_systems(Update, wait_crossings.in_set(PlaySet::Input).before(crate::control::read_controls));
     }
     activation_sweep::setup(app);
     // The test aid and the debug switch of the same name do the same; only the test aid

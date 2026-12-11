@@ -410,7 +410,10 @@ impl Game<'_> {
 
     /// A flee check of `actor` with this fight's confidence `modifier` (module notes;
     /// `crate::combat_style::flees` applies the modifier). Frenzied actors (Aggression 3,
-    /// docs/spec-notes/factions.md §4) never flee [documented: "Frenzied enemies will not flee"].
+    /// docs/spec-notes/factions.md §4) never flee on the threat ratios [documented:
+    /// "Frenzied enemies will not flee"], but a Cowardly one (rating 0 or less) still does
+    /// [observed: #7033, a Frenzied, Cowardly NPC hurt to 20 % ran from 400 to 2,315
+    /// units in procedure 16 (Flee) within 1 s; Frenzied with Confidence 1 to 4 fought on].
     pub fn flee_check(&mut self, actor: FormId, modifier: f64) -> FleeCheck {
         let base = actor_value(self, actor, crate::actor_values::CONFIDENCE).unwrap_or(2.0).round() as i64;
         let rating = (base + self.awareness.tactics.boosts.get(&actor).copied().unwrap_or(0) as i64).min(4);
@@ -421,11 +424,11 @@ impl Game<'_> {
         let by_group = group_ratio.is_some_and(|r| flees(r, threshold, modifier));
         let by_self = !by_group && survival && personal_ratio.is_some_and(|r| flees(r, threshold, modifier));
         // Cowardly, its confidence not raised in this fight: it flees whatever the ratios
-        // (`Game::always_flees`).
+        // (`Game::always_flees`), frenzied or not (#7033).
         let coward = rating <= 0;
         // A child always flees, frenzied or not (`Game::never_fights`).
         let child = self.never_fights(actor);
-        FleeCheck { group_ratio, personal_ratio, threshold, rating, flees: child || (!frenzied && (coward || by_group || by_self)), personal: by_self }
+        FleeCheck { group_ratio, personal_ratio, threshold, rating, flees: child || coward || (!frenzied && (by_group || by_self)), personal: by_self }
     }
 
     /// Whether `actor` flees from every fight from its start, hurt or not: its confidence
@@ -433,7 +436,9 @@ impl Game<'_> {
     /// frenzied [documented: GECK wiki Confidence, "Cowardly … I will always flee from
     /// combat"; hypothesis: from the start, not only once hurt and checked as other
     /// ratings are; a foe with no damage made the ratio infinite, so the Silver Rush
-    /// customer given StartCombat swung at the player instead, #2520].
+    /// customer given StartCombat swung at the player instead, #2520]. A frenzied coward
+    /// is left out here: it is only measured hurt (#7033, where its flee check sends it
+    /// off, [`Game::flee_check`]); whether an unhurt one flees at once is open.
     pub fn always_flees(&mut self, actor: FormId) -> bool {
         let base = actor_value(self, actor, crate::actor_values::CONFIDENCE).unwrap_or(2.0).round() as i64;
         let rating = base + self.awareness.tactics.boosts.get(&actor).copied().unwrap_or(0) as i64;

@@ -4585,16 +4585,17 @@ order = [[
 
 [[scenario]]
 name = "force-greet-door"
-source = "owner's playtest list 7 items 41/42: a force greet needs a clear line to the player (Game::greet_sight; actor-behaviour.md §5.6)"
-note = "REPCON basement: the player stands 586 units north of Davison (activate distance 600), behind his closed door (DavisonDoor 000BAE24, 500 units north of him); at 20 s the player opens it. Harland (activate distance 1200) is 2,400 units off"
+source = "owner's playtest list 7 items 41/42: Davison does not greet through his closed door (Game::greet_sight; actor-behaviour.md §5.6). Since #7293 his package (trigger location DavisonDialogTriggerREF, Do Not Control Target Movement off) waits for the player to step into the box inside his door, and nothing walks the player there"
+note = "REPCON basement: the player stands 586 units north of Davison (activate distance 600), behind his closed door (DavisonDoor 000BAE24, 500 units north of him; his trigger box runs from y -3068 to -2360, just inside it); at 20 s the player opens it and at 23 s the console moves the player 200 units south into the box (y -2450), as a player walking in would be. Harland (activate distance 1200) is 2,400 units off"
 areas = ["ai", "dialogue-packages"]
 paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-ai/src/goal.rs", "crates/fnv-game/src/detection.rs", "engine/nvforever/src/detection.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "20:activate:0x000BAE24" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "20:activate:0x000BAE24", NVF_PLAY_TEST_CONSOLE = "23:player.setpos y -2450;23.3:close" }
 args = ["--cell", "RocketLabBasement", "--play", "--pos=464,-2250,8260", "--heading", "180", "--npc-packages", "DavisonREF,HarlandREF", "--no-voice"]
 run_seconds = 45
 order = [[
-  { re = 'DavisonREF: waits to talk to .* with something solid between', label = "Davison waits behind his closed door" },
-  { re = 'dialogue: conversation with DavisonREF started', label = "he greets once the door is open" },
+  { re = 'DavisonREF: waits for the player to step into its trigger location', label = "Davison waits behind his closed door" },
+  { re = '0x000BAE24 activated by 0x00000014: .*"open":true', label = "the player opens the door" },
+  { re = 'dialogue: conversation with DavisonREF started', label = "he greets once the player steps in" },
 ]]
 
 [[scenario]]
@@ -4626,16 +4627,16 @@ expect = [
 
 [[scenario]]
 name = "hv-ramos-escort"
-source = "issue #2453: Paladin Ramos's Dialogue package (HVRamosEntryDialogPackage: wait at RamosWaitingMarker, trigger location the box HVRamosTargetDialogTriggerREF, the player within 300, Do Not Control Target Movement off) walks the player into the box before he greets (fnv_ai lead_player, nvf-play dialogue_lead_walks; GECK wiki Dialogue Package), so the box's OnTrigger block (SCPT 0015E57A) can end the escort his line 000A3CE0 starts: controls back, the player moved to NolanXMarkerRef in HiddenValley02 (docs/spec-notes/packages.md section 3)"
-note = "Hidden Valley bunker L1 from the new-game state: the console makes the Brotherhood and the player neutral (SetEnemy 0001D3FE 0001B2A4 1 1, as the bunker's entry trigger SCPT 000E27E0 and the line 000A3CE0 do) and sets VDialogueHiddenValley's HowPlayerEntered to 5 (sneaked in), which Ramos's greeting 000E4B65 needs. The player starts on the stairs 28 units outside the box and within 300 of the marker, where Ramos greeted before the fix and the escort never ended; the talk aid answers 'I'll speak to your Elder'"
+source = "issue #2453: Paladin Ramos's Dialogue package (HVRamosEntryDialogPackage: wait at RamosWaitingMarker, trigger location the box HVRamosTargetDialogTriggerREF, the player within 300, Do Not Control Target Movement off) waits for the player to step into the box before he greets; the player is never walked (owner decision 2026-12-10, #7293; GECK wiki Dialogue Package: the trigger location is where the target must be), so the box's OnTrigger block (SCPT 0015E57A) can end the escort his line 000A3CE0 starts: controls back, the player moved to NolanXMarkerRef in HiddenValley02 (docs/spec-notes/packages.md section 3)"
+note = "Hidden Valley bunker L1 from the new-game state: the console makes the Brotherhood and the player neutral (SetEnemy 0001D3FE 0001B2A4 1 1, as the bunker's entry trigger SCPT 000E27E0 and the line 000A3CE0 do) and sets VDialogueHiddenValley's HowPlayerEntered to 5 (sneaked in), which Ramos's greeting 000E4B65 needs. The player starts on the stairs 28 units outside the box and within 300 of the marker, where Ramos greeted before #2453's fix and the escort never ended: he must wait there. At 6 s the console moves the player 90 units down the stairs into the box (y -5470; the box runs from y -6132 to -5408), as a player walking in would be; the talk aid answers 'I'll speak to your Elder'"
 areas = ["ai", "dialogue-packages"]
 paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-ai/src/goal.rs", "engine/nvf-play/src/player.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "0.2:setenemy 0001D3FE 0001B2A4 1 1;set 000E327C.howplayerentered to 5;0.7:close", NVF_PLAY_TEST_TALK = "1:*=HVRamosExplainSneakedIn" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "0.2:setenemy 0001D3FE 0001B2A4 1 1;set 000E327C.howplayerentered to 5;0.7:close;6:player.setpos y -5470;6.3:close", NVF_PLAY_TEST_TALK = "1:*=HVRamosExplainSneakedIn" }
 args = ["--cell", "HiddenValley01", "--play", "--pos=5022,-5380,15100", "--npc-packages", "000E2807", "--no-voice"]
 run_seconds = 50
 order = [[
-  { re = 'dialogue lead: the player walks to \(\d+, -5\d\d\d, \d+\) for 0x000E2807', label = "Ramos's package walks the player into the box" },
-  { re = 'dialogue: conversation with RamosREF started \(topic GREETING\)', label = "he greets the player there" },
+  { re = '(RamosREF|000E2807): waits for the player to step into its trigger location \(HVRamosEntryDialogPackage\)', label = "Ramos waits while the player stands outside the box" },
+  { re = 'dialogue: conversation with RamosREF started \(topic GREETING\)', label = "he greets the player once they step in" },
   { re = 'dialogue: choice \d+ made: .*\[HVRamosExplainSneakedIn\]', label = "the player agrees to see the Elder" },
   { re = 'player controls: .*disabled by scripts', label = "his line takes the controls" },
   { re = 'player controls: all enabled', label = "the box's OnTrigger block gives them back" },
@@ -4643,6 +4644,7 @@ order = [[
 expect = [
   { re = 'travel to interior 000D7505', label = "the player is moved to HiddenValley02" },
 ]
+forbid = [{ re = 'dialogue lead|walks the player into its trigger location', label = "the player is never walked" }]
 
 [[scenario]]
 name = "hv-virus-purge-timer"
@@ -12745,10 +12747,10 @@ forbid = [
 [[scenario]]
 name = "seamless-door-companion"
 source = "#5771 (docs/design/seamless-doors.md §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, a companion (a teammate: Craig Boone hired by his recruit line) comes through a seamless door with the player at once, put beside the player, after a held crossing and after a cut alike, as through a load door's loading screen (follower-boone): drawn there by one body, none left behind"
-note = "follower-boone's NovacBoonesRoom (0x000CAE83) with the row on from the start: Boone's recruit line INFO 0x0015F30D at 1 s hires him (its result script: SetPlayerTeammate, his Follow package). The face aid puts the player in front of his room's door 0x000CED40 at 4 s and E is pressed at 5 s (Novac never drawn in the run: a held crossing); in front of the room's outside door 0x000CAFA5 at 10 s, E at 11 s (the room drawn before: a cut); in front of 0x000CED40 at 16 s, E at 17 s (Novac drawn by now: a cut). The body watch counts Boone's bodies (CraigBooneREF 0x00096BCE) under each place's root, with the nearest one's distance from the player"
+note = "follower-boone's NovacBoonesRoom (0x000CAE83) with the row on from the start: Boone's recruit line INFO 0x0015F30D at 1 s hires him (its result script: SetPlayerTeammate, his Follow package). The face aid puts the player in front of his room's door 0x000CED40 at 4 s and E is pressed at 5 s (Novac never drawn in the run: a held crossing); in front of the room's outside door 0x000CAFA5 at 10 s, E at 11 s (the room drawn before: a cut); in front of 0x000CED40 at 16 s, E at 17 s (Novac drawn by now: a cut). The aids' clock stands still through each crossing (NVF_PLAY_TEST_WAIT_CROSSING, #7325): the held black waits for Novac's pipelines, 2.6-4.7 s with the compile pool's 8 threads and longer with fewer, and E pressed under it is ignored, so the later steps count from its end. The body watch counts Boone's bodies (CraigBooneREF 0x00096BCE) under each place's root, with the nearest one's distance from the player"
 areas = ["followers", "activation", "loading"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "crates/fnv-game/src/followers.rs", "crates/fnv-game/src/game.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/nav.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "00096BCE", NVF_PLAY_TEST_SCRIPT = "1:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_FACE = "4:000CED40,10:000CAFA5,16:000CED40", NVF_PLAY_TEST_ACTIVATE = "5,11,17" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_WAIT_CROSSING = "1", NVF_PLAY_TEST_BODY_WATCH = "00096BCE", NVF_PLAY_TEST_SCRIPT = "1:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_FACE = "4:000CED40,10:000CAFA5,16:000CED40", NVF_PLAY_TEST_ACTIVATE = "5,11,17" }
 args = ["--cell", "NovacBoonesRoom", "--play", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 22
 expect = [
@@ -12758,6 +12760,7 @@ expect = [
   { re = 'seamless: crossed 0x000CAFA5 into .* \(Cut, ', label = "back into his room, drawn before: a cut (companion)" },
   { re = 'seamless: crossed 0x000CED40 into .* \(Cut, ', label = "out into Novac again: a cut (companion)" },
   { re = 'CraigBooneREF: put at .* with the player \(teammate\)', count = 3, label = "brought along at each crossing, as through a loading screen's door (companion)" },
+  { re = 'test aid: the world aids. clock stood still [\d.]+ s for a seamless crossing', count = 3, label = "the later steps wait for each crossing to end (companion)" },
   { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (companion)" },
 ]
 order = [[
@@ -13028,10 +13031,10 @@ forbid = [
 [[scenario]]
 name = "seamless-door-doc"
 source = "#5771 (docs/design/seamless-doors.md §5; the playtest of #6118, item 3): a door a script activates into the place staged and ready crosses as by hand, with no travel: Doc Mitchell's front door, the first door of every new game, whose script activates it, holds black the first time out (Goodsprings never drawn in the run) and cuts later, never travelling behind black nor reloading the staged exterior"
-note = "Doc Mitchell's house (GSDocMitchellHouse), the row on from the start. The face aid puts the player in front of the front door 0x00103E61 at 0.2 s, E at 3.5 s, once Goodsprings is loaded ahead (a held black: never drawn); in front of the door outside 0x00103E69 at 7 s, E at 8 s (the house drawn: a cut); in front of the front door again at 10.5 s, E at 11.5 s (Goodsprings drawn now: a cut). Its script sets a quest variable and activates the door [observed: fnvtool script decompile of GSDocMitchellDoor's script 0x00107231]. Before the fix the door travelled behind black for 1.2-1.3 s and the staged exterior was released"
+note = "Doc Mitchell's house (GSDocMitchellHouse), the row on from the start. The face aid puts the player in front of the front door 0x00103E61 at 0.2 s, E at 3.5 s, once Goodsprings is loaded ahead (a held black: never drawn); in front of the door outside 0x00103E69 at 7 s, E at 8 s (the house drawn: a cut); in front of the front door again at 10.5 s, E at 11.5 s (Goodsprings drawn now: a cut). The aids' clock stands still through each crossing (NVF_PLAY_TEST_WAIT_CROSSING, #7325): the held black waits for Goodsprings' pipelines, 2.3-4.0 s with the compile pool's 8 threads and 9-12 s with its 2, and E pressed under it is ignored, so the later steps count from its end. Its script sets a quest variable and activates the door [observed: fnvtool script decompile of GSDocMitchellDoor's script 0x00107231]. Before the fix the door travelled behind black for 1.2-1.3 s and the staged exterior was released"
 areas = ["activation", "scripts"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/loading.rs", "crates/fnv-game/src/game.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:00103E61,7:00103E69,10.5:00103E61", NVF_PLAY_TEST_ACTIVATE = "3.5,8,11.5" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_WAIT_CROSSING = "1", NVF_PLAY_TEST_FACE = "0.2:00103E61,7:00103E69,10.5:00103E61", NVF_PLAY_TEST_ACTIVATE = "3.5,8,11.5" }
 args = ["--play", "--cell", "GSDocMitchellHouse", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 14
 expect = [
@@ -13040,6 +13043,7 @@ expect = [
   { re = 'seamless: door 0x00103E69(?: cuts to |, activated by a script, crosses into .* \(Cut, )', label = "back in: a cut (doc)" },
   { re = 'seamless: door 0x00103E61, activated by a script, crosses into .* \(Cut, staged, ready and drawn before\)', label = "out again through the scripted door: a cut (doc)" },
   { re = 'seamless: crossed 0x00103E61 into .* \(Cut, ', label = "the cut goes through (doc)" },
+  { re = 'test aid: the world aids. clock stood still [\d.]+ s for a seamless crossing', count = 3, label = "the later steps wait for each crossing to end (doc)" },
 ]
 forbid = [
   { re = 'seamless: door 0x00103E61, activated by a script, travels behind black', label = "the front door travels behind black (doc)" },
@@ -16486,6 +16490,23 @@ expect = [
 ]
 
 [[scenario]]
+name = "coop-voice-settings"
+source = "#5224: co-op proximity voice chat's settings rows (Gameplay, Co-op): off until chosen, then the Co-op switch, Voice chat, Talk mode, Mic volume are taken from the page and stored; with no co-op game running the microphone is never opened"
+areas = ["settings", "coop"]
+paths = ["engine/nvf-play/src/coop_voice/settings.rs", "engine/nvf-play/src/coop_voice/mod.rs", "crates/nvf-settings-layout/src/lib.rs", "engine/nvf-play/src/settings.rs"]
+env = { NVFOREVER_HOME = "coop-voice-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:22", NVF_PLAY_TEST_SETTINGS = "11:page,12:coop,13:coop-voice,14:coop-voice-mode=Open Mic,15:coop-voice-mic=0.8,17:coop-voice-input,18:layout" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-68375,4800,8700"]
+run_seconds = 24
+expect = [
+  { text = "settings: coop on", label = "the Co-op switch is on, which the voice rows need" },
+  { text = "co-op voice: on", label = "Voice chat is turned on from its row (it starts off)" },
+  { text = "co-op voice: talk mode Open Mic", label = "Talk mode takes Open Mic" },
+  { text = "settings layout: coop-voice-mic -> Gameplay > Co-op", label = "every row stands in Gameplay, Co-op" },
+]
+order = [["settings: coop on", "co-op voice: on", "co-op voice: talk mode Open Mic"]]
+forbid = [{ text = "co-op voice: microphone", label = "no co-op game is running, so the microphone is never opened" }]
+
+[[scenario]]
 name = "settings-switch-write"
 source = "#1382: the first half of the command line against NVForever.ini (settings-switch-wins starts in the same home): a run given --fps turns the settings page's Frame rate counter off, which is stored"
 areas = ["settings"]
@@ -16826,7 +16847,7 @@ name = "settings-note-budget"
 source = "#2377: every settings note within the budget (200 characters, no command-line switch) once every row is registered, and two lines at the page's width in a 16:9 view once the pause menu's fonts are loaded; the rows' labels and values laid out at that width, a row whose text had to be cut logged"
 note = "`cut to fit` is reported, not failed: a row cut there is drawn with \"...\" and logs `settings: text of `<key>` cut to fit: ...`. The two-line notes fit the default font again after 24 were shortened (#4612), so the marks of 2026-11-16 were dropped."
 areas = ["settings"]
-paths = ["engine/nvf-play/src/settings.rs", "engine/nvf-play/src/pause.rs", "engine/nvforever/src/settings.rs", "engine/nvforever/src/quality.rs", "lang/"]
+paths = ["engine/nvf-play/src/settings.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/tweaks.rs", "engine/nvforever/src/settings.rs", "engine/nvforever/src/quality.rs", "lang/"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:14", NVF_PLAY_TEST_SETTINGS = "11:page,12:tab:Graphics" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 15
@@ -40456,6 +40477,29 @@ forbid = [
 ]
 
 [[scenario]]
+name = "twilight-world-drawn-cold-cache"
+source = "[observed + design, #7331] engine/nvforever/src/world.rs (loading_gate, pipeline_progress) and engine/nvf-play/src/loading.rs (PIPELINE_CAP_SECS, pipelines_progressed): with Physical lighting and Volumetric light on a cold driver cache (NVF_PLAY_TEST_SPIRV_SALT=run, a new salt each run: the first launch after an install, a driver update or a new build) a Goodsprings start compiles for about 40 s on a busy machine (here made slow on any machine with 2 compile threads, NVF_PIPELINE_THREADS=2: before the fix the cap came down on 2 of 2 such runs, one of them 93 % one colour at level 136); the start's screen took a 15 s cap from when pipelines alone were left and came down with about 100 of them still compiling, the world's opaque ones among them, so outside Goodsprings at 05:50 the view was the clear colour (the physical horizon colour, pale pink at dawn and dusk) wherever the world was not drawn yet, for up to 20 s. The cap now counts from the pipelines' last progress, on every platform, so the screen stays while they compile: no 'pipelines not ready' warning, and frames 0.5-6 s after the screen are not mostly one bright colour (NVF_PLAY_TEST_SHOT_FLATNESS; the drawn view's commonest colour at this place and hour is dark, level 16-24 of 255, the undrawn view's is the clear colour, level 144-160)"
+areas = ["renderer", "loading", "graphics"]
+paths = ["engine/nvforever/src/world.rs", "engine/nvf-play/src/loading.rs", "engine/nvforever/src/pipeline_gate.rs", "engine/nvforever/src/pipeline_prewarm.rs", "engine/nvforever/src/medium_air*", "engine/vendor/bevy_render/src/render_resource/pipeline_cache.rs", "engine/vendor/wgpu-hal/src/vulkan/mod.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SPIRV_SALT = "run", NVF_PIPELINE_THREADS = "2", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "0.5:twilight_cold_05.png,2:twilight_cold_2.png,4:twilight_cold_4.png,6:twilight_cold_6.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67758,2867,8900", "--hour", "5.83", "--weather", "NVWastelandClear", "--size", "1280x720", "--graphics-only", "physical-pbr,volumetric-light"]
+run_seconds = 8
+timeout = 400
+expect = [
+  { re = 'sky: 05:\d\d  climate NVDefaultClimate  weather NVWastelandClear ', label = "05:50, the Mojave's climate, clear weather" },
+  { text = "volumetric medium: light in the air wanted (the Volumetric light row)", label = "the row asks for the light" },
+  { re = 'loading screen down after \d+\.\d+ s \(the start', label = "the start's screen came down" },
+  { re = 'test aid: twilight_cold_05\.png: \d+ % of the view is one colour', label = "the frame half a second after the screen is judged" },
+  { re = 'test aid: twilight_cold_6\.png: \d+ % of the view is one colour', label = "the frame 6 s after the screen is judged" },
+]
+forbid = [
+  { text = "loading screen: pipelines not ready after", label = "the start's screen came down with pipelines still compiling" },
+  { re = 'test aid: twilight_cold_\d+\.png: \d+ % of the view is one colour \(level (1[2-9]\d|2\d\d) of 255\)', label = "a frame whose commonest colour is bright: the clear colour where the world is not drawn" },
+  { text = "Caught rendering error", label = "a rendering (validation) error on the cold start" },
+  { text = "panicked", label = "a panic on the cold start" },
+]
+
+[[scenario]]
 name = "volumetric-light-off"
 source = "[design, #3032 stage 3] docs/design/volumetric-medium.md (The near grid and the light in the air: off means off), engine/nvforever/src/medium_air_demand.rs, medium_air_grid.rs and medium_air_light.rs: the volumetric-light run without its row (the light off, as by default): no line of the light is logged and none of its pipelines is asked for, while the Terrain shadows and Cloud shadows rows it shares the frame with stay on, without a shader, pipeline or rendering error"
 areas = ["renderer", "graphics", "weather"]
@@ -42838,6 +42882,27 @@ expect = [
   { re = 'test aid: dm_weather_mojave_\w+\.png: levels top \((?P<n>[\d.]+),', range = [50, 255], all = true, label = "a red sky in both views" },
   { re = 'test aid: dm_weather_mojave_\w+\.png: levels top \((?P<n>[\d.]+),', above = 'test aid: dm_weather_mojave_\w+\.png: levels top \([\d.]+, (?P<n>[\d.]+),', label = "the sky's red above its green" },
   { re = 'test aid: dm_weather_mojave_\w+\.png: levels .*ground \((?P<n>[\d.]+),', range = [6, 255], all = true, label = "the ground is drawn, not black (the report's picture); how bright waits on the observer check" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "hidden-valley-command-room-light"
+source = "issue #6108 (player report): McNamara's command room in the Hidden Valley bunker (room 000E3499) was lit seen from the corridor (room 000E3498) and went dark once the camera stepped in. With an authored set on the war room's metal, every authored surface reflected the camera's one cube, the analytic room of the room the eye was in: from the corridor its small lit box, from inside the large dim one. Each room near the eye now has a reflection probe of its own box and lamps (engine/nvforever/src/reflection_sky/room_probes.rs)"
+note = "HiddenValley02 0x000D7505 at 12:00, the command door 000AD632 opened by the console: the camera stands in the corridor 34 units short of the portal 000E34B0 (2336, -2144) looking south into the command room, 36 units past it with the same view, and back. NVF_PLAY_TEST_PBR_MOUNT_PACK mounts generated authored sets (no game shape uses them) so the reflection cube and the probes are made; the pictures change only with a pack on the war room's textures (2026-12-11, a local metallic set on EnclaveBase01-04Quad and EnclaveWalkways01 by --mod-layer: the lower middle of the frame, mean green 39.4 before the step and 45.4 after on main, 41.3 and 41.2 with the room probes). Frames in target/smoke"
+areas = ["renderer"]
+paths = ["engine/nvforever/src/rooms.rs", "engine/nvforever/src/reflection_sky.rs", "engine/nvforever/src/reflection_sky/**", "engine/nvf-assets/src/reflection_cube.rs", "engine/nvf-assets/src/reflection_room.rs"]
+env = { NVF_PLAY_TEST_PBR_MOUNT_PACK = "1", NVFOREVER_HOME = "hv-probes-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_CONSOLE = "5:000AD632.setopenstate 1;5.3:close", NVF_PLAY_TEST_LOOK = "7.1:180:-8,10.1:180:-8,14.1:180:-8", NVF_PLAY_TEST_GOTO = "7:2336:-2110:15600,10:2336:-2180:15600,14:2336:-2110:15600", NVF_PLAY_TEST_SHOTS = "9:hv_command_corridor.png,13:hv_command_inside.png,17:hv_command_back.png" }
+args = ["--cell", "HiddenValley02", "--pos=2336,-1950,15600", "--heading", "180", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 19
+expect = [
+  { re = 'rooms: 000D7505: camera in room 000E3498', label = "the camera starts in the corridor" },
+  { re = 'rooms: 000D7505: camera in room 000E3499', label = "and steps into the command room" },
+  { re = 'reflection sky: room probes in 000D7505: \d+ rooms \(000E3498, [^)]*000E3499', label = "from the corridor the command room has a probe of its own" },
+  { re = 'reflection sky: room probes in 000D7505: \d+ rooms \(000E3499, [^)]*000E3498', label = "from inside the corridor keeps its probe" },
+  { re = 'reflection sky: room probe 000E3499 in 000D7505: box 1552 x 1552 x 832 game units', label = "the command room's probe holds the command room's box" },
+  { re = 'reflection sky summary: .*room probes: [1-9]\d* fills, at most \d+ at once', label = "the summary counts the probes' fills" },
 ]
 forbid = [
   { text = "panicked", label = "a panic" },

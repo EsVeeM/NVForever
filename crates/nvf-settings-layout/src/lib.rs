@@ -193,7 +193,7 @@ pub const SECTIONS: &[Section] = &[
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
     // a co-op game uses: the name tags (their switch first, its two distances right after),
     // (the host's lobby choices are rows of the Lobby menu, not here).
-    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "name-tags", "name-tag-near", "name-tag-far"]),
+    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "name-tags", "name-tag-near", "name-tag-far", "coop-voice", "coop-voice-input", "coop-voice-mode", "coop-voice-threshold", "coop-voice-mic", "coop-voice-volume"]),
     section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
@@ -346,6 +346,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Skip Radio Song",
             "controls:bind:Ping",
             "controls:bind:Emote",
+            "controls:bind:Voice: Push to Talk",
             "controls:bind:Accept",
             "controls:bind:Decline",
             "controls:bind:Toggle Visual Preset",
@@ -1143,6 +1144,13 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("name-tag-near", "name-tags", "Needs Player name tags."),
     ("name-tag-far", "name-tags", "Needs Player name tags."),
     ("split-layout", "coop", "Needs Co-op."),
+    // Voice chat (#5224): the switch needs a co-op game, its rows need the switch.
+    ("coop-voice", "coop", "Needs Co-op."),
+    ("coop-voice-input", "coop-voice", "Needs Voice chat."),
+    ("coop-voice-mode", "coop-voice", "Needs Voice chat."),
+    ("coop-voice-threshold", "coop-voice", "Needs Voice chat."),
+    ("coop-voice-mic", "coop-voice", "Needs Voice chat."),
+    ("coop-voice-volume", "coop-voice", "Needs Voice chat."),
     ("volume-music", "music", "Needs Play Music."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
@@ -1289,6 +1297,8 @@ pub const SHOWN_WITH: &[(&str, &str, &[&str])] = &[
     ("fsr-library", "upscaler", &["FSR 3.1"]),
     ("anti-aliasing", "upscaler", &["Off"]),
     ("frame-generation-frames", "frame-generation", &["DLSS"]),
+    // Open Mic's threshold only means something in Open Mic (#5224).
+    ("coop-voice-threshold", "coop-voice-mode", &["Open Mic"]),
 ];
 
 /// The Colour list's choices the Red, Green and Blue sliders do not apply under Pip-Boy:
