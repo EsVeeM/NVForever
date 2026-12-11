@@ -2485,7 +2485,12 @@ pub fn setup_sky(
     let mut sun = commands.spawn((
         Name::new("Sun"),
         Sun,
-        DirectionalLight { illuminance: PI * light_unit(), shadow_maps_enabled: sky.shadows, ..default() },
+        DirectionalLight {
+            illuminance: PI * light_unit(),
+            shadow_maps_enabled: sky.shadows,
+            shadow_depth_bias: SUN_DEPTH_BIAS,
+            ..default()
+        },
         Transform::IDENTITY,
         // A light's shadow casters are the entities on its layers; it lights the views
         // whose layers meet its own, so the main and the reflection camera as before.
@@ -2497,6 +2502,13 @@ pub fn setup_sky(
         sun.insert(shadow_cascades(sky.shadow_distance, sky.shadow_reach, sky.shadow_layout, map_side(map.as_deref())));
     }
 }
+
+/// Depth bias for the sun's directional light, game units (#6216; the first-person arms shade has
+/// its own finer `player_body::ARMS_SHADE_DEPTH_BIAS`):
+/// Bevy's metre-scale default (`0.02` m) scaled by [`crate::flashlight::UNITS_PER_METRE`]
+/// (`70.0` units/m = `1.4` game units), matching `flashlight.rs` (`SPOT_DEPTH_BIAS`) [design].
+/// The normal bias (`1.8`) already scales by `cascade.texel_size` in Bevy's shader.
+pub const SUN_DEPTH_BIAS: f32 = DirectionalLight::DEFAULT_SHADOW_DEPTH_BIAS * crate::flashlight::UNITS_PER_METRE;
 
 /// How far toward the sun each of the sun's shadow cascades reaches before its casters
 /// are squashed onto its near plane, past the nearest of the view's slice (game units).
@@ -5066,6 +5078,41 @@ mod tests {
         assert!(near.is_finite() && far.is_finite() && far > near && far > 90_000.0 * 4_000.0, "{near} {far}");
         apply_cell_fog_scaled(&out, &mut fog, 1.0, false, 1e-35, 1.0, 1.0);
         assert_eq!(fog.color.alpha(), 0.0);
+    }
+
+    #[test]
+    fn sun_depth_bias_and_temporal_filter_are_scaled_to_game_units() {
+        const SPOT_SHADOW_TEXEL_SIZE: f32 = 0.013_427_734;
+        assert!((SUN_DEPTH_BIAS - 1.4).abs() < 1e-5, "0.02 m * 70 u/m = 1.4 u: {SUN_DEPTH_BIAS}");
+        const {
+            assert!(SUN_DEPTH_BIAS > DirectionalLight::DEFAULT_SHADOW_DEPTH_BIAS * 10.0);
+            assert!(
+                crate::player_body::ARMS_SHADE_DEPTH_BIAS > DirectionalLight::DEFAULT_SHADOW_DEPTH_BIAS * 5.0
+                    && crate::player_body::ARMS_SHADE_DEPTH_BIAS < SUN_DEPTH_BIAS * 0.5
+            );
+        }
+        // A Rust copy of the maths of `calculate_uv_offset_scale_jimenez_fourteen` in
+        // engine/vendor/bevy_pbr/src/render/shadow_sampling.wesl (#6216), with `blur_size` 1
+        // and the result in texels (not divided by the map's side). The shader itself is not
+        // read, compiled or run here, so this test does not notice a change to the WGSL: a
+        // change to that function (or to `SPOT_SHADOW_TEXEL_SIZE` there, copied above) must
+        // be repeated in this closure by hand.
+        let temporal_texels = |texel_size: f32, world_view: bool| {
+            let is_world_dir = world_view && (texel_size - SPOT_SHADOW_TEXEL_SIZE).abs() > 1e-6;
+            let texel_m = if is_world_dir { (texel_size / crate::flashlight::UNITS_PER_METRE).max(0.00390625) } else { texel_size };
+            let f = 0.015 + (texel_m - 0.00390625) / (0.022949219 - 0.00390625) * (0.035 - 0.015);
+            f / texel_m
+        };
+        // Cascade 0 @ 2048 (~0.7 u/texel): restores Bevy's ~2.1 texel radius instead of ~1.05.
+        let c0 = temporal_texels(0.7, true);
+        assert!(c0 > 1.8 && c0 < 2.5, "C0 temporal radius: {c0}");
+        // Fine cascades (ArmsShade @ 4096 ~0.11 u/texel, zoomed ~0.05 u/texel) stay capped at ~3.84 texels.
+        for fine in [0.22, 0.11, 0.05] {
+            let r = temporal_texels(fine, true);
+            assert!((r - 3.84).abs() < 0.01, "fine cascade {fine} capped at Bevy max: {r}");
+        }
+        // Spot light (`SPOT_SHADOW_TEXEL_SIZE`) and non-world views stay unchanged.
+        assert!((temporal_texels(SPOT_SHADOW_TEXEL_SIZE, true) - temporal_texels(SPOT_SHADOW_TEXEL_SIZE, false)).abs() < 1e-6);
     }
 
     #[test]
