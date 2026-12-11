@@ -4027,7 +4027,7 @@ what the feature mostly shows.
 - **Flicker and pulse.** Lights with the flicker flags (flicker, flicker slow) and the pulse
   flags (pulse, pulse slow) get a slow shimmer of up to 15 % (a sine with a phase from the
   reference), slower than the near light's own motion (lights.rs `LightMotion`), which from
-  afar would read as noise.
+  afar would read as noise. Under Physical lighting the motion differs (below).
 - **Doubling with other layers.** A glow source in a cell inside the loaded grid draws
   nothing (its own model or light draws). The full-detail ring and distant objects on other
   branches would draw the real model of a glow static at a distance; then the sprite and the
@@ -4067,7 +4067,7 @@ what the feature mostly shows.
   `distant lights pipeline <n> ready` (pipeline_gate.rs, from a fragment definition the
   material adds, `NVF_DISTANT_LIGHTS`). Smoke: `distant-lights`, `distant-lights-switch`.
   Log lines, only with the row on: `distant lights: on (reach 12 cells, cap 400)` (under
-  Physical lighting `reach 24 cells, cap 600`) when it turns on, `distant lights: off`
+  Physical lighting `reach 24 cells, cap 1400`) when it turns on, `distant lights: off`
   when it is turned off again, and at the exit `distant
   lights summary: <cells> cells listed (<refs> references), <lights> lights, <g> glow
   statics, <a> glow activators, <c> glow collections (<m> glowing models of <k> read), <d>
@@ -4085,8 +4085,9 @@ what the feature mostly shows.
   | Limit | Display-value lighting | Physical lighting |
   |---|---|---|
   | reach (`reach_cells`) | 12 cells (`REACH_CELLS`) | 24 cells |
-  | glows drawn at most (`cap`) | 400 (`CAP`) | 600 |
-  | core peak (`peak`) | 1.0 (`PEAK`) | 1.95 |
+  | glows drawn at most (`cap`) | 400 (`CAP`) | 1,400 |
+  | core peak (`peak`) | 1.0 (`PEAK`) | 4.8 |
+  | least light per pixel of a card widened to the pixel floor (`far_floor`) | 0.85 (`FAR_FLOOR`) | 0.42 (`PHYSICAL_FAR_FLOOR`) |
   | cells a listing job reads (`cells_per_job`) | 32 (`CELLS_PER_JOB`) | 64 |
   | models one scan reads (`models_per_scan`) | 1,024 (`MODELS_PER_SCAN`) | 2,048 |
 
@@ -4095,13 +4096,48 @@ what the feature mostly shows.
   doubled budgets; the fade band stays the reach's last 2 cells (`FADE_CELLS`) and the
   kept lists reach 3 cells beyond it (`KEEP_BEYOND_CELLS`). The shader (`NVF_PHYSICAL_PBR`
   in distant_lights.wesl) adds the glows to the HDR frame as linear light with no
-  display-value sum and no ceiling of 2, so bright cores feed the bloom: the colour is made
-  linear with an exponent of 1.85 (2.2 in the display-value path) and the card's profile
-  multiplies the linear value; from 35,000 to 82,000 units (a smoothstep) cards are drawn
-  up to 2.15 times wider with 0.72 of the light per pixel, and round cards and placed
-  lights' cores and halos fade toward a wider soft spot (e^(-3.2 r^2) (1 - r^2) x 0.65 plus
-  e^(-1.8 r^2) (1 - r^2) x 0.35, by 0.85 of that band), so a far town reads as a soft haze
-  [design]. Its cost is to be measured with the rest of the row's (§3.25).
+  display-value sum and no ceiling of 2, so bright cores feed the bloom: the hue is made
+  linear with an exponent of 2.2 and then scaled by the strength, peak, night share and
+  fades. What else differs from the Display branch, all of it Physical lighting only
+  (#6204; the Display branch draws what it drew before: its code path read against main's, and stills of two towns the same as main's within the difference between two runs of main)
+  [design: fitted by picture]:
+  - *Round cards and placed lights*: a tight core, e^(-k r^2) (1 - r^2) with k 16 (24 for a
+    placed light) easing to 10 (14) from 45,000 to 95,000 units and held so the core stays
+    about 0.7 render pixels in half width, plus a glare skirt (1 - r^2) / (1 + s r^2)^2 whose s runs
+    from 11 on a clear night to 3.8 in haze and whose weight runs from 0.14 to 0.42 (0.72
+    of that for a static's round glow). The haze figure is the weather's (its class, rain
+    and fog distance on the CPU, `sky_overcast`; the physical aerial table's mist and
+    clearness where the view has it) times 0.85, plus up to 0.28 from 18,000 to 95,000
+    units. The card is widened by 1 + 0.30 (22,000 to 82,000 units) + 0.80 x the CPU's
+    weather figure to give the skirt room; a core over a luminance of 1.2 turns toward warm white by up to 0.45. With the
+    aerial table the light reddens with distance (Rayleigh coefficients per channel, kept
+    at the same luminance: the fog alone dims it). A shaft drawn as a shaft has 0.55 of its
+    light.
+  - *Town glow*: lights close together (within 5,500 units, at least 5 of them, their strengths times brightest colour channel summing to 5) get one
+    wide dome above them (`CARD_SKYGLOW`, stronger in haze), and clusters within 2,400
+    units (at least 2, summing to 2) a flat pool at their feet (`CARD_POOL`), from 10,000 and 7,500 units
+    out; at most 32 domes and 48 pools (`synthesize_macro_glows`: by where the lights are,
+    never by a cell's or town's name).
+  - *Brightness per model*: a glowing static takes a strength from its glowing parts' mean
+    brightness, from 0.45 to 2.0 (`model_intensity`; 1.6 at most for a shaft, 1.5 for the
+    lamp at its source), where Display-value lighting gives each 1.
+  - *Placed lights* are drawn 18 units higher (`LOW_LIGHT_LIFT`) so the coarse far ground
+    does not bury a campfire.
+  - *Motion*: a flickering light crackles (two octaves of value noise, up to 1.65 x the
+    shimmer depth) and a warm one dips toward amber with it; a steady light farther than
+    16,000 units twinkles by up to 6.5 % on a clear night; a pulsing light keeps its sine.
+    The clock wraps every 1,200 s and every rate is a whole number of cycles in that time,
+    so nothing jumps at the wrap.
+  - *Against the scene*: where the view has a depth prepass, a card is drawn up to 32
+    units nearer the camera (`WALL_PULL`; 0.35 of the light's own half size and 0.02 of its distance at most) so
+    the wall a lamp hangs on does not cut it, and fades out where the scene is close
+    behind it, over a band held inside that pull (domes and pools over their own wider
+    bands; a pool is pulled up to 160 units). So a lamp more than 32 units behind a
+    surface is never seen through it. Without the prepass nothing is pulled or faded.
+  - *Dusk*: under an overcast sky the glows come on up to 5 degrees of sun elevation
+    earlier (`night_share_with_overcast`).
+
+  Its cost is to be measured with the rest of the row's (§3.25).
 - **Cost**: not measured yet (to be measured on the Goodsprings to Primm route at night,
   #3013): one draw of at most 400 cards, each fragment reading the frame behind once; the
   record listing on a worker, 32 cells a job, and each static model in reach read once for
@@ -5550,8 +5586,8 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | specular-mask fold (nif_material.wesl, same shapes) | roughness at least `mix(0.94, r, smoothstep(0.10, 0.85, mask))`, the mask the normal map's alpha | [design, #6073] |
 | dielectric reflectance cap (nif_material.wesl, same shapes) | 0.38 (F0 at most about 0.023) | [design, #6073] |
 | specular antialiasing (nif_material.wesl, same shapes; terrain.wesl) | α² + min(0.25 · (\|∂N/∂x\|² + \|∂N/∂y\|²), 0.18), α² held to 0.002-1; roughness held to the unfiltered value up to 0.98 (NIF) or 0.99 (terrain) | [design, #6073] after Kaplanyan and Hill 2016, "Filtering Distributions of Normals for Shading Antialiasing", which the code names; the 0.25 variance scale and the 0.18 cap are not checked against the paper |
-| distant lights' limits (distant_lights.rs `Limits::PHYSICAL`) | reach 24 cells, cap 600, peak 1.95, 64 cells a job, 2,048 models a scan (12, 400, 1.0, 32, 1,024 otherwise) | [design, #6073] §3.22, "Under Physical lighting" |
-| distant lights' far haze (distant_lights.wesl) | 35,000 to 82,000 units: cards up to 2.15 times wider at 0.72 of the light per pixel; linear exponent 1.85 | [design, #6073] fitted by picture |
+| distant lights' limits (distant_lights.rs `Limits::PHYSICAL`) | reach 24 cells, cap 1,400, peak 4.8, far floor 0.42, 64 cells a job, 2,048 models a scan (12, 400, 1.0, 0.85, 32, 1,024 otherwise) | [design, #6073, #6204] §3.22, "Under Physical lighting" |
+| distant lights' core, skirt and town glow (distant_lights.wesl, distant_lights.rs) | core k 16 (24 placed) to 10 (14) over 45,000-95,000 units; skirt s 11 to 3.8 and weight 0.14 to 0.42 by the haze; card room 1 + 0.30 (22,000-82,000 units) + 0.80 x haze; model strength 0.45-2.0; light lift 18 units; pull at most 32 units; linear exponent 2.2 | [design, #6204] fitted by picture; §3.22, "Under Physical lighting" |
 | `MACRO_RADIUS`, `MACRO_STEPS` (ssao.wesl) | 220 units, 8 | [design] about 3 m of architecture |
 | the macro horizon's far steps | §3.1's depth pyramid from 8 pixels out (mip ⌊log₂(reach / 4)⌋), its erosion taps one pyramid texel out on the diagonal | [design: engineering choice, #5170] |
 | `MACRO_FALLOFF_START`, `MACRO_THIN_RISE`, `MACRO_THIN_DECAY` | 0.35, 0.22, 0.55 | [design] |
@@ -5641,7 +5677,7 @@ limit, occlusion culling, and the World and Animation rows.
 | `terrain-parallax` | parallax from height maps: an authored set's, or the height map a ground pack keeps in the landscape diffuse's DXT5 alpha (#3486) | different: a self-shadow through the height maps toward the directional light brightest on the GPU (its colour times its illuminance, by luminance); its result (darkest at full occlusion, faded in as that light rises above the surface in tangent space, faded with distance) multiplies `directional_shadow_factor`, so it dims every shadow-casting directional light on that surface; main pass only; the march, under both, never runs with Terrain anti-tiling on (#6127) | terrain.wesl:578-627, :1051-1053; terrain.rs:698, :716-724, :749-753, :924-926; vendor bevy_pbr pbr_functions.wesl:685-694, light.rs:2575 |
 | `terrain-parallax-depth` | multiplies every landscape height map's depth by its factor (0 to 200 %, #7342), above 100 % with the march's scale and most steps grown alike | different: `terrain-parallax`'s self-shadow reads the same scaled values, so below 100 % its shadows shorten and lighten, and above it they reach farther across the ground at the 100 % darkness | terrain.rs:664-667, :882; terrain.wesl:578-627 |
 | `mesh-terrain-blend` | meshes blend into the land (§3.14) | same | no `physical_pbr()` in mesh_terrain_blend.rs; no `NVF_PHYSICAL_PBR` in its shader branch (nvf-assets nif_material.wesl:1328-1356) or nif_surface_bindings.wesl |
-| `distant-lights` | glows of far lamps at night, added over the frame behind in display values (held to a ceiling or the frame's own); the view's fog dims them by its transmittance only (§3.22) | different: a longer reach, a higher cap and peak, a larger listing budget; the hue is decoded to linear and the glow added to the HDR frame as linear radiance, with no display-value sum and no ceiling, so it reaches the bloom and Tony McMapface (#6203); far round glows (not shafts drawn as shafts) are drawn wider, dimmer per pixel and softer; fog by transmittance only, but outdoors with the physical aerial table bound the fog call is the table's (the glow material takes the def, see `desert-haze`), so its transmittance (its in-scatter cancels) | distant_lights.rs:195-202, :1089-1120; distant_lights.wesl:108-117, :133-168, :175-184, :224-239, :287-304; physical_aerial_hook.rs:10-21; physical_aerial.wesl:21-41 |
+| `distant-lights` | glows of far lamps at night, added over the frame behind in display values (held to a ceiling or the frame's own); the view's fog dims them by its transmittance only; each glowing model at strength 1, steady lights steady, flicker and pulse a slow sine, cards at their lights and cut by the depth test alone (§3.22) | different: a longer reach, a higher cap and peak, a lower floor for widened cards, a larger listing budget; the hue is decoded to linear and the glow added to the HDR frame as linear radiance, with no display-value sum and no ceiling, so it reaches the bloom and Tony McMapface (#6203). Since #6204, here only: a round glow is a tight core with a glare skirt that widens with the weather's haze; with the aerial table it reddens with distance; lights close together get a wide town dome and a pool on the ground; a glowing model's strength follows its own brightness (0.45 to 2.0); placed lights are drawn 18 units higher; flickering lights crackle and dip toward amber and far steady ones twinkle; where the view has a depth prepass a card is drawn up to 32 units nearer the camera and fades where the scene is close behind it; under an overcast sky the glows come on earlier at dusk. Fog by transmittance only, but outdoors with the physical aerial table bound the fog call is the table's (the glow material takes the def, see `desert-haze`), so its transmittance (its in-scatter cancels) | distant_lights.rs `Limits::PHYSICAL`, `static_source`, `resolve`, `synthesize_macro_glows`, `glow_mesh_with_macros`, `night_share_with_overcast`; distant_lights.wesl `@if(NVF_PHYSICAL_PBR)` in `vertex` and `fragment`, `fragment_turbidity`; nvf-assets model_glow.rs `model_intensity`; physical_aerial_hook.rs:10-21; physical_aerial.wesl:21-41 |
 | `hdr-output` | the clip's HDR form (`GAME_HDR`) keeps light above 1 once the window's surface is HDR; the expansion pass maps it towards the peak | different: neither `GAME_HDR` nor the clip is installed; the view keeps Tony McMapface (or a visual preset's curve, AgX or Blender Filmic, see `tonemap-preset`). The expansion pass still runs, with no branch on lighting: its first step still stretches the picture's top, above the knee, towards the peak; its second step, for light above 1, gets only what passes after the tonemapper add over 1 (such as the own Bloom), since the curve maps into 0..1 (all three curves are read from lookup tables; the tables' range from their design, not read here) | lights.rs:75, :238-255, :259-261, :267-270, :280-284; tone_presets.rs:124-133; hdr.rs:369-375; hdr_expand.wesl:82-105; vendor bevy_core_pipeline tonemapping.wesl:90-93, :214-216, :222-226, :412-420 |
 | `upscaler`, `upscaler-quality`, `dlss-model`, `fsr-library` | temporal upscaling before bloom and the tonemapper | same (the view is HDR under both) | graphics.rs:1135-1138, :1208-1210; fsr.rs:170-173; dlss/mod.rs:907-911; no `physical_pbr()` in upscaler.rs, upscaler/, fsr.rs, dlss/ |
 | `anti-aliasing` | multisampling, FXAA, SMAA or own TAA; none while an upscaler runs | same, except that multisampling turns Subsurface scattering's screen-space skin pass off (§3.26) | graphics.rs:1144, :1227-1231, :1262-1271; taa.rs:108; no `physical_pbr()` in taa.rs, taa.wesl; sss/screen.rs:334-337; nvf-assets nif_material.rs:522-540 |
