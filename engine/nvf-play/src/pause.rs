@@ -4386,7 +4386,7 @@ fn choose(
     use crate::settings_view as sv;
     use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
     // Held for the intro film, which takes the keys (`crate::intro`).
-    if !paused.0 || intro.is_some_and(|i| i.is_playing()) {
+    if !paused.0 || intro.is_some_and(|i| i.holds_game()) {
         return;
     }
     // The lobby screen over it takes the keys (`crate::lobby`).
@@ -6507,7 +6507,7 @@ fn log_list_box(view: &mut PauseView, lb: ListBox, view_w: u32) {
 /// Draw the page again when what it shows changed.
 fn draw(world: &mut World) {
     // A film holds the game as the pause menu does (`crate::intro`) but shows no page.
-    if !world.resource::<Paused>().0 || world.get_resource::<crate::intro::Intro>().is_some_and(|i| i.is_playing()) {
+    if !world.resource::<Paused>().0 || world.get_resource::<crate::intro::Intro>().is_some_and(|i| i.holds_game()) {
         return;
     }
     let now = drawn_now(world);

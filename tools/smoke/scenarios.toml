@@ -14619,6 +14619,50 @@ forbid = [
 ]
 
 [[scenario]]
+name = "new-game-pipeline-gate"
+source = "#7294 (player report): New Game showed a flat brown view; the world camera is off behind the main menu (#4918), so the house's pipelines compile only after New Game, and a film skipped at once let the opening run without them. Now the opening waits behind the film's black, then a loading screen while any compiles, until the pipeline gate is passed (engine/nvf-play/src/intro.rs)"
+areas = ["main-menu"]
+paths = ["engine/nvf-play/src/intro.rs", "engine/nvforever/src/pipeline_gate.rs"]
+env = { NVFOREVER_HOME = "opening-gate-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "6:new", NVF_PLAY_TEST_INTRO_SKIP = "0.5" }
+args = ["--play", "--menu", "--no-voice"]
+run_seconds = 24
+expect = [
+  "main menu: New Game",
+  { re = 'intro: skipped at 0\.\d s', label = "the film is skipped at once (test aid)" },
+  { re = 'intro: pipeline gate passed', count = 1, label = "the opening waits for the world's pipelines" },
+  { text = "intro: the opening begins", count = 1, label = "then it begins" },
+  "new game: VCG00 started at stage 0",
+]
+order = [["main menu: New Game", "intro: skipped at", "intro: pipeline gate passed", "intro: the opening begins", "new game: VCG00 started at stage 0"]]
+forbid = [
+  { re = 'intro: \d+ pipelines not ready after', label = "the opening does not go on without its pipelines" },
+  { re = 'ERROR .*(InvalidViewQuery|panic)', label = "no render error" },
+]
+
+[[scenario]]
+name = "new-game-pipeline-gate-dx12"
+source = "#7294 (player report on DX12): the renderer not on Vulkan says why (engine/nvforever/src/backend_note.rs), and on DX12 (FXC, no pipeline cache: a mesh pipeline took 14.9 s to create on the bench, 2026-12-10) New Game's opening waits behind a loading screen instead of running on a view without its pipelines (engine/nvf-play/src/intro.rs). The wait outlasts the run, so the opening itself is checked by new-game-pipeline-gate"
+areas = ["main-menu"]
+platforms = ["windows"]
+paths = ["engine/nvf-play/src/intro.rs", "engine/nvforever/src/backend_note.rs"]
+env = { NVFOREVER_HOME = "opening-gate-dx12-home", WGPU_BACKEND = "dx12", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "6:new", NVF_PLAY_TEST_INTRO_SKIP = "0.5" }
+args = ["--play", "--menu", "--no-voice"]
+run_seconds = 24
+expect = [
+  { re = 'renderer: Dx12 \(.*\), not Vulkan: WGPU_BACKEND=dx12 leaves Vulkan out', count = 1, label = "the renderer says why it is not on Vulkan" },
+  { re = 'renderer: DX12 shader compiler (FXC|DXC|WGPU_DX12_COMPILER)', count = 1, label = "and which DX12 shader compiler it was given" },
+  "main menu: New Game",
+  { re = 'intro: skipped at 0\.\d s', label = "the film is skipped at once (test aid)" },
+  { re = 'intro: \d+ pipelines still compiling; the opening waits behind a loading screen', count = 1, label = "the opening waits for its pipelines behind a loading screen" },
+  { re = 'loading screen up: .* for anywhere', label = "the screen is up" },
+]
+order = [["main menu: New Game", "intro: skipped at", "the opening waits behind a loading screen", "loading screen up:"]]
+forbid = [
+  { re = 'intro: \d+ pipelines not ready after', label = "the wait does not give up on DX12's slow compiles" },
+  { re = 'ERROR .*(InvalidViewQuery|panic)', label = "no render error on DX12" },
+]
+
+[[scenario]]
 name = "main-menu-no-args"
 source = "owner 2026-10-18 (release v0.2.0): nvforever with no argument that chooses a world or a mode opens on the main menu, as --play --menu (engine/nvforever/src/main.rs, MODE_ARGS); the release launchers pass only the schemas"
 areas = ["main-menu", "release"]
