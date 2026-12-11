@@ -1055,7 +1055,7 @@ fn the_obstacle_poll_is_skipped_only_while_nothing_changed() {
         }
         skip
     };
-    let changed = |s: &mut Sim| s.ai.apply_obstacles(&s.game, &mut s.nav).map(|(c, _)| c);
+    let changed = |s: &mut Sim| s.ai.apply_obstacles(&mut s.game, &mut s.nav).map(|(c, _)| c);
     assert!(!in_line(&s), "never polled");
     // M3 stands enabled in the game: the first poll brings it in and cuts.
     assert_eq!(changed(&mut s), Some(vec![M3]));
@@ -4810,6 +4810,27 @@ fn a_navmesh_disabled_under_a_walk_sends_the_actor_to_plan_again() {
     assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
     assert!(s.game.extra[&actor].package_goal_met);
     assert_eq!(s.game.extra[&actor].ai_phase, Some(AiPhase::There));
+}
+
+/// EnableNavMesh on the navmesh that left a package out of reach: the package set aside
+/// may be chosen again at once, as after a door unlocked, not when its hour is up (#7051).
+#[test]
+fn a_navmesh_enabled_again_brings_back_the_package_set_aside() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_TRAVEL]);
+    let actor = FormId(R_TRAVEL);
+    s.run(1.0);
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    s.game.nav_switches.navmeshes.insert(FormId(2), false);
+    assert_eq!(s.ai.apply_navmesh_switches(&mut s.game, &mut s.nav), Some(vec![actor]));
+    s.run(5.0);
+    assert!(s.game.extra.get(&actor).is_some_and(|e| e.package_blocked.contains_key(&FormId(P_TRAVEL_B))), "set aside");
+    // Enabled again: no longer set aside, the actor takes its package up afresh.
+    s.game.nav_switches.navmeshes.insert(FormId(2), true);
+    assert_eq!(s.ai.apply_navmesh_switches(&mut s.game, &mut s.nav), Some(vec![actor]));
+    assert!(s.game.extra[&actor].package_blocked.is_empty());
+    s.run(40.0);
+    assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0, "{:?}", s.feet(R_TRAVEL));
 }
 
 /// What a sandboxer does is told to the game for GetCurrentAIProcedure

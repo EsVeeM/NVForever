@@ -4385,3 +4385,22 @@ capture setup, so every part of a check that needs an interior is still open.
      used. Also Tab at one of the psych test's answers (Doc's chair, VCG01 stage 80).
      Ours [design]: Tab is refused at a line's own choices unless a Goodbye that only
      leaves is offered; the player chooses, so the farewell's scripts run.
+
+## Added 2026-12-10 (the Pip-Boy item card's DT at low condition, #7256)
+
+299. **Does the Pip-Boy item card show a worn item's figure at its condition, or the
+     record's?** (P2; #7256, pipboy.md §4 ITEMS, combat-rules.md "What a worn item is
+     worth".) Ours: the armour card's DT is the ARMO DNAM DT whatever the condition, while
+     the heading's DT adds each worn piece at its condition (full from half condition up,
+     `1 − (0.5 − condition)` of it below), so a player at low condition saw "DT 10" on
+     Leather Armor, Reinforced (0x001264FE, DNAM DT 10) and "DT 9.6" in the heading with a
+     Ranger Helmet (DT 4) worn too [observed: player report R-ZQC9HM8F]. The weapon card is
+     the same: DAM is the WEAP base damage, DPS is at the condition
+     (`pipboy/items.rs::weapon_dps`). In the original, on any save: (a) give the player
+     Leather Armor, Reinforced (DATA health 250) and equip it, set its health with
+     `player.SetEquippedCurrentHealth 250 2` (NVSE; slot 2, the upper body), then 125, 62
+     and 1, and at each read the ITEMS card's DT and the heading's DT; (b) the armour at
+     62 carried, not worn: the card's DT; (c) a 9mm Pistol in hand at full, 75 %, 50 % and
+     10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
+     moves the card to the heading's figure if (a) shows the card falling below half
+     condition [hypothesis: the issue's "done when"].

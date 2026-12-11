@@ -717,7 +717,10 @@ hide, crouching down when they stop, to hide from their enemies".
   the unarmed run, with the cower idle's arms and head laid over it (its hands over its
   head) [owner 2026-10-17: "they'll cower whilst running but they only crouch when
   stopped"; the clips' priorities make it so, idles.md §13.2]. It draws again when it
-  fights again.
+  fights again. On its way it faces its way and runs forward, whatever it flees to: no
+  lock on the attacker (`npc_combat::runs_off`) [observed: in the original a fleeing
+  actor turns to its path; before, one fleeing to cover stayed locked on the attacker it
+  saw and ran backwards, 2026-12-10]. At a cover flee spot it is locked on it again.
 - **Where it runs**: the wiki's order (above) already prefers a door, then cover the
   attacker is beyond (a navmesh cover edge), and only then open ground.
 - **At its flee spot, or cornered, a person hides crouched** [design: owner

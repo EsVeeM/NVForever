@@ -1024,29 +1024,42 @@ impl Ai {
     /// now takes up its package afresh from where it stands, so it plans a way around,
     /// or sets the package aside when there is none (`Game::block_package`) [design: the
     /// original's behaviour for an actor on a navmesh being disabled is not documented].
-    /// Returns the actors sent to plan again, `None` when no navmesh changed.
+    /// A navmesh enabled: the packages set aside as out of reach may be chosen again
+    /// (`Game::unblock_packages`) and their actors take up their package afresh, as for a
+    /// door unlocked ([`Ai::apply_door_locks`]) (#7051) [hypothesis: as
+    /// `Game::unblock_packages`]. Returns the actors sent to plan again, `None` when no
+    /// navmesh changed.
     pub fn apply_navmesh_switches(&mut self, game: &mut Game, nav: &mut NavGraph) -> Option<Vec<FormId>> {
         if self.applied_switches.as_ref().is_some_and(|a| a.len() == game.nav_switches.navmeshes.len() && a.iter().zip(&game.nav_switches.navmeshes).all(|((k, v), (k2, v2))| *k == k2.0 && v == v2)) {
             return None;
         }
         let want = game.nav_switches.by_id();
+        // A navmesh off now that `apply_switches` turns on (the same want as it reads).
+        let opened = nav.meshes.iter().any(|m| !m.enabled && want.get(&m.form_id).copied().unwrap_or(m.initially_enabled));
         let changed = nav.apply_switches(&want);
         self.applied_switches = Some(want);
         if !changed {
             return None;
         }
-        let blocked: Vec<FormId> = self.agents.iter().filter(|(_, a)| a.walker.follower.as_ref().is_some_and(|f| f.blocked(nav))).map(|(id, _)| *id).collect();
-        for &actor in &blocked {
-            let a = self.agents.get_mut(&actor).expect("listed");
-            a.walker.follower = None;
-            a.walker.tri = fnv_nav::graph::NONE;
-            a.activity = Activity::None;
-            // Seen afresh by `step_actor`, which begins the package again from here.
-            a.package = None;
-            a.goal = None;
-            a.sandbox = None;
-            a.errand = None;
-            a.following = None;
+        let mut blocked: Vec<FormId> = self.agents.iter().filter(|(_, a)| a.walker.follower.as_ref().is_some_and(|f| f.blocked(nav))).map(|(id, _)| *id).collect();
+        if opened {
+            blocked.extend(game.unblock_packages());
+            blocked.sort();
+            blocked.dedup();
+        }
+        for actor in &blocked {
+            // An actor unblocked by the game may have no agent here yet.
+            if let Some(a) = self.agents.get_mut(actor) {
+                a.walker.follower = None;
+                a.walker.tri = fnv_nav::graph::NONE;
+                a.activity = Activity::None;
+                // Seen afresh by `step_actor`, which begins the package again from here.
+                a.package = None;
+                a.goal = None;
+                a.sandbox = None;
+                a.errand = None;
+                a.following = None;
+            }
         }
         Some(blocked)
     }
@@ -1300,12 +1313,15 @@ impl Ai {
     /// can be enabled or disabled) in line with whether the game has them enabled now: an
     /// enabled one cuts the navmesh under it. Every actor whose way now crosses a cut
     /// triangle takes up its package afresh from where it stands, as for a navmesh
-    /// switched off ([`Ai::apply_navmesh_switches`]). Returns the obstacles that changed
-    /// and the actors sent to plan again, `None` when none changed.
+    /// switched off ([`Ai::apply_navmesh_switches`]). An obstacle that cut the navmesh
+    /// disabled frees it again: the packages set aside as out of reach may be chosen again
+    /// (`Game::unblock_packages`), as for a navmesh enabled (#7051) [hypothesis: as
+    /// `Game::unblock_packages`]. Returns the obstacles that changed and the actors sent
+    /// to plan again, `None` when none changed.
     ///
     /// Nothing is polled while [`Ai::obstacles_in_line`] holds: then every obstacle's
     /// state in the graph is the game's already, and the poll would change nothing.
-    pub fn apply_obstacles(&mut self, game: &Game, nav: &mut NavGraph) -> Option<(Vec<u32>, Vec<FormId>)> {
+    pub fn apply_obstacles(&mut self, game: &mut Game, nav: &mut NavGraph) -> Option<(Vec<u32>, Vec<FormId>)> {
         if nav.obstacles.is_empty() {
             return None;
         }
@@ -1351,7 +1367,13 @@ impl Ai {
         if changed.is_empty() {
             return None;
         }
-        let blocked: Vec<FormId> = self.agents.iter().filter(|(_, a)| a.walker.follower.as_ref().is_some_and(|f| f.blocked(nav))).map(|(id, _)| *id).collect();
+        let mut blocked: Vec<FormId> = self.agents.iter().filter(|(_, a)| a.walker.follower.as_ref().is_some_and(|f| f.blocked(nav))).map(|(id, _)| *id).collect();
+        // Only one that cut opens a way: one placed enabled never cuts (`ObstacleCut::cuts_now`).
+        if changed.iter().any(|r| nav.obstacles.get(r).is_some_and(|o| !o.enabled && !o.placed_enabled)) {
+            blocked.extend(game.unblock_packages());
+            blocked.sort();
+            blocked.dedup();
+        }
         for actor in &blocked {
             if let Some(a) = self.agents.get_mut(actor) {
                 a.walker.follower = None;

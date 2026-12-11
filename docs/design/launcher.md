@@ -220,6 +220,21 @@ in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While
   saved but the news cache, and nothing is run. An update adds two more (the release's
   `SHA256SUMS.txt` and its archive, `https://` only), only when the player presses Update now;
   the archive is saved in the cache and run only after its checksum matched.
+- Off Windows, where it has no file picker library, every button that opens one on Windows starts
+  the desktop's own file dialog as an outside program on a thread of its own (`src/system_dialog.rs`;
+  KDE's kdialog first on KDE, else zenity, then the other, then yad), and opens a path box
+  (`src/path_box.rs`) only when none of them is installed or the one started fails; macOS goes
+  straight to the box [design]. zenity's and yad's options are from their own `--help`
+  [observed: `zenity --help-file-selection` and `--help-general`, `yad --help-file`, `--help-general` and `--help-all`]; kdialog's
+  (`--getopenfilename`, `--getexistingdirectory`, `--title`) are [hypothesis] (not installed
+  where this was written). Exit 0 with a path is a pick, 1 a cancel, and for yad 252 too (Escape
+  or the window closed) [documented: zenity's help, "Exit Codes"; yad(1), "EXIT STATUS"];
+  kdialog's codes are [hypothesis]. A dialog still open when the launcher closes is closed
+  with it [design]. In the path box the path is typed or pasted (`~` is the home folder),
+  checked, and taken as a pick would be. The buttons: the Mods page's Install mod…; the Tools
+  tab's Add a tool…, a row's Locate… and the tool editor's Locate…; the NVForever.ini card's
+  Choose… beside Game program; and the Game folder page's Browse… (the game folder) and Choose
+  the game program… [design].
 - Opens only `https://` pages in the browser (`launch::open_url`): the news, release and
   update links come from the network, and the system's opener would also run a program, a
   `\\host\share` path or a `file:` link; only URL characters pass (no spaces, quotes,

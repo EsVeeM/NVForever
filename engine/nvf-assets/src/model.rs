@@ -1157,6 +1157,9 @@ impl TextureSource for Stores<'_> {
     fn alpha_is_opaque(&self, raw_path: &str) -> bool {
         self.textures.alpha_is_opaque(raw_path)
     }
+    fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
+        self.textures.solid_texels(raw_path)
+    }
     fn resolve(&self, raw_path: &str) -> String {
         self.textures.resolve(raw_path)
     }
@@ -1245,6 +1248,9 @@ impl TextureSource for Deferred {
     }
     fn alpha_is_opaque(&self, raw_path: &str) -> bool {
         self.workers.alpha_is_opaque(raw_path, &self.data)
+    }
+    fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
+        self.workers.solid_texels(raw_path, &self.data)
     }
     fn resolve(&self, raw_path: &str) -> String {
         crate::texture::resolved_path(raw_path, |p| self.data.vfs.exists(p))
