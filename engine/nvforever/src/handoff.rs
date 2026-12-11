@@ -599,10 +599,14 @@ fn end_now(world: &mut World) {
         // Before Streamline's shutdown, as in `main`: no Vulkan call alongside it.
         crate::gpu_poll::stop();
         crate::dlss::end_now(world, "the run hands over to a new one");
-        // Android's private restart activity owns termination and relaunch ordering.
         // The log lines still queued (log_queue.rs): the writer threads end with the process.
         crate::crash::flush_logs();
+        // Not `std::process::exit`: that runs the driver's teardown, which faults on NVIDIA
+        // and leaves this run's window up with its audio stream (#3065, #1825).
         #[cfg(not(target_os = "android"))]
+        crate::crash::exit_now(AppExit::Success);
+        // Android's private restart activity owns termination and relaunch ordering.
+        #[cfg(target_os = "android")]
         std::process::exit(0);
     }
 }

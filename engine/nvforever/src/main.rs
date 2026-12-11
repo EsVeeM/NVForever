@@ -98,6 +98,9 @@ mod anim_sounds;
 mod dev_aids;
 mod cpu_placement;
 mod crash;
+/// The process end the `nvforever` bin uses: `_exit(2)` on Linux, past the driver's teardown
+/// that faults on NVIDIA (#3065, #1825).
+pub use crash::exit_now;
 mod events_log;
 mod creature_pace;
 mod creature_stance;
@@ -1470,6 +1473,9 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 }
 
 /// Start the engine from the desktop command line.
+///
+/// The process ends through [`exit_now`] (the `nvforever` bin), not with this value: on Linux
+/// the C runtime's exit path is the driver's teardown, which faults (#3065, #1825).
 pub fn run() -> AppExit {
     // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
     crash::tune_allocator();
