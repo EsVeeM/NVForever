@@ -142,6 +142,15 @@ them correctly.
   `_p` is judged by its header before it is loaded, so a refused one is never decoded or
   uploaded; one in an archive is judged by its own format once decoded [documented:
   `authored.rs` `orm_refusal`, `header_source`].
+- What the engine does with uncompressed members today, uncompressed 24-bit (`R8G8B8`)
+  among them [documented: nvf-assets `texture.rs` `dds_image_unguarded`, test
+  `uncompressed_24_bit_files_load_in_every_role_at_any_size`; `authored/tests.rs`
+  `uncompressed_24_bit_orm_and_normal_maps_apply_and_a_24_bit_height_map_is_refused`]: an
+  `_orm` in one of the colour layouts is drawn (above), at any size; an `_n` in one loads
+  as a three-channel normal map (X, Y, Z in red, green, blue, as BC7, BC1 and BC3 do) with
+  no warning, though the check refuses it; a `_p` in one is refused with one warning, as
+  the check refuses it. The rows of an uncompressed file are packed tight, whatever its
+  width (docs/spec-notes/dds.md §3).
 - [design] `_p` must be **unsigned**: signed BC4 (`BC4_SNORM`, FourCC `BC4S`) is refused,
   by `fnvtool pbr check` (an error) and by the engine (one warning; the rest of an authored
   set still applies). A height runs from 0 (lowest) to 1 (highest); a signed sample below 0

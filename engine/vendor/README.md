@@ -1163,8 +1163,8 @@ extension's numbers start at 100, above `StandardMaterial`'s.
 | 100 | `SkyLight` uniform | `light` |
 | 101 | the climate's sun texture | `sun_texture` |
 | 102 | its sampler | `sun_texture` |
-| 103 | the sun glare texture | `glare_texture` |
-| 104 | its sampler | `glare_texture` |
+| 103 | the sun glare texture (read with 102's sampler, #7094) | `glare_texture` |
+| 104 | free since #7094 (was the glare's sampler) | |
 | 105 | the packed atmosphere table, 256×96 `Rgba16Float` (transmittance and multiple scattering, #6125, `atmo_luts.rs`) | `atmo_lut` |
 | 106 | its sampler | `atmo_lut` |
 

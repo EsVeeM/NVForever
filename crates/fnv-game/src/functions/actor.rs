@@ -1862,7 +1862,8 @@ fn disposition(g: &mut Game, actor: FormId, target: FormId) -> f64 {
     if let Some(v) = g.extra.get(&actor).and_then(|x| x.dispositions.get(&target)) {
         return *v;
     }
-    let base = g.base_data_def(actor).map_or(0, |d| d.disposition_base) as f64;
+    // Disposition Base is on the Traits tab, so the Traits source supplies it (#7059).
+    let base = g.traits_def(actor).map_or(0, |d| d.disposition_base) as f64;
     let cha = crate::actor_values::capped(crate::actor_values::CHARISMA, actor_value(g, target, crate::actor_values::CHARISMA).unwrap_or(5.0));
     let mult = crate::combat::setting(g, "fDispTargetCharMult", 10.0);
     (base + mult * (cha - 5.0)).clamp(0.0, 100.0).round()

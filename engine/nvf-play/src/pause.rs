@@ -299,6 +299,28 @@ pub fn picture_held(mode: MenuPause, paused: bool, state: PlayState) -> bool {
     paused || state == PlayState::Loading || (mode == MenuPause::Original && state != PlayState::Playing)
 }
 
+/// Whether game logic stands still for the player's own per-second clocks that the engine
+/// runs on `Time<Virtual>` outside [`fnv_game::game::Game::tick`] (the AP's regeneration,
+/// `crate::vats_mode`; the scope's held breath, `crate::tweaks`): the rule the runtime
+/// already keeps for active effects, radiation, needs and the NPCs' fights
+/// (`Game::time_held` or `Game::loading`), and, for the frame between a menu's state and
+/// its code reaching the runtime, any state but `Playing` unless another co-op player keeps
+/// the world going (`world_runs_in_menu`). Under [`MenuPause::Living`] the virtual clock
+/// runs in every menu but the pause menu, so a system reading `Time` alone would tick
+/// through the Pip-Boy (issue #7009).
+pub fn game_logic_held(state: PlayState, time_held: bool, loading: bool, world_runs_in_menu: bool) -> bool {
+    state == PlayState::Loading || time_held || loading || (state != PlayState::Playing && !world_runs_in_menu)
+}
+
+/// [`game_logic_held`] read from the script runtime (held whenever the state is not
+/// `Playing` without one).
+pub fn game_logic_held_in(state: PlayState, script: Option<&crate::script::ScriptState>) -> bool {
+    match script.and_then(|s| s.rt.as_ref()) {
+        Some(rt) => game_logic_held(state, rt.game.time_held(), rt.game.loading, rt.game.world_runs_in_menu),
+        None => state != PlayState::Playing,
+    }
+}
+
 /// [`picture_held`] in co-op: while another player is in play (`runs`, [`crate::coop_hold`]) a
 /// menu of this player holds nothing; only a loading screen still does.
 pub fn picture_held_in_coop(mode: MenuPause, paused: bool, state: PlayState, runs: bool) -> bool {
@@ -6989,6 +7011,33 @@ mod tests {
         assert!(!picture_held(MenuPause::Living, false, Dialogue));
         assert!(picture_held(MenuPause::Original, false, Menu));
         assert!(picture_held(MenuPause::Original, false, Dialogue));
+    }
+
+    /// Issue #7009: game logic stands still in every menu while the picture lives on.
+    #[test]
+    fn game_logic_is_held_in_any_menu_even_when_the_picture_lives() {
+        use PlayState::*;
+        // The Pip-Boy, a container, the dialogue screen: held by the runtime's menu...
+        for s in [Menu, Dialogue] {
+            assert!(game_logic_held(s, true, false, false));
+            // ...and on the frame before its code reached the runtime.
+            assert!(game_logic_held(s, false, false, false));
+            // Living mode keeps the picture going, not the game logic.
+            assert!(!picture_held(MenuPause::Living, false, s));
+        }
+        // In the world nothing is held; a script's menu over it (the state not yet `Menu`) is.
+        assert!(!game_logic_held(Playing, false, false, false));
+        assert!(game_logic_held(Playing, true, false, false));
+        // A loading screen holds, by the state or the runtime's flag.
+        assert!(game_logic_held(Loading, false, false, false));
+        assert!(game_logic_held(Playing, false, true, false));
+        assert!(game_logic_held(Loading, false, false, true));
+        // Co-op: another player in play keeps the world going behind this player's menu
+        // (`time_held` is then false too).
+        assert!(!game_logic_held(Menu, false, false, true));
+        // Without a runtime only the state tells.
+        assert!(game_logic_held_in(Menu, None));
+        assert!(!game_logic_held_in(Playing, None));
     }
 
     #[test]

@@ -1349,8 +1349,14 @@ fn damaged_archives(broken: &[(String, String)]) -> Option<(String, String)> {
 /// that combination draws the weapon's plain model, held, holstered and in first person
 /// (`fnv_actor::records::Weapon::forget_missing_mod_models`, #6087); one warning each.
 /// A dropped weapon is checked where it is drawn (`nvf_play::dropped::drawn_mods`).
+/// Before that, a combination model that is a ground object is held as the file without
+/// `GO` where one is shipped (`fnv_actor::records::held_mod_model`, #6040: the Flamer's
+/// Expanded Fuel Tanks); a dropped weapon keeps the ground object.
 fn forget_missing_mod_models(data: Res<GameData>, world: Option<ResMut<actors::ActorWorld>>) {
     let Some(mut world) = world else { return };
+    for (id, go, held) in world.actors.hold_ground_object_mod_models(|p| data.vfs.exists(p)) {
+        info!("weapon {id}: its mods' model {go} is a ground object; held as {held} (#6040)");
+    }
     for (id, path) in world.actors.forget_missing_mod_models(|p| data.vfs.exists(p)) {
         warn!("weapon {id}: its mods' model {path} is in no archive or folder; that combination draws the plain model (#6087)");
     }
@@ -2682,6 +2688,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(args.clone())
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
+    .add_systems(Update, sky::tell_grade_sources.after(sky::update_sky))
     .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
     // 4 x 4 near's redraws by distance (#2676): after streaming spawned this frame's cells.

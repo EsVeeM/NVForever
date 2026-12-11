@@ -435,11 +435,13 @@ impl Ai {
             for r in cells_around(game, centre, area.radius) {
                 consider(game, r, &mut found);
             }
-            // The player, when the package looks for actors.
-            if matches!(wanted, Wanted::Type(14 | 28)) {
-                consider(game, FormId::PLAYER_REF, &mut found);
-                found.retain(|(_, r)| *r != FormId::PLAYER_REF);
-            }
+            // The player is found only by a package that names them (`Wanted::Reference`,
+            // Cachino's, #2473), not by one looking for NPCs or "Actors: Any" (object types
+            // 14 / 28) or any other kind (#7076) [hypothesis: whether the masters' four NPC
+            // and one Actors: Any Find packages mean the player too is open, packages.md
+            // §3.1]. The area's references hold no player (no plugin places one,
+            // `World::initial`): this line only says so.
+            found.retain(|(_, r)| *r != FormId::PLAYER_REF);
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         found.dedup_by_key(|x| x.1);

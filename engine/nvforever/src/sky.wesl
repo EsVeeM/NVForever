@@ -53,7 +53,9 @@ struct SkyLight {
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var sun_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var sun_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var glare_texture: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(104) var glare_sampler: sampler;
+// The glare is read with `sun_sampler` (102), and one fewer keeps the sky's pipelines within
+// 16 fragment samplers. On the cloud layers, which carry no sun texture, 102 is the fallback
+// image's sampler (repeat): only the outermost bilinear taps differ (sky.rs `SkyDisplay`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var atmo_lut_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var atmo_lut_sampler: sampler;
 
@@ -444,7 +446,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;
             let sun_tex = sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
-            let glare_tex = sun_texel(glare_texture, glare_sampler, dir, sky.glare.w, vec3(0.0));
+            let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
             let disc_core = smoothstep(0.99978, 0.99993, dot(dir, sd)) * 18.0;
             sky_rad += sky.sun.rgb * (sun_tex * 2.4 + vec3<f32>(disc_core)) + sky.glare.rgb * glare_tex * 1.1;
             // Night sky detail: the moon's glow, drawn with the sun's disc and glare as in the
@@ -459,7 +461,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let density_gain = mix(0.65, 2.30, shaped_a);
             let cloud_gain = mix(1.0, density_gain, clear_day) * mix(1.0, 1.55, day_vis * (1.0 - phys_weight));
             let silver = 1.0 + 0.50 * pow(max(dot(dir, sd), 0.0), 8.0) * day_vis;
-            let glare_tex = sun_texel(glare_texture, glare_sampler, dir, sky.glare.w, vec3(0.0));
+            let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
             var cloud_rad = c.rgb * (cloud_gain * silver) + sky.glare.rgb * glare_tex * 1.1;
             // Night sky detail: moonlight on the clouds, in their own colour (the blend weighs it
             // by the cloud's alpha), as in the display-value path.
@@ -473,7 +475,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     if sky.params.w > 0.5 {
         // The sky is centred on the camera: the view ray is the fragment's direction.
-        var add = sky.glare.rgb * sun_texel(glare_texture, glare_sampler, dir, sky.glare.w, vec3(0.0));
+        var add = sky.glare.rgb * sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
         if sky.params.w > 1.5 {
             add += sky.sun.rgb * sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
         }

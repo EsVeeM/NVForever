@@ -436,8 +436,20 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   their own far side and the antique Mr Handy's saw blades do not cover their hubs [observed, captured 2026-11-25, the pictures private].
   That the original writes depth there is a [hypothesis]. The game's renderer draws a placed shape of that kind (blended, lit, ZBuffer_Write,
   nine tenths of its texture's texels solid, no environment map) a second time as its solid core, which
-  holds the depth [engineering choice; docs/design/volumetric-medium.md, "Solid cores of blended shapes"]. Other blended
-  shapes still write no depth (some have such a core while the light in the air is drawn).
+  holds the depth [engineering choice; docs/design/volumetric-medium.md, "Solid cores of blended shapes"].
+  The same kind of shape with a plain environment map (not a window's) writes its depth in the main pass
+  while it blends, as hair does, wherever it is drawn, an actor's hands and first person included, where no core is made
+  (`nif_spawn::blend_writes_depth`, #6174): fragments below alpha 0.05 are dropped (`BLEND_DEPTH_CUT`), the rest
+  are drawn as before and write depth [engineering choice]. The AER14 Prototype (`weapons\2handrifle\laserrifleUnique.nif`,
+  `LaserRifle:0`: flags 4333, ZBuffer_Write, `shinybright_e.dds` with a mask, `laserrifleUnique.dds` with about 0.7 % of its
+  texels below 224 of 255) drew see-through in first and third person without it [observed: player report R-SGWR8VH2;
+  fnvtool nif decode]. Of the 4,125 shapes the base game's models draw blended, the rule takes 29 in 19 models: the AER14
+  Prototype's two, the laser rifle's beam splitter and shifter optics, three shapes each of `multiplasrifle.nif` and `multiplasrifle02.nif`, the plasma
+  caster, the displacer glove, the alien blaster (`dlc05alienrifle.nif`), the Tesla cannon component, and among clutter a drinking
+  glass, a shot glass, the pressure cooker and the cooking stove's pot and pan [observed 2026-12-10, `cargo run --release -p
+  nvf-assets --example blend_opaque_survey -- <Data> schemas/nif` over `Fallout - Meshes`, `- Textures`, `- Textures2`, `- Misc`
+  and `Update`, which calls the rule's own code]. Other blended shapes still write no depth (some have a core while the
+  light in the air is drawn; observer check 6174-aer14-blend-writes-depth asks the original).
 
   One kind of shape is cut by alpha without a NiAlphaProperty: object LOD blocks, whose
   shader sets BSShaderFlags2 bit 2 "LOD_Building" [documented: nif.xml]. The renderers
@@ -1573,7 +1585,8 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     sense if it shows; an observer frame of the window from both sides would settle it:
     observer-checks.md 249].
     The reflection does not depend on the lights, so the pane shows from its dark side
-    too.
+    too. Since #6255 this holds for blended window shapes only; an opaque one is scaled
+    by the scene light ("Environment maps on other shapes", Light).
   - Cube axes (window shapes; the others since #4392: next entry): the game is Z-up; a cube map's faces are laid out for a Y-up lookup (+Y
     the third face). The lookup direction is the game-space reflection (x, y, z) taken as
     (x, z, y) [hypothesis: unverified against the original; on a blurry 32-texel cube it
@@ -1763,8 +1776,21 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     and directional colours × the directional fade. Point lights are not in L (no evidence
     either way). L follows the sun light's fade near the horizon, so for a few degrees of
     sun height around sunrise and sunset the reflection dips towards the ambient part
-    alone, as the lit surfaces do. Window shapes keep #2462's unscaled term by default
-    (`NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW=scene` scales them too). Views without the world
+    alone, as the lit surfaces do. Blended window shapes (glass) keep #2462's unscaled
+    term by default (`NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW=scene` scales them too). A shape
+    with the window flag that is drawn opaque or alpha-tested takes L like the shapes
+    without the flag (`EnvAids::light_for`; `NVF_PLAY_DEBUG_ENV_LIGHT` decides it)
+    [hypothesis, #6255: #2462's reason for the unscaled term, a bright reflection on a
+    nearly clear pane, does not hold on an opaque surface. The Vikki and Vance cashier
+    cage's counter, `furniture\dinercounter01.nif` (one shape `DinerCounter01:0`, shader
+    flags 0x82200181 with bits 7 and 21, no NiAlphaProperty in the file (its caps
+    `dinercountercap01.nif`, `dinercountercap02.nif` neither), `environment_map_scale`
+    1.0, slot 4 `textures\effects\ShinyBright_e.dds`, slot 5 `DinerTable01_m.dds`, black
+    emissive and specular colours) [observed: `fnvtool nif decode`, issue #6255], drew
+    the cube at full strength in the dim casino and read as a glow (a player's
+    screenshot, report R-9JCZLJBZ) [observed]. The original's frame at that spot is not
+    captured (interior captures fail in the capture setup): observer check
+    `docs/handoff/observer-checks/6255-window-envmap-opaque-light.md`]. Views without the world
     view's display-value lights (the minigame views) keep the term unscaled.
   - No slot-5 mask: masked by the normal map's alpha (full strength when the normal map
     has no alpha channel) [hypothesis; observer check 272]. At full strength the Throwing

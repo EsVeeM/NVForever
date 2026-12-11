@@ -355,7 +355,10 @@ impl<'a> Game<'a> {
     /// ends, and "for the duration of the package … will keep all doors in the cell locked
     /// or unlocked" [documented: GECK wiki Packages, Door Flags]. The cell is the actor's;
     /// only doors with an applicable lock (`World::lock_of`) are changed [design,
-    /// #2538]. Lock creates a local lock; Unlock changes the source [hypothesis]. The "at
+    /// #2538]. Lock and Unlock both change the source lock (`World::lock_source`), so a load
+    /// door locked from the side without its own XLOC keeps its partner's level and key
+    /// instead of gaining a keyless level-0 lock of its own [hypothesis, #2538, #7050:
+    /// capture run15b_a checked refusals and reads, not package locking]. The "at
     /// location" flags are applied as the package starts and at each periodic choice
     /// ([`Game::tick_packages`]) [design: how often the original checks is not known].
     /// Returns how many doors changed.
@@ -373,7 +376,10 @@ impl<'a> Game<'a> {
         for d in doors {
             let Some(l) = self.world.lock_of(d) else { continue };
             if locks && !l.locked {
-                changed += usize::from(self.world.lock(d, None).is_ok());
+                // The source, as `World::unlock` does; `World::lock` itself writes the
+                // reference's own lock, as script `Lock` wants (#7050).
+                let source = self.world.lock_source(d);
+                changed += usize::from(self.world.lock(source, None).is_ok());
             } else if unlocks && !locks && l.locked {
                 changed += usize::from(self.world.unlock(d).is_ok());
             }
