@@ -32,6 +32,7 @@ pub mod skin_curvature;
 pub mod tangents;
 pub mod terrain_sampling;
 pub mod texture;
+pub mod texture_namers;
 pub mod tone_input;
 
 pub use data::{ArchivePlugin, GameData};

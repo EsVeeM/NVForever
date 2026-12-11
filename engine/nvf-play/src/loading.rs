@@ -82,9 +82,10 @@ pub const CLOUDS_HOLD_SECS: f64 = 1.0;
 /// Real seconds after which a loading screen comes down whatever is still missing
 /// (logged as a warning), so a cell that never loads cannot hold the game forever.
 pub const TIMEOUT_SECS: f64 = 120.0;
-/// Real seconds a screen waits for pipelines alone once all else is in: a pipeline that
-/// never comes must not hold the game for [`TIMEOUT_SECS`] [engineering choice: about
-/// four times the longest wait measured, a Goodsprings start's 3.7 s].
+/// Real seconds a screen waits for pipelines alone once all else is in, counted from their
+/// last progress ([`Loading::pipelines_progressed`]): a pipeline that never comes must not
+/// hold the game for [`TIMEOUT_SECS`] [engineering choice: about four times the longest
+/// wait measured, a Goodsprings start's 3.7 s].
 pub const PIPELINE_CAP_SECS: f64 = 15.0;
 /// Render frames the start's screen is given to reach the window, the pipelines it is
 /// drawn with ready,
@@ -339,10 +340,12 @@ impl Loading {
         self.trip.is_some() || self.cover || self.start.is_some()
     }
 
-    /// Fewer pipelines are waited for than last frame: the cap's clock starts again, so the
-    /// cap ends a screen only after [`PIPELINE_CAP_SECS`] without progress. On macOS the
-    /// render thread spreads pipeline creates over the screen's frames (vendored bevy_render
-    /// `nvf_set_loading_screen`), and a steadily shrinking queue there is not stuck.
+    /// Fewer pipelines are waited for than the frame before (one was made): the cap's
+    /// clock starts again, so the cap ends a screen only after [`PIPELINE_CAP_SECS`] without
+    /// progress. A steadily shrinking queue is not stuck: on a cold driver cache a start can
+    /// compile for 40 s (#7331), and on macOS the render thread spreads pipeline creates over
+    /// the screen's frames (vendored bevy_render `nvf_set_loading_screen`). nvforever's
+    /// `world::loading_gate` calls it, on every platform.
     pub fn pipelines_progressed(&mut self) {
         self.pipelines_since = None;
     }

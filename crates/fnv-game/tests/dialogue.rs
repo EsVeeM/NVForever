@@ -3566,6 +3566,52 @@ fn the_runners_wait_talk_hears_a_goodbye_greeting_out_and_end_talk_after_the_end
     assert!(all.iter().all(|o| o.get("errors").is_none()), "{all:?}");
 }
 
+/// Issue #7324: the runner's `wait_talk` after a line whose end script opened a menu stops
+/// once the line is over, with the conversation held for the menu (#6331: the follow-up or
+/// the choices wait until it closes), instead of failing on the open menu; the input closes
+/// the menu and the conversation goes on. The Sink Jukebox's samples line in Old World
+/// Blues (INFO 0x010137DD, four message boxes from its end script) stalled the chain so.
+#[test]
+fn the_runners_wait_talk_stops_at_a_menu_the_lines_end_script_opened() {
+    use fnv_game::game::menus;
+    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
+        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x1173, &le16(0)), &[], &[])), ..L::default()
+    }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let end = f.data.infos[&FormId(0xF82)].end;
+    // B_ASK, which has the follow-up B_FOLLOW, ends in the barter menu.
+    f.data.infos.get_mut(&FormId(B_ASK)).unwrap().end = end;
+    let input: fnv_game::runner::Input = serde_json::from_value(json!({
+        "format": "fnv.dialogue.actions/1",
+        "actions": [
+            {"op": "talk", "actor": "TalkerREF"},
+            {"op": "wait_talk"},
+            {"op": "choose", "prompt": "tell me", "label": "asked"},
+            {"op": "wait_talk", "label": "held"},
+            {"op": "close_menus"},
+            {"op": "wait_talk", "label": "after"}
+        ]
+    }))
+    .unwrap();
+    let t = fnv_game::runner::run_dialogue(&f.data, &f.forms, &f.refs, &input, false).unwrap();
+    let all = t["observations"].as_array().unwrap();
+    let obs = |label: &str| all.iter().find(|o| o["label"] == label).cloned().unwrap();
+    assert!(all.iter().all(|o| o.get("errors").is_none()), "{all:?}");
+    assert_eq!(obs("asked")["info"], FormId(B_ASK).to_string());
+    // Held: the line is over and its end script ran, the menu is open, nothing offered yet.
+    let held = obs("held");
+    assert_eq!((held["state"].as_str(), held["choices"].as_u64(), held["held_by_menu"].as_u64()), (Some("choosing"), Some(0), Some(u64::from(menus::BARTER))));
+    let events = t["events"].as_array().unwrap();
+    let ended_ask = events.iter().position(|e| e["kind"] == "line_ended" && e["info"] == FormId(B_ASK).to_string()).expect("the line ended");
+    let follow = events.iter().position(|e| e["kind"] == "line_started" && e["info"] == FormId(B_FOLLOW).to_string()).expect("the follow-up was said");
+    let closed = events.iter().position(|e| e["kind"] == "menu_closed").expect("the menu closed");
+    assert!(ended_ask < closed && closed < follow, "the follow-up waited for the menu: {ended_ask} {closed} {follow}");
+    // Closed: the follow-up was said and the choices are offered.
+    let after = obs("after");
+    assert_eq!(after["state"], "choosing");
+    assert!(after["choices"].as_u64().unwrap() > 0 && after.get("held_by_menu").is_none(), "{after:?}");
+}
+
 /// The runner's `player_activate` of an actor ends in the default action of talking
 /// (`Outcome::Talk`), and the conversation opens with the greeting, as the play loop's
 /// activation does (nvf-play `talk_after`).

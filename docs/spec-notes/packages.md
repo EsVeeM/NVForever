@@ -429,20 +429,21 @@ location, in cell (radius ignored), near reference; the radius is editable.
   - **Do Not Control Target Movement** off: with a trigger location the target "will
     walk towards that location when the dialogue package starts", without one it "will
     stand still and wait for the actor to reach the activation distance". NVForever
-    walks the player for case 2 (a wait location of radius 0) with the flag off and
-    the player as the target: once the player is within the activate distance and in
-    the actor's sight but outside the trigger location (a box or a radius), the player
-    walks, at walking pace and with the movement keys set aside, to the nearest point
-    48 units inside the box (or within three quarters of the radius), and the
-    conversation opens there (`fnv_ai` `lead_player`, `Game::player_lead`, nvf-play
-    `dialogue_lead_walks`) [hypothesis: when the walk starts, its pace and where it
-    ends; observer check 186]. A walk that gets no nearer its point (8 units) for 1.5 s,
-    something solid in the way, ends and the actor talks where the player stands
-    (`fnv_ai::carry::LEAD_STUCK_SECONDS`) [our choice: the player is never held walking
-    into a wall]. A trigger location that is a cell, or a reference with
-    neither radius nor box, keeps the plain case 2. Within `LEAD_AGAIN_SECONDS` (30 s) of a conversation
-    from its Dialogue package the same actor does not walk the player in again; it
-    talks where the player stands [our choice, #3464; observer check 280]. Harland in
+    never walks the player [design: owner decision 2026-12-10, #7293: the flag is read
+    as moving an NPC target only; before, the player was walked into the trigger
+    location (#2465), and once took the player's controls for a 1,000-unit walk after
+    a fight]. For case 2 (a wait location of radius 0) with the flag off and the
+    player as the target, the actor waits instead: a player within the activate
+    distance but outside the trigger location (a box or a radius) is not greeted
+    until they step into it, and the conversation opens there; the wait is logged
+    once (`fnv_ai` `AiEvent::AwaitsTrigger`) [documented: the trigger location is
+    "where the target must be to trigger the actor to begin moving towards the target
+    to initiate dialogue"; hypothesis: that the original does not greet at the
+    activate distance first; observer check 186]. A trigger location that is a cell,
+    or a reference with neither radius nor box, keeps the plain case 2. Within
+    `TRIGGER_AGAIN_SECONDS` (30 s) of a conversation from its Dialogue package the
+    same actor does not wait for the trigger location again; it talks where the player
+    stands [our choice, #3464; observer check 280]. Harland in
     the REPCONN basement (REPCONHarlandDialogPackage 0x00080773: wait location the
     XMarker 0x0008F0C2 radius 0, trigger location the doorway trigger 0x00080775,
     activate distance 1200, its end script sets the trigger's `HarlandTalked` to 2) has
@@ -450,8 +451,8 @@ location, in cell (radius ignored), near reference; the radius is editable.
     the doorway: `OnTriggerEnter player` calls `HarlandREF.ResetAI` and sets
     `HarlandTalked` to 0 [observed: `fnvtool script decompile --form 0x0008F6FE`]. The
     package taken up afresh found the leaving player within 1200 units and outside the
-    doorway box, walked them back into it, greeted, and so on for every try: the player
-    could not leave. Scripts count on it: Paladin Ramos's "Follow me" (INFO
+    doorway box, walked them back into it (the walk of #2465, since removed), greeted,
+    and so on for every try: the player could not leave. Scripts count on it: Paladin Ramos's "Follow me" (INFO
     000A3CE0, HVRamosEntryDialogPackage, activate distance 300) disables the controls
     and leaves the escort to the OnTrigger block of HVRamosTargetDialogTrigger, which
     moves Ramos and the player to HiddenValley02 and gives the controls back only

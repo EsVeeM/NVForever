@@ -184,7 +184,9 @@ pub struct GameConfig {
     /// [decision: test runs only; boxes with a choice still wait for the player].
     #[serde(default)]
     pub answer_ok_boxes: bool,
-    /// The host resolves vetoed KillActor limb requests against posed body data.
+    /// The host resolves dismemberment against posed body data after the hit: vetoed
+    /// KillActor limb requests, and the roll of a killing hit, before whose result the
+    /// victim's OnDeath waits ([`Game::run_held_deaths`], #7230).
     #[serde(default)]
     pub resolve_scripted_dismemberment: bool,
 }
@@ -2572,11 +2574,6 @@ pub struct Game<'a> {
     /// the activator (IsActorTalkingThroughActivator, `crate::talking_activators`). Not
     /// saved.
     pub talking_through: Option<(FormId, FormId)>,
-    /// An actor's Dialogue package walks the player to its trigger location before it
-    /// talks ("Do Not Control Target Movement" off, `fnv_ai`): where to, set again by
-    /// every AI update that needs it. The engine walks the player there while it is
-    /// fresh ([`PlayerLead::fresh`]). Not saved.
-    pub player_lead: Option<PlayerLead>,
     /// A farewell's end result script is running ([`Speech::farewell`], `Game::end_line`).
     /// Not saved: a save never lands inside a script.
     pub(crate) farewell_ending: bool,
@@ -2647,6 +2644,10 @@ pub struct Game<'a> {
     /// Deaths during a script run (KillActor, a script's damage) whose OnDeath blocks wait
     /// for the outermost script to finish, with their killers ([`Game::kill`]).
     deferred_deaths: Vec<(FormId, Option<FormId>)>,
+    /// Deaths from a hit whose OnDeath blocks wait for the host to roll the killing hit's
+    /// dismemberment ([`Game::run_held_deaths`]; only with
+    /// `GameConfig::resolve_scripted_dismemberment`).
+    held_deaths: Vec<(FormId, Option<FormId>)>,
     /// An NPC or creature leveled list changed during a script run, and the placed actors'
     /// inventory sources have not been worked out again since
     /// ([`Game::refresh_actor_inventory_sources`]). The refresh walks every placed actor,
@@ -3100,28 +3101,6 @@ impl GameSnapshot {
 
 pub const SNAPSHOT_FORMAT: &str = "fnv.game.state/1";
 pub(crate) const LAMBDA_SNAPSHOT_FORMAT: &str = "fnv.game.state/2-lambda-handles";
-
-/// The player led by an actor's Dialogue package to its trigger location
-/// ([`Game::player_lead`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlayerLead {
-    /// The actor whose package leads.
-    pub by: FormId,
-    /// The point to walk to, in the player's space.
-    pub to: [f32; 3],
-    /// When it was last set ([`Game::time`]).
-    pub at: f64,
-}
-
-impl PlayerLead {
-    /// How long a lead holds without being set again [our choice: a few AI updates].
-    pub const HOLD_SECONDS: f64 = 0.5;
-
-    /// Whether the lead still holds at game time `now`.
-    pub fn fresh(&self, now: f64) -> bool {
-        now - self.at <= Self::HOLD_SECONDS
-    }
-}
 
 /// The fields of this crate whose value is a tuple of form IDs alone
 /// (`Option<(FormId, FormId)>`, `Option<(FormId, Option<FormId>)>`), by name, for
@@ -3818,7 +3797,6 @@ impl<'a> Game<'a> {
             said_day: BTreeMap::new(),
             dialogue: None,
             talking_through: None,
-            player_lead: None,
             farewell_ending: false,
             line_after_menu: None,
             farewell_then: None,
@@ -3837,6 +3815,7 @@ impl<'a> Game<'a> {
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
             deferred_deaths: Vec::new(),
+            held_deaths: Vec::new(),
             actor_sources_stale: false,
             #[cfg(test)]
             actor_source_walks: 0,
@@ -6351,6 +6330,29 @@ impl<'a> Game<'a> {
         self.deferred_deaths.push((r, killer));
     }
 
+    /// `r` died of a hit while the host rolls dismemberment after hits: its OnDeath runs
+    /// once the roll is recorded ([`Game::run_held_deaths`]).
+    pub(crate) fn hold_death(&mut self, r: FormId, killer: Option<FormId>) {
+        self.held_deaths.push((r, killer));
+    }
+
+    /// The OnDeath blocks of the deaths from hits held for their dismemberment roll
+    /// ([`Game::hold_death`]): the host calls this once it has rolled the frame's hits, so
+    /// an OnDeath block's `IsLimbGone` sees the part the killing hit took. The three bounty
+    /// Fiends' OnDeath blocks pick the mangled head by `IsLimbGone 1` [observed:
+    /// FalloutNV.esm, CookCookScript 0x000F81BB, FiendVioletScript 0x000F81B9,
+    /// FiendDriverNephiScript 0x000F81BA; #7230]. In the original the OnDeath event came
+    /// fDyingTimer (2 s) after the death (npc-behaviour-compare.md §16.3), long after the
+    /// hit's dismemberment [hypothesis: that the roll comes before OnDeath; the 2 s
+    /// delay itself is not made here]. The next frame's [`Game::tick`] runs any left.
+    pub fn run_held_deaths(&mut self) {
+        while !self.held_deaths.is_empty() {
+            for (r, killer) in std::mem::take(&mut self.held_deaths) {
+                self.on_death(r, killer);
+            }
+        }
+    }
+
     /// The OnDeath blocks of deaths during the script run that just ended; deaths in those
     /// blocks run theirs after them.
     fn run_deferred_deaths(&mut self) {
@@ -6443,6 +6445,8 @@ impl<'a> Game<'a> {
     /// ran, each after the previous one was closed, layer5-captures.md §10.1–10.2].
     pub fn tick(&mut self) {
         self.frame += 1;
+        // A death from a hit whose dismemberment roll did not come in its frame.
+        self.run_held_deaths();
         self.sync_knvse_ini();
         self.expire_temp_refs();
         self.sync_player_level();

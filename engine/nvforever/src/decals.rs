@@ -939,7 +939,7 @@ mod tests {
             };
             let material = emit_decal(&mut world, Some(name), false);
             let h = material.normal_map_texture.as_ref().unwrap();
-            bc5_fixture::normal(world.resource::<Assets<Image>>(), h, size);
+            bc5_fixture::normal(world.resource::<Assets<Image>>(), h, size, name == "unsigned.dds");
             assert_ne!(h, &linear);
             assert_eq!(material.reflectance, nvf_assets::nif_spawn::UNMASKED_SPECULAR);
             assert!(material.specular_texture.is_none(), "synthesized alpha is not a decal mask");

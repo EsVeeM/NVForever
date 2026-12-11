@@ -5638,7 +5638,8 @@ limit, occlusion culling, and the World and Animation rows.
 | `authored-reflections` | the run's switch is on with the row and Authored materials (opt-in def, metallic 1); the world camera's cube is made only where the mount has an authored set with an `_orm`; it reaches authored materials only | different: on only where the mount has an authored set with an `_orm`. The pairing edit then goes into every view's loop, and once the cube is ready (gate installed) the world view keeps the sky's diffuse image-based light with the cube's specular paired onto it (#6124): authored materials read the cube, every other surface reflects the sky's diffuse cube along its reflection. That view, its sky diffuse included, stays at `light_unit()` under any visual preset. The cube is made from the directional light (sun, moon or interior light) encoded back to display values, with Physical's gain on it divided out (#5133), and outdoors its sky and sun lobe through Tony McMapface's inverse, so the view's curve gives the dome back | reflection_sky.rs:219-222, :1021-1023, :1029-1045, :1172-1186, :1191-1192, :1218-1228; main.rs:2373-2379; nvf-assets authored.rs:1246-1252; physical_ibl.rs:1328-1343, :1353-1359, :1446-1477; nvf-assets reflection_cube.rs:454-469; lights.rs:316-317, :397-409; lights/reflection_gate.rs:34-74, :102-129 |
 | `terrain-height-blend` | height-based layer blending (§3.12) | same | no `physical_pbr()` or `NVF_PHYSICAL_PBR` in its code (terrain.rs:634-642; terrain_weights.wesl); the landscape's own def: terrain.rs:679-683 |
 | `terrain-anti-tiling` | layer anti-tiling (§3.13) | same | no `physical_pbr()` or `NVF_PHYSICAL_PBR` in its code (terrain.rs:676-678; nvf-assets terrain_sampling.rs, terrain_sampling.wesl, terrain_pbr.wesl) |
-| `terrain-parallax` | parallax from height maps: an authored set's, or the height map a ground pack keeps in the landscape diffuse's DXT5 alpha (#3486) | different: a self-shadow through the height maps toward the directional light brightest on the GPU (its colour times its illuminance, by luminance); its result (darkest at full occlusion, faded in as that light rises above the surface in tangent space, faded with distance) multiplies `directional_shadow_factor`, so it dims every shadow-casting directional light on that surface; main pass only; the march, under both, never runs with Terrain anti-tiling on (#6127) | terrain.wesl:574-623, :1047-1049; terrain.rs:628, :646-654, :679-683, :819-821; vendor bevy_pbr pbr_functions.wesl:685-694, light.rs:2575 |
+| `terrain-parallax` | parallax from height maps: an authored set's, or the height map a ground pack keeps in the landscape diffuse's DXT5 alpha (#3486) | different: a self-shadow through the height maps toward the directional light brightest on the GPU (its colour times its illuminance, by luminance); its result (darkest at full occlusion, faded in as that light rises above the surface in tangent space, faded with distance) multiplies `directional_shadow_factor`, so it dims every shadow-casting directional light on that surface; main pass only; the march, under both, never runs with Terrain anti-tiling on (#6127) | terrain.wesl:578-627, :1051-1053; terrain.rs:698, :716-724, :749-753, :924-926; vendor bevy_pbr pbr_functions.wesl:685-694, light.rs:2575 |
+| `terrain-parallax-depth` | multiplies every landscape height map's depth by its factor (0 to 200 %, #7342), above 100 % with the march's scale and most steps grown alike | different: `terrain-parallax`'s self-shadow reads the same scaled values, so below 100 % its shadows shorten and lighten, and above it they reach farther across the ground at the 100 % darkness | terrain.rs:664-667, :882; terrain.wesl:578-627 |
 | `mesh-terrain-blend` | meshes blend into the land (§3.14) | same | no `physical_pbr()` in mesh_terrain_blend.rs; no `NVF_PHYSICAL_PBR` in its shader branch (nvf-assets nif_material.wesl:1328-1356) or nif_surface_bindings.wesl |
 | `distant-lights` | glows of far lamps at night, added over the frame behind in display values (held to a ceiling or the frame's own); the view's fog dims them by its transmittance only (§3.22) | different: a longer reach, a higher cap and peak, a larger listing budget; the hue is decoded to linear and the glow added to the HDR frame as linear radiance, with no display-value sum and no ceiling, so it reaches the bloom and Tony McMapface (#6203); far round glows (not shafts drawn as shafts) are drawn wider, dimmer per pixel and softer; fog by transmittance only, but outdoors with the physical aerial table bound the fog call is the table's (the glow material takes the def, see `desert-haze`), so its transmittance (its in-scatter cancels) | distant_lights.rs:195-202, :1089-1120; distant_lights.wesl:108-117, :133-168, :175-184, :224-239, :287-304; physical_aerial_hook.rs:10-21; physical_aerial.wesl:21-41 |
 | `hdr-output` | the clip's HDR form (`GAME_HDR`) keeps light above 1 once the window's surface is HDR; the expansion pass maps it towards the peak | different: neither `GAME_HDR` nor the clip is installed; the view keeps Tony McMapface (or a visual preset's curve, AgX or Blender Filmic, see `tonemap-preset`). The expansion pass still runs, with no branch on lighting: its first step still stretches the picture's top, above the knee, towards the peak; its second step, for light above 1, gets only what passes after the tonemapper add over 1 (such as the own Bloom), since the curve maps into 0..1 (all three curves are read from lookup tables; the tables' range from their design, not read here) | lights.rs:75, :238-255, :259-261, :267-270, :280-284; tone_presets.rs:124-133; hdr.rs:369-375; hdr_expand.wesl:82-105; vendor bevy_core_pipeline tonemapping.wesl:90-93, :214-216, :222-226, :412-420 |
@@ -5681,6 +5682,66 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   one-dimensional passes sized by depth [documented: Jimenez, Sundstedt and Gutierrez
   2009, "Screen-Space Perceptual Rendering of Human Skin"; Jimenez et al. 2015,
   "Separable Subsurface Scattering"] (`sss/screen.rs`, `sss_screen.wesl`).
+  *The fog and the split* (#6854): the pass draws the blurred diffuse share times the
+  skin's post-scatter colour plus the specular light, so the fog cannot go on the diffuse
+  share the skin's fragments draw. It did until #6854 (found by reading the code, not yet
+  pictured): the fog's colour came back multiplied by the skin's and the highlights went
+  unfogged, so fogged faces and hands would stand out darker and skin-tinted [hypothesis].
+  Now the material's post-lighting step, on a fragment carrying the skin's mark, fogs the
+  whole colour (diffuse share × post-scatter colour + specular) and the specular light
+  alone, each as every other surface is fogged (fog.rs, with the haze and the aerial
+  perspective); the diffuse share leaves as max(fogged whole − fogged specular, 0) over
+  the post-scatter colour (the clamp a guard: the whole colour is never below its specular
+  light, and a fog that keeps the order of colours keeps it so), and the specular buffer
+  holds the fogged specular light (sss.wesl `nvf_skin_split_fogged`). What the pass then
+  draws [design; the arithmetic in sss/screen.rs tests
+  `the_skin_split_fogs_the_recombined_colour_once`,
+  `display_fog_under_the_blur_is_the_blur_of_the_fogged_colours` and
+  `display_fog_under_the_blur_with_a_changing_skin_colour_takes_either_sign`]: where the
+  blur leaves the light as drawn (always once the kernel's 8 mm spans under half a pixel,
+  sss_screen.wesl `px_per_mm`: beyond about 700 units of view depth at 720 lines drawn and
+  the default `--fov 75` [design: computed from the code, sss/screen.rs `prepare`'s focal
+  length over `MM_PER_UNIT`, not measured]), the fogged whole colour, up to the 8-bit
+  post-scatter colour (binding 51 keeps its square root in 8 bits). Under the blur each
+  tap's share comes fogged, the fog applied before the blur, so the pixel is the blur of
+  the fogged colours, not the fog of the blurred colour. The two are the same, for any
+  blur, under a fog affine in the colour (colour × T + L, T the same over the few
+  millimetres the blur reaches): the game's fog blended in linear light, which is the
+  interiors' (sky.rs `apply_cell_fog_scaled` hands fog.rs `falloff` display = false for an
+  interior cell's fog, true for the weather's fog outdoors [documented: sky.rs]), and the
+  Physical aerial perspective LUT (physical_aerial.wesl `nvf_apply_physical_aerial`,
+  colour × transmittance + in-scatter). Under Physical lighting, which the split needs,
+  that LUT takes the game fog's place outdoors whenever it is made (physical_aerial.rs
+  `update_physical_aerial`: not indoors, an atmospheric fog, the LUT ready;
+  physical_aerial_hook.rs compiles its call in place of the game fog's) [hypothesis: read
+  from the code; the run below shows the stills, not which fog drew them], so the split's
+  skin is normally fogged exactly indoors and out. The fog blended in display values
+  (fog.rs `GAME_FOG`, outdoors where the LUT is not there) is concave in the colour. Where
+  the skin's post-scatter colour and specular light are the same across the kernel, the
+  blurred skin there comes out darker than the fog of the blurred colour, never brighter,
+  by the gap between them: fog share 0.3, fog display value 0.75, two taps at half weight
+  with whole colours 0.01 and 1 and no specular light give 0.460 against 0.513, about 10 %
+  darker in linear light, and a 2:1 step between the taps under 1 %. Where the
+  post-scatter colour (or the specular light) changes between taps the error takes either
+  sign: each tap carries (fogged whole − fogged specular) over its own post-scatter
+  colour, its diffuse share times the fog's slope from its specular light, steeper on
+  darker skin, and the pass multiplies the blur by the centre's colour, so a bright centre
+  tapping darker skin (a mole, the lips) comes out brighter: the same fog, diffuse share 1
+  and no specular light at both taps, post-scatter colour 0.6 at the centre tapping 0.2 at
+  half weight, give 0.674 against 0.579, about 16 % brighter, and the other way round
+  0.250 against 0.281, about 11 % darker. The desert haze and the display-value aerial
+  perspective blend in display values too and should behave alike [hypothesis: the
+  aerial's sun lobe not worked through]. The hairline shade still multiplies the finished
+  pixel, its fog included, as before. No smoke scenario covers the linear interior fog:
+  `physical-skin-fog-screen` and `physical-skin-fog` stand outdoors under a weather
+  FalloutNV.esm carries (DLC01PittWthrBasic01), used only for its thick near fog (23 % at
+  1,000 units; under the dust storm's 1 % their stills showed no difference [observed]),
+  by the code under the aerial perspective LUT [hypothesis]. Run on 2026-12-10 (RTX 5070
+  Ti, 1280x720) with Sunny turned to the camera, at 600 units, inside the blur's reach,
+  upstream main drew her face and arms darker than her fogged armour and this change draws
+  them fogged like the rest, up to 23 to 26 of 255 levels apart on the skin [observed].
+  Without the split (multisampling, `NVF_SSSS=0`, Subsurface scattering off) the
+  material's step is the one line it was and none of this compiles.
 - **Skin, revision of 2026-11-26** (experimental, the owner to tune by eye; the numbers
   are starting values from the owner's skin research notes, [hypothesis] unless the table
   says otherwise): the shadow is read on skin and hair to 30° past the terminator (the

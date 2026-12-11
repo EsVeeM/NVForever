@@ -13,13 +13,13 @@
 //! | `gpu_error` | a GPU error stopped the game: out of GPU memory, a lost device (crash.rs `render_error`) |
 //! | `path_failure` | an actor cannot reach the place of its package (residents.rs) |
 //! | `script_loop` | one script has errored [`SCRIPT_ERRORS`] times; the event says the first `error`, the `last_error` when it differs (each cut to [`SCRIPT_ERROR_CHARS`]) and the `function` the error names, if it names one ([`named_function`], #6809) |
-//! | `missing_asset` | a model, texture, actor file or particles failed to load (nvf-assets guard.rs); a model or actor file a plugin's record names says the `plugin`, and one the base game's own data names and no archive has is not reported (asset_sources.rs, #3045) |
+//! | `missing_asset` | a model, texture, actor file or particles failed to load (nvf-assets guard.rs); a model or actor file a plugin's record names says the `plugin`, and one the base game's own data names and no archive has is not reported (asset_sources.rs, #3045), nor a texture no archive has that only base-archive meshes named (nvf-assets texture_namers.rs, #6069) |
 //! | `save_trouble` | a save failed to write, or a load fell back to the main menu |
 //! | `audio` | no audio output device; a spoken line without its voice file (not a line with no words, such as `...`) |
 //! | `hitch` | a frame over [`HITCH_MS`] outside a load and the [`HITCH_SETTLE_SECS`] after one, and not with the game away (the window unfocused, covered or minimised, the app suspended, the second after each, or a frame of 30 s or more: `mod.rs` `away_frame`, #3043) |
 //! | `slow_load` | a loading screen up longer than [`SLOW_LOAD_MS`] |
 //! | `player_stuck` | movement held [`STUCK_SECS`] with under [`STUCK_UNITS`] moved, while playing |
-//! | `controls_locked` | [design, #2403] an unchanged dialogue, menu or script control lock for [`CONTROLS_LOCKED_SECS`] with [`CONTROLS_LOCKED_PRESSES`] recent press edges |
+//! | `controls_locked` | [design, #2403] an unchanged dialogue, menu or script control lock for [`CONTROLS_LOCKED_SECS`] with [`CONTROLS_LOCKED_PRESSES`] recent press edges; not the new game's opening holding the controls in Doc Mitchell's house as its data does (controls.rs `opening_lock`, #6071) |
 //! | `memory` | RAM or VRAM in use over [`MEMORY_SHARE`] of the budget (memory_budget.rs), once a game is loaded (not in the `viewer` state at the start, when the RAM in use is other programs') |
 //! | `softlock` | the player is held and nothing in the game moves on to let them go: controls off or restrained with no story event, a conversation with no line and no choice, a line that never ends, a menu that never opens (nvf-play softlock.rs, `fnv_game::softlock`) |
 //!
@@ -234,8 +234,16 @@ pub enum Sourced {
 
 /// Judge one event: only a `missing_asset` for a model or an actor file is looked up.
 /// `sources`: the list when it is made; `listing`: it was asked for; `waited`: seconds
-/// this event has waited for it.
+/// this event has waited for it. A texture no archive holds that only the base game's own
+/// meshes named is the game's own (nvf-assets texture_namers.rs, #6069).
 pub fn sourced(kind: &str, detail: &Value, sources: Option<&super::asset_sources::Sources>, listing: bool, waited: u64) -> Sourced {
+    if kind == "missing_asset" && detail["what"].as_str() == Some("texture") {
+        let file = detail["file"].as_str().unwrap_or("");
+        return match file.split_once(": ") {
+            Some((path, "not in any archive")) if nvf_assets::texture_namers::named_by(path).base_only() => Sourced::GamesOwn("the base game's meshes".into()),
+            _ => Sourced::Plain,
+        };
+    }
     if kind != "missing_asset" || !matches!(detail["what"].as_str(), Some("model" | "actor file")) {
         return Sourced::Plain;
     }
@@ -559,6 +567,20 @@ mod tests {
         assert_eq!(sourced("missing_asset", &gun, None, true, SOURCES_WAIT_SECS), Sourced::Plain);
         assert_eq!(sourced("missing_asset", &gun, None, false, 0), Sourced::Plain);
         assert_eq!(sourced("missing_asset", &event("texture", "x.dds: gone"), None, true, 0), Sourced::Plain);
+    }
+
+    /// #6069: a texture no archive holds that only base-archive meshes named is not
+    /// reported; one a mod's mesh named is, and so is a base mesh's texture that is broken.
+    #[test]
+    fn a_base_meshs_dangling_texture_is_the_games_own() {
+        let event = |file: &str| json!({ "what": "texture", "file": file });
+        nvf_assets::texture_namers::note(["architecture\\r6069\\memorial_em.dds", "r6069\\broken.dds"], true);
+        nvf_assets::texture_namers::note(["textures\\r6069\\gun_n.dds"], false);
+        let own = Sourced::GamesOwn("the base game's meshes".into());
+        assert_eq!(sourced("missing_asset", &event("textures\\architecture\\r6069\\memorial_em.dds: not in any archive"), None, true, 0), own, "no wait for the model list");
+        assert_eq!(sourced("missing_asset", &event("textures\\r6069\\gun_n.dds: not in any archive"), None, true, 0), Sourced::Plain, "a mod's mesh");
+        assert_eq!(sourced("missing_asset", &event("textures\\r6069\\broken.dds: bad header"), None, true, 0), Sourced::Plain, "in an archive, broken");
+        assert_eq!(sourced("missing_asset", &event("textures\\r6069\\unseen.dds: not in any archive"), None, true, 0), Sourced::Plain, "no mesh seen naming it");
         assert_eq!(kind("WARN", "save: failed: disk full"), Some("save_trouble"));
         assert_eq!(classify("WARN", "softlock: controls_held for 30 s: scripts hold the controls (movement)"), Some(Found::Now("softlock", json!({ "what": "controls_held", "line": "for 30 s: scripts hold the controls (movement)" }))));
         assert_eq!(kind("WARN", "load: C:\\s.nvfsave: bad header; starting again on the main menu"), Some("save_trouble"));

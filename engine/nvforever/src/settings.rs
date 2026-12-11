@@ -2000,6 +2000,15 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         // By the anti-tiling switch alone: it differs from where anti-tiling applies only with the test argument `--terrain-tile 0`.
         parallax_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_anti_tiling))
     });
+    // #7342: the terrain parallax's depth, 0 to 200 % in steps of 10 (terrain.rs
+    // `TerrainParallaxDepth`, applied at once by `sync_parallax_depth`); greyed in the game
+    // while Terrain parallax is off or greyed (`parallax_depth_status`), in the launcher by the
+    // shared rules, which name the same three rows.
+    nvf_play::settings::set_needs_in_game(app, TERRAIN_PARALLAX_DEPTH_KEY, |w| {
+        let g = w.get_resource::<Graphics>();
+        parallax_depth_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_parallax), g.is_some_and(|g| g.terrain_anti_tiling))
+    });
+    add_setting(app, Setting::slider(TERRAIN_PARALLAX_DEPTH_KEY, GROUP_GRAPHICS, "Terrain parallax depth", TERRAIN_PARALLAX_DEPTH_NOTE, parallax_depth_slider()));
     // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
     // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
     // wanted at a strength above 0 (they yield to it where it draws, shafts.rs): the game's page
@@ -2069,6 +2078,54 @@ pub(crate) fn parallax_status(session: bool, row: bool, anti_tiling: bool) -> Op
         (true, _) => anti_tiling.then_some(PARALLAX_ANTI_TILING),
         (false, true) => Some(PARALLAX_RESTART),
         (false, false) => Some(PARALLAX_NEEDS),
+    }
+}
+
+/// The Terrain parallax depth row's key (#7342; terrain.rs `TerrainParallaxDepth`).
+pub(crate) const TERRAIN_PARALLAX_DEPTH_KEY: &str = "terrain-parallax-depth";
+
+/// The Terrain parallax depth row's note [design, #7342]: what 100 % and 0 % are, and where
+/// the cost is: above 100 % the march takes up to twice the steps; at 0 % the materials keep
+/// the parallax pipeline, though its march stops before reading a height map (terrain.wesl
+/// `parallax_shift`: no layer with a depth), so the switch off is the free choice.
+pub(crate) const TERRAIN_PARALLAX_DEPTH_NOTE: &str = "How deep ground relief looks: 100% is each height map's own depth, 0% flat. Above 100% costs more GPU time; Terrain parallax off costs none.";
+
+/// The NEEDS words of the Terrain parallax depth row while Terrain parallax is off
+/// (nvf_settings_layout `NEEDS`).
+pub(crate) const PARALLAX_DEPTH_NEEDS: &str = "Needs Terrain Parallax.";
+
+/// The Terrain parallax depth row's availability in the game: greyed as Terrain parallax is
+/// greyed for the run's Authored materials ([`parallax_status`]'s words), then while that row
+/// is off (`parallax`), then while Terrain anti-tiling is on, in the shared rules' order
+/// (NEEDS before NEEDS_CHOICE): nothing it sets is drawn then [design, #7342].
+pub(crate) fn parallax_depth_status(session: bool, authored: bool, parallax: bool, anti_tiling: bool) -> Option<&'static str> {
+    match parallax_status(session, authored, false) {
+        Some(why) => Some(why),
+        None if !parallax => Some(PARALLAX_DEPTH_NEEDS),
+        None => anti_tiling.then_some(PARALLAX_ANTI_TILING),
+    }
+}
+
+/// The Terrain parallax depth's slider: the part factor / 2 (0..=1) in steps of 0.05 (10 %),
+/// shown as 0 to 200 %; read from and written to `TerrainParallaxDepth` (made when it is not
+/// there yet: the INI is read before every plugin's resource may exist), as
+/// [`air_strength_slider`] is [design, #7342].
+fn parallax_depth_slider() -> Slider {
+    use crate::terrain::TerrainParallaxDepth;
+    Slider {
+        get: |w| w.get_resource::<TerrainParallaxDepth>().copied().unwrap_or_default().part(),
+        set: |w, v| {
+            let next = TerrainParallaxDepth::from_part(v);
+            match w.get_resource_mut::<TerrainParallaxDepth>() {
+                Some(mut s) => {
+                    s.set_if_neq(next);
+                }
+                None => w.insert_resource(next),
+            }
+        },
+        min: 0.0,
+        step: 0.05,
+        shown: Some(TerrainParallaxDepth::shown),
     }
 }
 
@@ -2932,8 +2989,10 @@ mod fsr_settings_tests {
     fn the_shared_rules_name_real_choices() {
         let upscalers: Vec<&str> = UPSCALERS.iter().map(|(n, _)| *n).collect();
         let frame_gen: Vec<&str> = crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name()).collect();
+        let voice_modes = vec!["Push to Talk", "Open Mic"];
         for (row, parent, choices) in nvf_play::settings_layout::SHOWN_WITH {
             let names = match *parent {
+                "coop-voice-mode" => &voice_modes,
                 UPSCALER_KEY => &upscalers,
                 FRAME_GENERATION_KEY => &frame_gen,
                 other => panic!("{row}: a rule on {other}; name its choices here"),
@@ -3946,6 +4005,7 @@ dlss-model=Preset K
             ("terrain-height-blend", &["--graphics", "--graphics-only"]),
             ("terrain-anti-tiling", &["--graphics", "--graphics-only"]),
             ("terrain-parallax", &["--graphics-only"]),
+            (TERRAIN_PARALLAX_DEPTH_KEY, &[]),
             ("light-shafts", &["--graphics", "--graphics-only"]),
             ("heat-haze", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
@@ -4115,6 +4175,70 @@ dlss-model=Preset K
         let note = app.world().resource::<nvf_play::settings::Settings>().list()[i].note;
         assert!(!note.contains("original"), "the page note says what the row adds, not what the original lacks (observer check 268: it draws none)");
         assert!(note.contains("anti-tiling") && note.contains("diffuse alpha"), "{note}");
+    }
+
+    /// #7342: the Terrain parallax depth row is a slider of 0 to 200 % in steps of 10 from
+    /// 100 %, with no command-line switch and a note of two lines' worth; it sets
+    /// `TerrainParallaxDepth`; in the game it is greyed while Terrain parallax is greyed (by
+    /// this run's Authored materials, or anti-tiling) or off, with the shared rules' words in
+    /// their order, and a greyed slider is not moved.
+    #[test]
+    fn the_terrain_parallax_depth_row_scales_and_greys_with_terrain_parallax() {
+        use crate::terrain::TerrainParallaxDepth;
+        assert_eq!(parallax_depth_status(true, true, true, false), None);
+        assert_eq!(parallax_depth_status(true, false, true, false), None, "as Terrain parallax: this run's Authored materials decide");
+        assert_eq!(parallax_depth_status(true, true, false, false), Some(PARALLAX_DEPTH_NEEDS));
+        assert_eq!(parallax_depth_status(true, true, true, true), Some(PARALLAX_ANTI_TILING));
+        assert_eq!(parallax_depth_status(true, true, false, true), Some(PARALLAX_DEPTH_NEEDS), "the NEEDS words before the NEEDS_CHOICE ones");
+        assert_eq!(parallax_depth_status(false, false, true, true), Some(PARALLAX_NEEDS), "the Authored materials words first");
+        assert_eq!(parallax_depth_status(false, true, false, false), Some(PARALLAX_RESTART));
+        let shared: Vec<_> = nvf_play::settings_layout::needs(TERRAIN_PARALLAX_DEPTH_KEY).iter().map(|r| (r.parent, r.choices, r.why)).collect();
+        assert_eq!(
+            shared,
+            [("authored-materials", &[][..], PARALLAX_NEEDS), ("terrain-parallax", &[][..], PARALLAX_DEPTH_NEEDS), ("terrain-anti-tiling", &["Off"][..], PARALLAX_ANTI_TILING)],
+            "the same words and order as the shared rules"
+        );
+        assert!(TERRAIN_PARALLAX_DEPTH_NOTE.chars().count() <= 150, "two lines' worth");
+        let mut app = rows_app();
+        let (switch, i) = (row(&app, "terrain-parallax"), row(&app, TERRAIN_PARALLAX_DEPTH_KEY));
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Terrain parallax depth", TERRAIN_PARALLAX_DEPTH_NOTE, ""));
+        let slider = s.slider.expect("a slider");
+        assert_eq!(nvf_play::settings::slider_values(&slider), 21, "0 % to 200 % in steps of 10 %");
+        assert_eq!((slider.text(0.0), slider.text(slider.step), slider.text(1.0)), ("0%".to_string(), "10%".to_string(), "200%".to_string()));
+        assert_eq!((slider.get)(app.world()), 0.5, "100 % by default (no resource yet: the default)");
+        let status = |app: &App| app.world().resource::<Settings>().disabled_status(app.world(), i);
+        assert!(!app.world().resource::<Graphics>().terrain_parallax);
+        assert_eq!(status(&app), Some(PARALLAX_DEPTH_NEEDS), "Terrain parallax off");
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 1.0), None, "greyed: not moved");
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), switch), Some(true));
+        assert_eq!(status(&app), None);
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 1.0), Some(1.0));
+        assert_eq!(*app.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(2.0), "200 %");
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 0.25), Some(0.25));
+        assert_eq!(*app.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(0.5), "50 %");
+        app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = true;
+        assert_eq!(status(&app), Some(PARALLAX_ANTI_TILING), "greyed as Terrain parallax is");
+    }
+
+    /// #7342: the depth is kept in the INI by its key (the slider's part) and read back at the
+    /// start.
+    #[test]
+    fn the_terrain_parallax_depth_is_kept_in_the_ini() {
+        use crate::terrain::TerrainParallaxDepth;
+        let dir = std::env::temp_dir().join(format!("nvf-terrain-parallax-depth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let mut app = ini_app(&path, "[Settings]\nterrain-parallax=1\nterrain-parallax-depth=0.75\n", UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*app.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(1.5), "the stored 150 %");
+        let i = row(&app, TERRAIN_PARALLAX_DEPTH_KEY);
+        nvf_play::settings::set_slider(app.world_mut(), i, 0.25);
+        let ini = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, TERRAIN_PARALLAX_DEPTH_KEY), Some("0.25".to_string()), "{ini}");
+        let again = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*again.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(0.5), "50 % at the next start");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #5135: the Eye adaptation row is greyed in the game only while neither the light glow

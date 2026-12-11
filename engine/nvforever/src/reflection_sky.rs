@@ -43,6 +43,11 @@
 //!   [`LAMP_DISTANCE`] of the eye and whose sphere reaches the box, the nearest
 //!   [`MAX_LAMPS`] ([`pick_lamps`]); the cell's ambient, directional light and fog. With no
 //!   lamp and only the default box, stage 1's interior content above, exactly.
+//! - **Room probes** ([`room_probes`], #6108): in an interior with room markers, each of the
+//!   rooms nearest the eye also gets a light probe with a cube of its own box and lamps, seen
+//!   from the eye moved into that box, so a room seen through a portal reflects its own room
+//!   rather than the one the eye stands in. The camera's cube serves what lies in no probe's
+//!   box. Not under Physical lighting.
 //! - **Outdoors near lamps** ([`Content::SkyAndGround`]): stage 1's content plus what the
 //!   placed lamps whose sphere reaches the ground near the eye add to level ground under it,
 //!   and their lobes (nvf_assets `reflection_room::GroundLamps`).
@@ -1121,6 +1126,12 @@ pub struct ReflectionSky {
     logged_room_fill: Option<(Option<u32>, bool)>,
     /// The last interior whose fill with stage 1's content was logged.
     logged_plain_cell: Option<Option<u32>>,
+    /// The room probes' fills applied (room_probes.rs).
+    probe_fills: u64,
+    /// The most room probes at once.
+    probes_most: usize,
+    /// The interior and the rooms of the probe set last logged.
+    probe_set_logged: Option<(Option<u32>, Vec<u32>)>,
 }
 
 impl ReflectionSky {
@@ -1145,7 +1156,7 @@ impl ReflectionSky {
             Phase::On => {
                 let refills: Vec<String> = Refill::ALL.iter().zip(self.refills).map(|(r, n)| format!("{n} {}", r.name())).collect();
                 format!(
-                    "{} fills ({} outdoors, {} indoors), {} checks skipped as unchanged; {} room fills ({} marker, {} rays, {} default), {} ground-lamp fills, slowest room or lamp fill {:.2} ms; refills: {}; main thread slowest gather {:.2} ms, slowest apply {:.2} ms; {} fills for a replaced camera or cube discarded",
+                    "{} fills ({} outdoors, {} indoors), {} checks skipped as unchanged; {} room fills ({} marker, {} rays, {} default), {} ground-lamp fills, slowest room or lamp fill {:.2} ms; refills: {}; main thread slowest gather {:.2} ms, slowest apply {:.2} ms; {} fills for a replaced camera or cube discarded; room probes: {} fills, at most {} at once",
                     self.fills_outdoors + self.fills_indoors,
                     self.fills_outdoors,
                     self.fills_indoors,
@@ -1159,7 +1170,9 @@ impl ReflectionSky {
                     refills.join(", "),
                     self.slowest_gather_ms,
                     self.slowest_apply_ms,
-                    self.discarded
+                    self.discarded,
+                    self.probe_fills,
+                    self.probes_most
                 )
             }
         }
@@ -1204,14 +1217,34 @@ fn directional(sun: Option<(&DirectionalLight, &Transform)>, physical_gain: Opti
     }
 }
 
+/// An interior's light as the cube takes it (module notes, "Indoors"): the cell, the
+/// ambient and fog colours (display values without shares), the directional light (display
+/// colour x strength, toward it) and the fog range (`None` with the no-interior-fog tweak).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InteriorLight {
+    pub cell: Option<u32>,
+    pub ambient: Vec3,
+    pub fog: Vec3,
+    pub sun: Vec3,
+    pub sun_dir: Vec3,
+    pub fog_range: Option<[f32; 3]>,
+}
+
+/// The interior's light now; `None` outdoors.
+fn interior_light(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, cell: Option<u32>, no_interior_fog: bool) -> Option<InteriorLight> {
+    let l = sky.interior.as_ref()?;
+    let physical_gain = nvf_assets::authored::physical_pbr().then(|| sky.physical_directional_gain());
+    let (sun, sun_dir) = directional(sun, physical_gain);
+    let shown = |v: [u8; 3]| Vec3::from_array(v.map(|b| b as f32 / 255.0));
+    let fog_range = (!no_interior_fog).then_some([l.fog_near.max(0.0), l.fog_far, l.fog_power]);
+    Some(InteriorLight { cell, ambient: shown(l.ambient), fog: shown(l.fog_color), sun, sun_dir, fog_range })
+}
+
 /// The inputs now (module notes, "What"), from the sky's state, the directional light, the
 /// interior cell, the room and the lamps.
 fn gather(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, mut s: Surroundings) -> Inputs {
-    let physical_gain = nvf_assets::authored::physical_pbr().then(|| sky.physical_directional_gain());
-    let (sun, sun_dir) = directional(sun, physical_gain);
-    match sky.interior {
+    match interior_light(sky, sun, s.cell, s.no_interior_fog) {
         Some(l) => {
-            let shown = |v: [u8; 3]| Vec3::from_array(v.map(|b| b as f32 / 255.0));
             let (source, room) = match marker_box(s.rooms, s.cell, s.eye) {
                 Some((id, b)) => (BoxSource::Marker(id), b),
                 None => match s.phys.as_deref_mut().and_then(|p| ray_box(p, s.eye)) {
@@ -1219,11 +1252,12 @@ fn gather(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, mut s: S
                     None => (BoxSource::Default, default_box(s.eye)),
                 },
             };
-            let fog_range = (!s.no_interior_fog).then_some([l.fog_near.max(0.0), l.fog_far, l.fog_power]);
-            let room = room_inputs(s.eye, source, room, &s.lamps, sun, sun_dir, fog_range);
-            Inputs::Indoors { cell: s.cell, ambient: shown(l.ambient), fog: shown(l.fog_color), room }
+            let room = room_inputs(s.eye, source, room, &s.lamps, l.sun, l.sun_dir, l.fog_range);
+            Inputs::Indoors { cell: l.cell, ambient: l.ambient, fog: l.fog, room }
         }
         None => {
+            let physical_gain = nvf_assets::authored::physical_pbr().then(|| sky.physical_directional_gain());
+            let (sun, sun_dir) = directional(sun, physical_gain);
             let c = |t: ColorType| Vec3::from_array(sky.color(t));
             // The ground under the eye: by a ray in play mode, else EYE_HEIGHT under it; only
             // looked for with a lamp near.
@@ -1308,6 +1342,7 @@ pub fn produce(
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     lights: PlacedLights,
     tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
+    mut probes: Query<(Entity, &mut room_probes::RoomProbe)>,
 ) {
     if matches!(state.phase, Phase::Off(_)) {
         return;
@@ -1366,14 +1401,19 @@ pub fn produce(
         .filter(|(.., vis)| vis.is_none_or(|v| v.get()))
         .filter_map(|(e, gt, point, spot, moving, _)| lamp_of(gt.translation(), gt.forward().into(), point, spot, moving.map(|m| m.full)).map(|l| (e.to_bits(), l)))
         .collect();
-    let surroundings = Surroundings {
-        eye,
-        cell,
-        rooms: rooms.as_deref(),
-        phys: phys.as_deref_mut(),
-        lamps,
-        no_interior_fog: tweaks.as_ref().is_some_and(|t| t.no_interior_fog),
+    let no_interior_fog = tweaks.as_ref().is_some_and(|t| t.no_interior_fog);
+    // The rooms' probes (room_probes.rs): their own boxes and lamps, whichever room the eye
+    // is in.
+    let light = interior_light(&sky, sun.single().ok(), cell, no_interior_fog);
+    let wanted: Vec<(u32, RoomBox)> = match (&light, rooms.as_deref()) {
+        (Some(_), Some(r)) if r.cell.is_some() && r.cell == cell && !nvf_assets::authored::physical_pbr() => {
+            room_probes::probe_rooms(&r.rooms, crate::world::bevy_to_game(eye)).into_iter().map(|i| (r.rooms[i].id, box_from_game(r.rooms[i].center, r.rooms[i].rot, r.rooms[i].half))).collect()
+        }
+        _ => Vec::new(),
     };
+    let fallback = DomeProfile::fallback();
+    room_probes::update(&mut state, &mut commands, &mut probes, light.as_ref(), &wanted, eye, &lamps, profile.as_deref().unwrap_or(&fallback));
+    let surroundings = Surroundings { eye, cell, rooms: rooms.as_deref(), phys: phys.as_deref_mut(), lamps, no_interior_fog };
     let inputs = gather(&sky, sun.single().ok(), surroundings);
     let reason = state.last.as_ref()
         .and_then(|last| inputs.change(last).or(profile_changed.then_some(Refill::Profile)));
@@ -1503,10 +1543,12 @@ pub struct ReflectionSkyPlugin {
 impl Plugin for ReflectionSkyPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReflectionSky::new(self.row, self.authored))
-            .add_systems(Update, produce.after(crate::sky::update_sky))
+            .add_systems(Update, (produce.after(crate::sky::update_sky), room_probes::apply.after(produce)))
             .add_systems(Last, report);
     }
 }
+
+pub mod room_probes;
 
 #[cfg(test)]
 mod tests;

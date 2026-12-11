@@ -38,7 +38,6 @@ use fnv_sim::FormId;
 use serde::Serialize;
 
 use crate::game::Game;
-use crate::package::{PackageType, TargetKind};
 
 /// The creature type Robot [documented: xEdit wbCreatureTypeEnum, 6].
 pub(crate) const ROBOT: i64 = 6;
@@ -583,9 +582,7 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
 
     /// Whether `actor`'s current package (as last chosen) follows the player.
     pub fn package_follows_player(&self, actor: FormId) -> bool {
-        self.extra.get(&actor).and_then(|e| e.current_package).and_then(|p| self.package_def(&p)).is_some_and(|d| {
-            matches!(d.ty, PackageType::Follow | PackageType::Accompany) && matches!(d.target.map(|t| t.kind), Some(TargetKind::Reference(Some(r))) if r == FormId::PLAYER_REF)
-        })
+        self.extra.get(&actor).and_then(|e| e.current_package).and_then(|p| self.package_def(&p)).is_some_and(|d| self.package_def_follows_player(actor, d))
     }
 
     /// The player sneaks, as the engine last told (`functions::senses`).

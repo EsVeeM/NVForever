@@ -1766,6 +1766,24 @@ pub fn read_ahead_under_hold(
     ahead.start.held = ahead.start.held.max(cells);
 }
 
+/// Whether the pipelines a loading screen waits for made progress this frame: fewer of them
+/// busy than the frame before (`last`, cleared while no screen is up), which only a
+/// pipeline made ready (or no longer wanted) does; newly asked ones add to the count. So the
+/// screen's [`nvf_play::loading::PIPELINE_CAP_SECS`] counts from the last pipeline made: a
+/// cold driver cache that compiles steadily keeps the screen up until the world is drawn,
+/// and a pipeline that never comes still lets it down a cap after the last one made [design,
+/// #7331: with Physical lighting and Volumetric light on a cold driver cache, a Goodsprings
+/// start compiled for about 40 s and the 15 s cap took the screen down with 101 pipelines
+/// left, the world's opaque ones among them, so the view showed the clear colour (the physical
+/// horizon colour, pale pink at dawn and dusk) where the world was not drawn yet].
+fn pipeline_progress(last: &mut Option<u32>, busy: u32, screen_up: bool) -> bool {
+    if !screen_up {
+        *last = None;
+        return false;
+    }
+    last.replace(busy).is_some_and(|l| busy < l)
+}
+
 /// Tell the loading screen whether cells around the camera are still to be drawn (runs
 /// after [`stream`]; `travel` has run before it, so a travel sent this frame counts), and a
 /// seamless crossing's black what the place entered still waits for
@@ -1775,7 +1793,7 @@ pub fn loading_gate(
     mut loading: ResMut<nvf_play::loading::Loading>,
     gate: Res<crate::pipeline_gate::PipelineGate>,
     mut wait: ResMut<nvf_play::seamless::RenderWait>,
-    mut last_busy: Local<u32>,
+    mut last_busy: Local<Option<u32>>,
 ) {
     // macOS: the render thread spreads pipeline creates over a loading screen's frames
     // (vendored bevy_render `nvf_set_loading_screen`), so the screen keeps drawing.
@@ -1795,11 +1813,11 @@ pub fn loading_gate(
     // The start's screen waits for all of them, a travel under it included.
     let busy_now = if loading.travelling() && !loading.starting() { gate.busy_for_travel() } else { gate.busy() };
     let pipelines = gate.frames() == 0 || busy_now > 0;
-    // macOS: pipelines are created a few a frame under the screen; progress restarts the cap.
-    if cfg!(target_os = "macos") && busy_now < *last_busy {
+    // A screen still compiling is not stuck: progress restarts its pipeline cap, on every
+    // platform (#7331; macOS's render thread spreads its creates over the screen's frames).
+    if pipeline_progress(&mut last_busy, busy_now, loading.active()) {
         loading.pipelines_progressed();
     }
-    *last_busy = busy_now;
     if loading.pipelines_busy != pipelines {
         loading.pipelines_busy = pipelines;
     }
@@ -3455,6 +3473,23 @@ fn is_marker(path: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// #7331: a screen still compiling restarts its pipeline cap whenever a pipeline is made
+    /// (fewer busy than the frame before), on every platform; more asked, or none made, does not.
+    #[test]
+    fn pipeline_progress_is_a_pipeline_made_while_a_screen_is_up() {
+        let mut last = None;
+        assert!(!pipeline_progress(&mut last, 0, true), "the first count is the start, not progress");
+        assert!(!pipeline_progress(&mut last, 101, true), "asked");
+        assert!(pipeline_progress(&mut last, 90, true), "made");
+        assert!(!pipeline_progress(&mut last, 90, true), "standing still");
+        assert!(!pipeline_progress(&mut last, 120, true), "more asked");
+        assert!(pipeline_progress(&mut last, 95, true), "made again, though more than at the fewest");
+        assert!(!pipeline_progress(&mut last, 0, false), "no screen: nothing to restart");
+        assert_eq!(last, None, "and the next screen starts its own count");
+        assert!(!pipeline_progress(&mut last, 40, true));
+        assert!(pipeline_progress(&mut last, 0, true));
+    }
 
     /// A synthetic placed reference with the two drawing flags; no game data.
     pub(crate) fn flagged_placement(imposter: bool, primitive: bool) -> Placement {

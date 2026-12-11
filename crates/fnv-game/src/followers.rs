@@ -29,7 +29,7 @@ use crate::combat_group::ALARM_RADIUS;
 use crate::detection::Band;
 use crate::functions::{Args, Ctx};
 use crate::game::Game;
-use crate::package::{PackageType, TargetKind};
+use crate::package::{PackageDef, PackageType};
 use crate::provocation::Note;
 
 /// Companion Nerve per point of the player's Charisma ([`Game::companion_nerve`]).
@@ -90,9 +90,15 @@ impl Game<'_> {
     /// Whether `actor`'s current package is a Follow or Accompany package with the player
     /// as its target (a companion that is not told to wait).
     pub fn follows_player(&mut self, actor: FormId) -> bool {
-        self.current_package(actor).and_then(|p| self.package_def(&p)).is_some_and(|d| {
-            matches!(d.ty, PackageType::Follow | PackageType::Accompany) && matches!(d.target.map(|t| t.kind), Some(TargetKind::Reference(Some(r))) if r == FormId::PLAYER_REF)
-        })
+        self.current_package(actor).and_then(|p| self.package_def(&p)).is_some_and(|d| self.package_def_follows_player(actor, d))
+    }
+
+    /// Whether `def`, run by `actor`, is a Follow or Accompany package whose target is the
+    /// player: named, or `actor`'s linked reference when that is the player
+    /// ([`Game::package_target`], as [`Game::followers_of`] and the AI's follow read it,
+    /// #7369).
+    pub(crate) fn package_def_follows_player(&self, actor: FormId, def: &PackageDef) -> bool {
+        matches!(def.ty, PackageType::Follow | PackageType::Accompany) && self.package_target(actor, def) == Some(FormId::PLAYER_REF)
     }
 
     /// Living, present actors whose currently chosen package is `Follow` or `Accompany`

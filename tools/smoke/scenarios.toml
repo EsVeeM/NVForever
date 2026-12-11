@@ -234,6 +234,11 @@ cmd = ["cargo", "clippy", "--release", "--locked", "--all-targets", "--", "-D", 
 cwd = "engine"
 
 [[check]]
+name = "code mod wasm verification tests"
+paths = ["tools/codemod_wasm/", ".github/workflows/ci.yml"]
+cmd = ["python", "-m", "unittest", "discover", "-s", "tools/codemod_wasm"]
+
+[[check]]
 name = "parity-lab tests"
 paths = ["parity-lab/"]
 cmd = ["python", "-m", "unittest", "discover", "-s", "parity-lab/tests"]
@@ -404,7 +409,7 @@ forbid = ["composed shaders: not saved", "pipeline cache: not saved", "pipeline 
 
 [[scenario]]
 name = "gpu-sheds-over-budget"
-source = "#2754 (an 8 GB card at 1440p held 7,037 of its 6,844 MB budget and stalled 1-2 s at a time; #3349 a lost device over budget): over 95 % of the GPU budget at two checks in a row the game gives memory back one step at a time, at most one every 10 s (shadow maps 4096 to 2048, then multisampling 8x to 4x, then 4x to 2x), logs the use before and after each step and tells the player (engine/nvforever/src/memory_budget.rs)"
+source = "#2754 (an 8 GB card at 1440p held 7,037 of its 6,844 MB budget and stalled 1-2 s at a time; #3349 a lost device over budget): over 95 % of the GPU budget at two checks in a row the game gives memory back one step at a time, at most one every 10 s (shadow maps 4096 to 2048, then multisampling 8x to 4x, then 4x to off), logs the use before and after each step and tells the player (engine/nvforever/src/memory_budget.rs). The last step goes to off, not 2x, because 2x is not a sample count every device supports and the view targets then fail validation and the game stops (#7298)"
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvforever/src/graphics.rs"]
 # The run starts at 2048 maps and 2x (`--msaa 2`), where no step is left to take, so nothing is lowered until the settings page sets 4096 maps and 8x (anti-aliasing 0.5 is the fourth of seven choices); those take it over, and each step follows while it stays over. It started at 4x before (#7088): Goodsprings held about 1,070 MB then (2026-11-25), under 95 % of the test aid's 1,150 MB, but 1,262-1,332 MB on 2026-12-10, so the 4x-to-2x step was taken before the page changed anything; what 4x gives back is not returned at once (1,340-1,420 MB after that step), so no one budget fits both ends.
@@ -414,7 +419,7 @@ run_seconds = 45
 expect = [
   { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: shadow resolution lowered to 2048 to give memory back', count = 1, label = "the shadow maps go to 2048 first" },
   { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: anti-aliasing lowered to 4x to give memory back', count = 1, label = "then 8x multisampling to 4x" },
-  { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: anti-aliasing lowered to 2x to give memory back', count = 1, label = "then 4x to 2x" },
+  { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: anti-aliasing lowered to off to give memory back', count = 1, label = "then 4x to off" },
   { re = 'memory budget: after shadow resolution lowered to 2048 this process holds \d+ of 1150 MB \(it held \d+ MB\)', label = "the use after the step is logged" },
 ]
 order = [[
@@ -423,9 +428,9 @@ order = [[
   { re = 'shadow resolution lowered to 2048 to give memory back', label = "the shadow step" },
   { text = "sun shadows: maps 2048 x 2048 texels", label = "the maps are 2048 again" },
   { re = 'anti-aliasing lowered to 4x to give memory back', label = "the first multisampling step" },
-  { re = 'anti-aliasing lowered to 2x to give memory back', label = "the second" },
+  { re = 'anti-aliasing lowered to off to give memory back', label = "the second" },
 ]]
-forbid = ["Caught rendering error", "Mismatched pop_error_scope", "lowered to 1024", "lowered to Off"]
+forbid = ["Caught rendering error", "Mismatched pop_error_scope", "lowered to 1024"]
 
 [[scenario]]
 name = "memory-budget-capped"
@@ -4585,16 +4590,17 @@ order = [[
 
 [[scenario]]
 name = "force-greet-door"
-source = "owner's playtest list 7 items 41/42: a force greet needs a clear line to the player (Game::greet_sight; actor-behaviour.md §5.6)"
-note = "REPCON basement: the player stands 586 units north of Davison (activate distance 600), behind his closed door (DavisonDoor 000BAE24, 500 units north of him); at 20 s the player opens it. Harland (activate distance 1200) is 2,400 units off"
+source = "owner's playtest list 7 items 41/42: Davison does not greet through his closed door (Game::greet_sight; actor-behaviour.md §5.6). Since #7293 his package (trigger location DavisonDialogTriggerREF, Do Not Control Target Movement off) waits for the player to step into the box inside his door, and nothing walks the player there"
+note = "REPCON basement: the player stands 586 units north of Davison (activate distance 600), behind his closed door (DavisonDoor 000BAE24, 500 units north of him; his trigger box runs from y -3068 to -2360, just inside it); at 20 s the player opens it and at 23 s the console moves the player 200 units south into the box (y -2450), as a player walking in would be. Harland (activate distance 1200) is 2,400 units off"
 areas = ["ai", "dialogue-packages"]
 paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-ai/src/goal.rs", "crates/fnv-game/src/detection.rs", "engine/nvforever/src/detection.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "20:activate:0x000BAE24" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "20:activate:0x000BAE24", NVF_PLAY_TEST_CONSOLE = "23:player.setpos y -2450;23.3:close" }
 args = ["--cell", "RocketLabBasement", "--play", "--pos=464,-2250,8260", "--heading", "180", "--npc-packages", "DavisonREF,HarlandREF", "--no-voice"]
 run_seconds = 45
 order = [[
-  { re = 'DavisonREF: waits to talk to .* with something solid between', label = "Davison waits behind his closed door" },
-  { re = 'dialogue: conversation with DavisonREF started', label = "he greets once the door is open" },
+  { re = 'DavisonREF: waits for the player to step into its trigger location', label = "Davison waits behind his closed door" },
+  { re = '0x000BAE24 activated by 0x00000014: .*"open":true', label = "the player opens the door" },
+  { re = 'dialogue: conversation with DavisonREF started', label = "he greets once the player steps in" },
 ]]
 
 [[scenario]]
@@ -4626,16 +4632,16 @@ expect = [
 
 [[scenario]]
 name = "hv-ramos-escort"
-source = "issue #2453: Paladin Ramos's Dialogue package (HVRamosEntryDialogPackage: wait at RamosWaitingMarker, trigger location the box HVRamosTargetDialogTriggerREF, the player within 300, Do Not Control Target Movement off) walks the player into the box before he greets (fnv_ai lead_player, nvf-play dialogue_lead_walks; GECK wiki Dialogue Package), so the box's OnTrigger block (SCPT 0015E57A) can end the escort his line 000A3CE0 starts: controls back, the player moved to NolanXMarkerRef in HiddenValley02 (docs/spec-notes/packages.md section 3)"
-note = "Hidden Valley bunker L1 from the new-game state: the console makes the Brotherhood and the player neutral (SetEnemy 0001D3FE 0001B2A4 1 1, as the bunker's entry trigger SCPT 000E27E0 and the line 000A3CE0 do) and sets VDialogueHiddenValley's HowPlayerEntered to 5 (sneaked in), which Ramos's greeting 000E4B65 needs. The player starts on the stairs 28 units outside the box and within 300 of the marker, where Ramos greeted before the fix and the escort never ended; the talk aid answers 'I'll speak to your Elder'"
+source = "issue #2453: Paladin Ramos's Dialogue package (HVRamosEntryDialogPackage: wait at RamosWaitingMarker, trigger location the box HVRamosTargetDialogTriggerREF, the player within 300, Do Not Control Target Movement off) waits for the player to step into the box before he greets; the player is never walked (owner decision 2026-12-10, #7293; GECK wiki Dialogue Package: the trigger location is where the target must be), so the box's OnTrigger block (SCPT 0015E57A) can end the escort his line 000A3CE0 starts: controls back, the player moved to NolanXMarkerRef in HiddenValley02 (docs/spec-notes/packages.md section 3)"
+note = "Hidden Valley bunker L1 from the new-game state: the console makes the Brotherhood and the player neutral (SetEnemy 0001D3FE 0001B2A4 1 1, as the bunker's entry trigger SCPT 000E27E0 and the line 000A3CE0 do) and sets VDialogueHiddenValley's HowPlayerEntered to 5 (sneaked in), which Ramos's greeting 000E4B65 needs. The player starts on the stairs 28 units outside the box and within 300 of the marker, where Ramos greeted before #2453's fix and the escort never ended: he must wait there. At 6 s the console moves the player 90 units down the stairs into the box (y -5470; the box runs from y -6132 to -5408), as a player walking in would be; the talk aid answers 'I'll speak to your Elder'"
 areas = ["ai", "dialogue-packages"]
 paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-ai/src/goal.rs", "engine/nvf-play/src/player.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "0.2:setenemy 0001D3FE 0001B2A4 1 1;set 000E327C.howplayerentered to 5;0.7:close", NVF_PLAY_TEST_TALK = "1:*=HVRamosExplainSneakedIn" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "0.2:setenemy 0001D3FE 0001B2A4 1 1;set 000E327C.howplayerentered to 5;0.7:close;6:player.setpos y -5470;6.3:close", NVF_PLAY_TEST_TALK = "1:*=HVRamosExplainSneakedIn" }
 args = ["--cell", "HiddenValley01", "--play", "--pos=5022,-5380,15100", "--npc-packages", "000E2807", "--no-voice"]
 run_seconds = 50
 order = [[
-  { re = 'dialogue lead: the player walks to \(\d+, -5\d\d\d, \d+\) for 0x000E2807', label = "Ramos's package walks the player into the box" },
-  { re = 'dialogue: conversation with RamosREF started \(topic GREETING\)', label = "he greets the player there" },
+  { re = '(RamosREF|000E2807): waits for the player to step into its trigger location \(HVRamosEntryDialogPackage\)', label = "Ramos waits while the player stands outside the box" },
+  { re = 'dialogue: conversation with RamosREF started \(topic GREETING\)', label = "he greets the player once they step in" },
   { re = 'dialogue: choice \d+ made: .*\[HVRamosExplainSneakedIn\]', label = "the player agrees to see the Elder" },
   { re = 'player controls: .*disabled by scripts', label = "his line takes the controls" },
   { re = 'player controls: all enabled', label = "the box's OnTrigger block gives them back" },
@@ -4643,6 +4649,7 @@ order = [[
 expect = [
   { re = 'travel to interior 000D7505', label = "the player is moved to HiddenValley02" },
 ]
+forbid = [{ re = 'dialogue lead|walks the player into its trigger location', label = "the player is never walked" }]
 
 [[scenario]]
 name = "hv-virus-purge-timer"
@@ -5570,6 +5577,16 @@ paths = ["engine/nvforever/src/furniture.rs", "engine/nvf-play/src/furniture.rs"
 args = ["--cell", "Goodsprings", "--npc-sit", "EasyPeteRef=0010634A:8", "--follow-npc"]
 run_seconds = 45
 expect = ["furniture summary: 1 of 1 actors sat down, 1 got up again"]
+
+[[scenario]]
+name = "sitting-cross-legged-faction"
+source = "issue #5844: Honest Hearts' cross-legged floor sit (IDLE NVDLC02CrossLeggedSit 0x0100DFE6, under IsCurrentFurnitureObj NVDLC02FloorSitCrossMarker; its getting-on group NVDLC02FloorSitCrossDown and loop group NVDLC02FloorSitCrossDynamicIdles ask GetInFaction NVDLC02TribalsFaction 0x0100F675 == 1) is chosen for a member of that faction, as the game answers the furniture idles' GetInFaction for the actor: a Dead Horse at the Dead Horses camp (NPC NVDLC02DeadHorseEV03, ref 0x0100B826, whose record lists the faction) sits on the cross-legged marker 0x0100B818, 52 units away, with sitfloorcrossenter.kf (sequence SpecialIdle_SitFloorCrossEnter) and sitfloorcrossdynamicidle.kf (DynamicIdle_SitFloorh) [observed: fnvtool esm decode, world refs and nif anim, 2026-12-10]; before, the generic floor sit"
+note = "HonestHearts.esm is load-order index 02 among the ten masters, so the refs read 0200B826 and 0200B818"
+areas = ["furniture"]
+paths = ["engine/nvforever/src/furniture.rs", "crates/fnv-actor/src/furniture.rs", "crates/fnv-game/src/functions/actor.rs"]
+args = ["--play", "--world", "NVDLC02ZionCanyon", "--pos=27700,-29000,5100", "--hour", "12", "--no-voice", "--no-messages", "--npc-sit", "0200B826=0200B818:20"]
+run_seconds = 40
+expect = [{ re = 'furniture: 0200B826 .*; clips SpecialIdle_SitFloorCrossEnter / DynamicIdle_SitFloorh', label = "the Dead Horse sits cross-legged, by the faction's own clips" }]
 
 # The issue's 180 s run, shortened: its stay of 90 s left 81 s after the release to watch;
 # here a stay of 60 s and 30 s or more of the wait are enough. The time ranges are
@@ -12735,10 +12752,10 @@ forbid = [
 [[scenario]]
 name = "seamless-door-companion"
 source = "#5771 (docs/design/seamless-doors.md §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, a companion (a teammate: Craig Boone hired by his recruit line) comes through a seamless door with the player at once, put beside the player, after a held crossing and after a cut alike, as through a load door's loading screen (follower-boone): drawn there by one body, none left behind"
-note = "follower-boone's NovacBoonesRoom (0x000CAE83) with the row on from the start: Boone's recruit line INFO 0x0015F30D at 1 s hires him (its result script: SetPlayerTeammate, his Follow package). The face aid puts the player in front of his room's door 0x000CED40 at 4 s and E is pressed at 5 s (Novac never drawn in the run: a held crossing); in front of the room's outside door 0x000CAFA5 at 10 s, E at 11 s (the room drawn before: a cut); in front of 0x000CED40 at 16 s, E at 17 s (Novac drawn by now: a cut). The body watch counts Boone's bodies (CraigBooneREF 0x00096BCE) under each place's root, with the nearest one's distance from the player"
+note = "follower-boone's NovacBoonesRoom (0x000CAE83) with the row on from the start: Boone's recruit line INFO 0x0015F30D at 1 s hires him (its result script: SetPlayerTeammate, his Follow package). The face aid puts the player in front of his room's door 0x000CED40 at 4 s and E is pressed at 5 s (Novac never drawn in the run: a held crossing); in front of the room's outside door 0x000CAFA5 at 10 s, E at 11 s (the room drawn before: a cut); in front of 0x000CED40 at 16 s, E at 17 s (Novac drawn by now: a cut). The aids' clock stands still through each crossing (NVF_PLAY_TEST_WAIT_CROSSING, #7325): the held black waits for Novac's pipelines, 2.6-4.7 s with the compile pool's 8 threads and longer with fewer, and E pressed under it is ignored, so the later steps count from its end. The body watch counts Boone's bodies (CraigBooneREF 0x00096BCE) under each place's root, with the nearest one's distance from the player"
 areas = ["followers", "activation", "loading"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "crates/fnv-game/src/followers.rs", "crates/fnv-game/src/game.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/nav.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "00096BCE", NVF_PLAY_TEST_SCRIPT = "1:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_FACE = "4:000CED40,10:000CAFA5,16:000CED40", NVF_PLAY_TEST_ACTIVATE = "5,11,17" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_WAIT_CROSSING = "1", NVF_PLAY_TEST_BODY_WATCH = "00096BCE", NVF_PLAY_TEST_SCRIPT = "1:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_FACE = "4:000CED40,10:000CAFA5,16:000CED40", NVF_PLAY_TEST_ACTIVATE = "5,11,17" }
 args = ["--cell", "NovacBoonesRoom", "--play", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 22
 expect = [
@@ -12748,6 +12765,7 @@ expect = [
   { re = 'seamless: crossed 0x000CAFA5 into .* \(Cut, ', label = "back into his room, drawn before: a cut (companion)" },
   { re = 'seamless: crossed 0x000CED40 into .* \(Cut, ', label = "out into Novac again: a cut (companion)" },
   { re = 'CraigBooneREF: put at .* with the player \(teammate\)', count = 3, label = "brought along at each crossing, as through a loading screen's door (companion)" },
+  { re = 'test aid: the world aids. clock stood still [\d.]+ s for a seamless crossing', count = 3, label = "the later steps wait for each crossing to end (companion)" },
   { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (companion)" },
 ]
 order = [[
@@ -13018,10 +13036,10 @@ forbid = [
 [[scenario]]
 name = "seamless-door-doc"
 source = "#5771 (docs/design/seamless-doors.md §5; the playtest of #6118, item 3): a door a script activates into the place staged and ready crosses as by hand, with no travel: Doc Mitchell's front door, the first door of every new game, whose script activates it, holds black the first time out (Goodsprings never drawn in the run) and cuts later, never travelling behind black nor reloading the staged exterior"
-note = "Doc Mitchell's house (GSDocMitchellHouse), the row on from the start. The face aid puts the player in front of the front door 0x00103E61 at 0.2 s, E at 3.5 s, once Goodsprings is loaded ahead (a held black: never drawn); in front of the door outside 0x00103E69 at 7 s, E at 8 s (the house drawn: a cut); in front of the front door again at 10.5 s, E at 11.5 s (Goodsprings drawn now: a cut). Its script sets a quest variable and activates the door [observed: fnvtool script decompile of GSDocMitchellDoor's script 0x00107231]. Before the fix the door travelled behind black for 1.2-1.3 s and the staged exterior was released"
+note = "Doc Mitchell's house (GSDocMitchellHouse), the row on from the start. The face aid puts the player in front of the front door 0x00103E61 at 0.2 s, E at 3.5 s, once Goodsprings is loaded ahead (a held black: never drawn); in front of the door outside 0x00103E69 at 7 s, E at 8 s (the house drawn: a cut); in front of the front door again at 10.5 s, E at 11.5 s (Goodsprings drawn now: a cut). The aids' clock stands still through each crossing (NVF_PLAY_TEST_WAIT_CROSSING, #7325): the held black waits for Goodsprings' pipelines, 2.3-4.0 s with the compile pool's 8 threads and 9-12 s with its 2, and E pressed under it is ignored, so the later steps count from its end. Its script sets a quest variable and activates the door [observed: fnvtool script decompile of GSDocMitchellDoor's script 0x00107231]. Before the fix the door travelled behind black for 1.2-1.3 s and the staged exterior was released"
 areas = ["activation", "scripts"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/loading.rs", "crates/fnv-game/src/game.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:00103E61,7:00103E69,10.5:00103E61", NVF_PLAY_TEST_ACTIVATE = "3.5,8,11.5" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_WAIT_CROSSING = "1", NVF_PLAY_TEST_FACE = "0.2:00103E61,7:00103E69,10.5:00103E61", NVF_PLAY_TEST_ACTIVATE = "3.5,8,11.5" }
 args = ["--play", "--cell", "GSDocMitchellHouse", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 14
 expect = [
@@ -13030,6 +13048,7 @@ expect = [
   { re = 'seamless: door 0x00103E69(?: cuts to |, activated by a script, crosses into .* \(Cut, )', label = "back in: a cut (doc)" },
   { re = 'seamless: door 0x00103E61, activated by a script, crosses into .* \(Cut, staged, ready and drawn before\)', label = "out again through the scripted door: a cut (doc)" },
   { re = 'seamless: crossed 0x00103E61 into .* \(Cut, ', label = "the cut goes through (doc)" },
+  { re = 'test aid: the world aids. clock stood still [\d.]+ s for a seamless crossing', count = 3, label = "the later steps wait for each crossing to end (doc)" },
 ]
 forbid = [
   { re = 'seamless: door 0x00103E61, activated by a script, travels behind black', label = "the front door travels behind black (doc)" },
@@ -16476,6 +16495,23 @@ expect = [
 ]
 
 [[scenario]]
+name = "coop-voice-settings"
+source = "#5224: co-op proximity voice chat's settings rows (Gameplay, Co-op): off until chosen, then the Co-op switch, Voice chat, Talk mode, Mic volume are taken from the page and stored; with no co-op game running the microphone is never opened"
+areas = ["settings", "coop"]
+paths = ["engine/nvf-play/src/coop_voice/settings.rs", "engine/nvf-play/src/coop_voice/mod.rs", "crates/nvf-settings-layout/src/lib.rs", "engine/nvf-play/src/settings.rs"]
+env = { NVFOREVER_HOME = "coop-voice-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:22", NVF_PLAY_TEST_SETTINGS = "11:page,12:coop,13:coop-voice,14:coop-voice-mode=Open Mic,15:coop-voice-mic=0.8,17:coop-voice-input,18:layout" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-68375,4800,8700"]
+run_seconds = 24
+expect = [
+  { text = "settings: coop on", label = "the Co-op switch is on, which the voice rows need" },
+  { text = "co-op voice: on", label = "Voice chat is turned on from its row (it starts off)" },
+  { text = "co-op voice: talk mode Open Mic", label = "Talk mode takes Open Mic" },
+  { text = "settings layout: coop-voice-mic -> Gameplay > Co-op", label = "every row stands in Gameplay, Co-op" },
+]
+order = [["settings: coop on", "co-op voice: on", "co-op voice: talk mode Open Mic"]]
+forbid = [{ text = "co-op voice: microphone", label = "no co-op game is running, so the microphone is never opened" }]
+
+[[scenario]]
 name = "settings-switch-write"
 source = "#1382: the first half of the command line against NVForever.ini (settings-switch-wins starts in the same home): a run given --fps turns the settings page's Frame rate counter off, which is stored"
 areas = ["settings"]
@@ -16816,7 +16852,7 @@ name = "settings-note-budget"
 source = "#2377: every settings note within the budget (200 characters, no command-line switch) once every row is registered, and two lines at the page's width in a 16:9 view once the pause menu's fonts are loaded; the rows' labels and values laid out at that width, a row whose text had to be cut logged"
 note = "`cut to fit` is reported, not failed: a row cut there is drawn with \"...\" and logs `settings: text of `<key>` cut to fit: ...`. The two-line notes fit the default font again after 24 were shortened (#4612), so the marks of 2026-11-16 were dropped."
 areas = ["settings"]
-paths = ["engine/nvf-play/src/settings.rs", "engine/nvf-play/src/pause.rs", "engine/nvforever/src/settings.rs", "engine/nvforever/src/quality.rs", "lang/"]
+paths = ["engine/nvf-play/src/settings.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/tweaks.rs", "engine/nvforever/src/settings.rs", "engine/nvforever/src/quality.rs", "lang/"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:14", NVF_PLAY_TEST_SETTINGS = "11:page,12:tab:Graphics" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 15
@@ -22987,6 +23023,40 @@ expect = [
 order = [[
   { re = 'nav: obstacles switched \[000F3EF2 on\]; [1-9]\d* triangles cut now', label = "the box car enabled cuts the navmesh" },
   { re = 'nav: obstacles switched \[000F3EF2 off\]; \d+ triangles cut now', label = "disabled, it frees it" },
+]]
+
+[[scenario]]
+name = "nav-obstacles-placed-enabled"
+kind = "tool"
+source = "issue #5341 (docs/spec-notes/navmesh.md §4c): an obstacle placed enabled under an enable parent cuts the navmesh while enabled only when the navmesh runs unbroken under the middle of its footprint in triangles at most 4 times its area"
+note = "Load order as the co-op pilot's (Lonesome Road at index 04). Lonesome Road's exit-barrier wrecks CarStack04 0x04008914 and Car01HulkBodyStatic 0x04003EFE (under NVDLC04Road01ExitBarrierWarhead01REF) cut; the Hoover Dam sandbag 0x00168F64 on Colonel Moore's way to the podium does not (a hole under its middle), nor SandbagStraight 0x0013BC20 (triangles 7.3 times its footprint) or the REPCONN basement's toxic barrel 0x000CEE03 (15.7); the BoxCar 0x000F3EF2, Initially Disabled, still cuts."
+areas = ["nav"]
+paths = ["crates/fnv-nav/src/obstacles.rs", "crates/fnvtool/src/nav_path.rs", "crates/fnvtool/src/nav_cmd.rs"]
+commands = [["nav", "obstacles", "{data}", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm", "--schema", "schemas/fnv"]]
+expect = [
+  { json = "list.?reference=0x04008914.ever_cuts", schema = "fnv.nav.obstacles/1", equals = true, count = 1, label = "Lonesome Road's CarStack04 at the exit barrier cuts" },
+  { json = "list.?reference=0x04003EFE.ever_cuts", schema = "fnv.nav.obstacles/1", equals = true, count = 1, label = "Lonesome Road's Car01HulkBodyStatic at the exit barrier cuts" },
+  { json = "list.?reference=0x00168F64.ever_cuts", schema = "fnv.nav.obstacles/1", equals = false, count = 1, label = "the Hoover Dam sandbag on Moore's way does not cut" },
+  { json = "list.?reference=0x0013BC20.ever_cuts", schema = "fnv.nav.obstacles/1", equals = false, count = 1, label = "a sandbag in triangles far larger than it does not cut" },
+  { json = "list.?reference=0x000CEE03.ever_cuts", schema = "fnv.nav.obstacles/1", equals = false, count = 1, label = "a toxic barrel in triangles far larger than it does not cut" },
+  { json = "list.?reference=0x000F3EF2.ever_cuts", schema = "fnv.nav.obstacles/1", equals = true, count = 1, label = "the Initially Disabled box car still cuts" },
+  { json = "list.?space=WastelandNV.cuts_at_start", schema = "fnv.nav.obstacles/1", equals = true, count = 0, label = "no Mojave obstacle cuts at the start (those placed enabled are at Hoover Dam)" },
+]
+
+[[scenario]]
+name = "nav-obstacles-warhead-blown"
+source = "issue #5341 (docs/spec-notes/navmesh.md §4c): Lonesome Road's exit-barrier wrecks cut the navmesh while their enable parent, the warhead, stands, and free it when it is disabled (as its script does when blown up)"
+note = "Needs the add-ons (Lonesome Road at index 04, as the co-op pilot's load order). The warhead NVDLC04Road01ExitBarrierWarhead01REF 0x04008916 is disabled by the console at 9 s, as NVDLC04WarheadSCRIPT disables it on its 30th hit; the switch is applied to the whole graph, loaded cells or not. Its children placed enabled (0x04008914 CarStack04 and others) go off, those set opposite come on."
+areas = ["ai", "nav"]
+paths = ["crates/fnv-nav/src/obstacles.rs", "crates/fnv-ai/src/carry.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/nav.rs"]
+env = { NVF_PLAY_TEST_CONSOLE = "9:04008916.disable;9.3:close" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { re = 'nav: \d+ obstacles that can be enabled or disabled stand on the navmesh, \d+ enabled as placed, ([1-9]\d*) triangles cut', range = [1, 100000], label = "obstacles placed enabled over unbroken navmesh cut at the start" },
+]
+order = [[
+  { re = 'nav: obstacles switched \[[^\]]*04008914 off[^\]]*\]; \d+ triangles cut now', label = "the warhead disabled takes its wrecks off the navmesh" },
 ]]
 
 [[scenario]]
@@ -40128,6 +40198,39 @@ forbid = [
 ]
 
 [[scenario]]
+name = "terrain-parallax-depth"
+source = "[design, #7342] engine/nvforever/src/terrain.rs \"Parallax\" (`TerrainParallaxDepth`, `sync_parallax_depth`, `TerrainLayersUniform::from`), docs/spec-notes/pbr-materials.md \"Terrain layers: parallax\" (\"Depth control\"): over the generated DXT5 diffuses with a height map in the alpha (NVF_PLAY_TEST_PBR_GROUND_PACK=alpha-height) with Terrain parallax on, the Terrain parallax depth slider moved on the settings page to 50 %, 200 % and back to 100 %: each move edits the loaded folded materials that hold the alpha heights at once (no restart), without a rendering or pipeline error"
+note = "The slider is set to 100 % at 11 s first (nothing changes then on a fresh home: it only puts back a value an interrupted run may have left in the home's INI), then 50 % at 12 s, 200 % at 13.5 s and 100 % at 15 s, on the settings page. The run ends at 100 %, so the home's INI is left at the default. Pictures of the depth are taken by hand (the issue's stills at 50 / 100 / 200 %)."
+areas = ["renderer", "graphics", "terrain", "textures", "settings"]
+paths = [
+  "engine/nvforever/src/terrain.rs", "engine/nvforever/src/terrain_surface.rs", "engine/nvforever/src/settings.rs",
+  "engine/nvf-play/src/settings_layout.rs", "crates/nvf-settings-layout/src/lib.rs",
+]
+env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha-height", NVFOREVER_HOME = "terrain-parallax-depth-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_SETTINGS = "11:terrain-parallax-depth=0.5,12:terrain-parallax-depth=0.25,13.5:terrain-parallax-depth=1,15:terrain-parallax-depth=0.5" }
+args = ["--pos=-72000,2152,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--no-grass", "--hour", "12", "--size", "1280x720", "--graphics-only", "authored-materials,terrain-parallax,no-eye-adaptation"]
+run_seconds = 22
+timeout = 180
+expect = [
+  { re = 'pbr ground pack: no sets; a diffuse for each landscape texture with the height map in its alpha', count = 1, label = "the generated alpha-height diffuses are in" },
+  { re = 'terrain: first folded material with heights from diffuse alphas: [0-6] of [0-6] layers( and the base)? \(depth 0\.03\)', count = 1, label = "a folded material took the alphas (their depth as the source gives it; the row scales it in the uniform)" },
+]
+order = [[
+  { text = "test aid NVF_PLAY_TEST_SETTINGS: terrain-parallax-depth=0.25", label = "the aid moved the slider (the row is free with Terrain parallax on)" },
+  "settings: terrain-parallax-depth 50%",
+  { re = 'terrain: parallax depth 50% \([1-9]\d* folded quadrant materials with height maps, [1-9]\d* changed\)', label = "50 %: the loaded materials with alpha heights take the factor at once" },
+  "settings: terrain-parallax-depth 200%",
+  { re = 'terrain: parallax depth 200% \([1-9]\d* folded quadrant materials with height maps, [1-9]\d* changed\)', label = "200 %: likewise" },
+  "settings: terrain-parallax-depth 100%",
+  { re = 'terrain: parallax depth 100% \([1-9]\d* folded quadrant materials with height maps, [1-9]\d* changed\)', label = "back at 100 %: likewise" },
+]]
+forbid = [
+  { text = "terrain: first folded material with authored height maps", label = "there is no authored set in this run" },
+  { text = "pbr ground pack: FAIL", label = "the ground pack was not written (terrain-parallax-depth)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error while the depth changes" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (terrain-parallax-depth)" },
+]
+
+[[scenario]]
 name = "terrain-base-height"
 source = "[design, #3846] engine/nvforever/src/terrain.rs \"Parallax\", docs/spec-notes/pbr-materials.md \"The base marches too\": over generated height sets (NVF_PLAY_TEST_PBR_GROUND_PACK=1) a quadrant without painted layers is drawn by the folded material and its base's height map moves with the Terrain parallax switch, at the aid's spot on such a quadrant (NVF_PLAY_TEST_TERRAIN_PARALLAX_AB, base); off again the picture is the first one"
 areas = ["renderer", "graphics", "terrain", "textures"]
@@ -40409,6 +40512,29 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error with the light at night" },
   { text = "failed to process shader", label = "a shader of the light that does not build" },
   { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "twilight-world-drawn-cold-cache"
+source = "[observed + design, #7331] engine/nvforever/src/world.rs (loading_gate, pipeline_progress) and engine/nvf-play/src/loading.rs (PIPELINE_CAP_SECS, pipelines_progressed): with Physical lighting and Volumetric light on a cold driver cache (NVF_PLAY_TEST_SPIRV_SALT=run, a new salt each run: the first launch after an install, a driver update or a new build) a Goodsprings start compiles for about 40 s on a busy machine (here made slow on any machine with 2 compile threads, NVF_PIPELINE_THREADS=2: before the fix the cap came down on 2 of 2 such runs, one of them 93 % one colour at level 136); the start's screen took a 15 s cap from when pipelines alone were left and came down with about 100 of them still compiling, the world's opaque ones among them, so outside Goodsprings at 05:50 the view was the clear colour (the physical horizon colour, pale pink at dawn and dusk) wherever the world was not drawn yet, for up to 20 s. The cap now counts from the pipelines' last progress, on every platform, so the screen stays while they compile: no 'pipelines not ready' warning, and frames 0.5-6 s after the screen are not mostly one bright colour (NVF_PLAY_TEST_SHOT_FLATNESS; the drawn view's commonest colour at this place and hour is dark, level 16-24 of 255, the undrawn view's is the clear colour, level 144-160)"
+areas = ["renderer", "loading", "graphics"]
+paths = ["engine/nvforever/src/world.rs", "engine/nvf-play/src/loading.rs", "engine/nvforever/src/pipeline_gate.rs", "engine/nvforever/src/pipeline_prewarm.rs", "engine/nvforever/src/medium_air*", "engine/vendor/bevy_render/src/render_resource/pipeline_cache.rs", "engine/vendor/wgpu-hal/src/vulkan/mod.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SPIRV_SALT = "run", NVF_PIPELINE_THREADS = "2", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "0.5:twilight_cold_05.png,2:twilight_cold_2.png,4:twilight_cold_4.png,6:twilight_cold_6.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67758,2867,8900", "--hour", "5.83", "--weather", "NVWastelandClear", "--size", "1280x720", "--graphics-only", "physical-pbr,volumetric-light"]
+run_seconds = 8
+timeout = 400
+expect = [
+  { re = 'sky: 05:\d\d  climate NVDefaultClimate  weather NVWastelandClear ', label = "05:50, the Mojave's climate, clear weather" },
+  { text = "volumetric medium: light in the air wanted (the Volumetric light row)", label = "the row asks for the light" },
+  { re = 'loading screen down after \d+\.\d+ s \(the start', label = "the start's screen came down" },
+  { re = 'test aid: twilight_cold_05\.png: \d+ % of the view is one colour', label = "the frame half a second after the screen is judged" },
+  { re = 'test aid: twilight_cold_6\.png: \d+ % of the view is one colour', label = "the frame 6 s after the screen is judged" },
+]
+forbid = [
+  { text = "loading screen: pipelines not ready after", label = "the start's screen came down with pipelines still compiling" },
+  { re = 'test aid: twilight_cold_\d+\.png: \d+ % of the view is one colour \(level (1[2-9]\d|2\d\d) of 255\)', label = "a frame whose commonest colour is bright: the clear colour where the world is not drawn" },
+  { text = "Caught rendering error", label = "a rendering (validation) error on the cold start" },
+  { text = "panicked", label = "a panic on the cold start" },
 ]
 
 [[scenario]]
@@ -41030,6 +41156,79 @@ forbid = [
 ]
 
 [[scenario]]
+name = "physical-skin-fog-screen"
+source = "#6854 (engine/nvf-assets/src/nif_material.wesl, the post-lighting step on the skin's mark; engine/nvforever/src/sss.wesl `nvf_skin_split_fogged`; docs/design/graphics-enhanced.md §3.26 \"The fog and the split\"): with --graphics-only physical-pbr,subsurface-scattering,taa (no multisampling, so the skin's light is split, NVF_SKIN_SPLIT) in Goodsprings at noon under the weather DLC01PittWthrBasic01 (thick near fog), Sunny Smiles is held (SetRestrained), moved north of the player, who faces north, to 300, 600 and 1,000 units and turned to face the camera (SetAngle z 180) half a second after each move, a still at each. The fog goes on the recombined skin colour once: her face and hands come out as fogged as her clothes and the ground at her feet, at every distance, not darker or skin-tinted. The split skin compiles and draws with the distance fog without a rendering error; the colours are checked by hand against physical-skin-fog (the same stills without the split)"
+note = "Run 2026-12-10 for #6854 (RTX 5070 Ti, 1280x720): both scenarios pass [observed]. Written first under HVDustStorm with moves to 300, 800 and 1,500 units and no turn, the stills showed no difference between upstream main and this branch: that weather's fog is 1 % at 1,000 units [observed: the engine's sky line], almost no fog at these distances, and Sunny stood with her back to the camera, no face seen [observed]; hence this weather, the nearer distances and the SetAngle turn. The weather is a record FalloutNV.esm carries [observed: `fnvtool esm inventory`] (editor ID DLC01PittWthrBasic01), used here only for its thick near fog: its fog is 23 % at 1,000 units [observed: the engine's sky line] [observed]. With it, at 600 units a build of upstream main showed her face and arms darker than her fogged armour and this branch shows them fogged like the rest (largest difference 23 to 26 of 255 levels on the skin, 263 pixels differ by more than 6) [observed]. 300 and 600 units are inside the distance at which the blur runs at 1280x720, 1,000 units is beyond it (the kernel's 8 mm over half a pixel, sss_screen.wesl `px_per_mm`: up to about 700 units of view depth with the default --fov 75, a vertical angle of 59.84 degrees, focal length 625.5 pixels over 720 lines, 43.74 pixels per millimetre at one unit, so 8 mm reach half a pixel at 700 units) [design: computed from the code (sss/screen.rs `prepare`, free_cam.rs `vertical_fov`), not measured]; at 1,000 units the blur is off and the pixel is the fogged colour, up to the 8-bit post-scatter colour. Outdoors under Physical lighting the fog here is, by the code, the aerial perspective LUT, affine in the colour, so the blurred stills at 300 and 600 units should match too [hypothesis: read from physical_aerial.rs]; the blurred still at 600 units does match the multisampled reference's fog [observed], but which fog path drew it the run does not show [hypothesis]; no scenario covers the linear interior fog"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sss.wesl", "engine/nvforever/src/sss/hook.rs", "engine/nvforever/src/sss/screen.rs", "engine/nvforever/src/sss_screen.wesl", "engine/nvf-assets/src/nif_material.wesl"]
+env = { NVFOREVER_HOME = "physical-skin-fog-screen-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2.5:call:SunnyRef:SetRestrained:1,3:moveto:SunnyRef:player:0:300:0,3.5:call:SunnyRef:SetAngle:z:180,8:moveto:SunnyRef:player:0:600:0,8.5:call:SunnyRef:SetAngle:z:180,13:moveto:SunnyRef:player:0:1000:0,13.5:call:SunnyRef:SetAngle:z:180", NVF_PLAY_TEST_SHOTS = "7:skin_fog_screen_300.png,12:skin_fog_screen_600.png,17:skin_fog_screen_1000.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--heading", "0", "--size", "1280x720", "--hour", "12", "--weather", "DLC01PittWthrBasic01", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,subsurface-scattering,taa"]
+run_seconds = 22
+manual = "skin_fog_screen_300.png, skin_fog_screen_600.png and skin_fog_screen_1000.png in the run's folder, beside physical-skin-fog's three: Sunny's skin as fogged as her clothes and the ground at her feet in each, the same in both runs; no dark or skin-tinted face or hands standing out of the fog, no bright unfogged highlight"
+expect = [
+  { text = "physical PBR: on", count = 1, label = "Physical lighting on, temporal anti-aliasing, the thick near fog" },
+  { text = "subsurface scattering: on", count = 1, label = "the skin row on, no multisampling, the thick near fog" },
+  { re = 'graphics: .*physical PBR lighting, subsurface scattering', label = "the graphics line names Physical lighting and the skin row, split" },
+  { text = "screen-space skin scattering: active (separable 17-tap diffusion profile blur after the opaque pass)", count = 1, label = "the skin's light is split and blurred after the opaque pass" },
+  { text = "lights: subsurface scattering hook installed", label = "the skin's light loop is in place, split" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 300\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 300 units north of the player, split" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 600\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 600 units north of the player, split" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 1000\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 1,000 units north of the player, split" },
+  { re = 'test aid: script Call\("SunnyRef", "SetAngle", \["z", "180"\]\)(?!:)', count = 3, label = "Sunny is turned to face the camera after each move, split" },
+  { re = 'test aid: screenshot .*skin_fog_screen_300\.png', label = "the still at 300 units is taken, split" },
+  { re = 'test aid: screenshot .*skin_fog_screen_600\.png', label = "the still at 600 units is taken, split" },
+  { re = 'test aid: screenshot .*skin_fog_screen_1000\.png', label = "the still at 1,000 units is taken, split" },
+]
+forbid = [
+  { re = 'test aid: script (Call|MoveTo)\(.*\): \S', label = "no placement step failed (SetRestrained, MoveTo, SetAngle), split" },
+  { re = 'screen-space skin scattering: \S+ pipeline compilation failed', label = "a screen-space pass that does not compile with the fog" },
+  { text = "Caught rendering error", label = "a rendering (validation) error in the fogged skin's draws, split" },
+  { text = "failed and will not be tried again", label = "a fogged skin shader, split, that does not compile" },
+  { text = "not as expected (Bevy changed?)", label = "a physical or skin patch's anchors missing, split" },
+  { text = "anchors not found (Bevy changed?)", label = "a lighting hook's anchors missing (sun visibility, occlusion, skin, reflection gate, light falloff), split" },
+  { text = "the fog stays linear", label = "the atmospheric fog patch missing, split" },
+  { text = "physical aerial perspective LUT disabled", label = "the aerial perspective LUT's hook missing, split" },
+  { text = "the desert haze's fog call not as expected", label = "the aerial edit the aerial perspective LUT's hook builds on missing, split" },
+  { text = "DeviceLost", label = "the GPU device lost with the fogged skin, split" },
+]
+
+[[scenario]]
+name = "physical-skin-fog"
+source = "#6854: physical-skin-fog-screen's stills with the default multisampling, so the skin keeps the pre-integration and its light is not split (no NVF_SKIN_SPLIT): the material's post-lighting step is the one it was, the reference the split's stills are compared with"
+note = "Run 2026-12-10 for #6854 (RTX 5070 Ti, 1280x720) beside physical-skin-fog-screen: it passes [observed]. The same weather (DLC01PittWthrBasic01, a record FalloutNV.esm carries [observed: `fnvtool esm inventory`], used here only for its thick near fog), moves, turns and shots as physical-skin-fog-screen; under HVDustStorm (1 % fog at 1,000 units) the stills showed no difference, which is why this weather is used (physical-skin-fog-screen's note) [observed]"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sss.wesl", "engine/nvforever/src/sss/hook.rs", "engine/nvforever/src/sss/screen.rs", "engine/nvforever/src/sss_screen.wesl", "engine/nvf-assets/src/nif_material.wesl"]
+env = { NVFOREVER_HOME = "physical-skin-fog-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2.5:call:SunnyRef:SetRestrained:1,3:moveto:SunnyRef:player:0:300:0,3.5:call:SunnyRef:SetAngle:z:180,8:moveto:SunnyRef:player:0:600:0,8.5:call:SunnyRef:SetAngle:z:180,13:moveto:SunnyRef:player:0:1000:0,13.5:call:SunnyRef:SetAngle:z:180", NVF_PLAY_TEST_SHOTS = "7:skin_fog_300.png,12:skin_fog_600.png,17:skin_fog_1000.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--heading", "0", "--size", "1280x720", "--hour", "12", "--weather", "DLC01PittWthrBasic01", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,subsurface-scattering"]
+run_seconds = 22
+manual = "skin_fog_300.png, skin_fog_600.png and skin_fog_1000.png in the run's folder: Sunny's skin as fogged as her clothes and the ground at her feet; physical-skin-fog-screen's stills match these in their fog"
+expect = [
+  { text = "physical PBR: on", count = 1, label = "Physical lighting on, multisampled, the thick near fog" },
+  { text = "subsurface scattering: on", count = 1, label = "the skin row on, multisampled, the thick near fog" },
+  { text = "lights: subsurface scattering hook installed", label = "the skin's light loop, without the split" },
+  { re = 'graphics: .*physical PBR lighting, subsurface scattering', label = "the graphics line names both rows, unsplit" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 300\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 300 units north of the player, multisampled" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 600\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 600 units north of the player, multisampled" },
+  { re = 'test aid: script MoveTo\("SunnyRef", "player", \[0\.0, 1000\.0, 0\.0\]\)(?!:)', count = 1, label = "Sunny is put 1,000 units north of the player, multisampled" },
+  { re = 'test aid: script Call\("SunnyRef", "SetAngle", \["z", "180"\]\)(?!:)', count = 3, label = "Sunny is turned to face the camera after each move, multisampled" },
+  { re = 'test aid: screenshot .*skin_fog_300\.png', label = "the still at 300 units is taken, multisampled" },
+  { re = 'test aid: screenshot .*skin_fog_600\.png', label = "the still at 600 units is taken, multisampled" },
+  { re = 'test aid: screenshot .*skin_fog_1000\.png', label = "the still at 1,000 units is taken, multisampled" },
+]
+forbid = [
+  { re = 'test aid: script (Call|MoveTo)\(.*\): \S', label = "no placement step failed (SetRestrained, MoveTo, SetAngle), multisampled" },
+  { text = "screen-space skin scattering: active", label = "the screen-space pass runs on the multisampled reference (its skin would be split)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error in the fogged skin's draws, multisampled" },
+  { text = "failed and will not be tried again", label = "a fogged skin shader, multisampled, that does not compile" },
+  { text = "not as expected (Bevy changed?)", label = "a physical or skin patch's anchors missing, multisampled" },
+  { text = "anchors not found (Bevy changed?)", label = "a lighting hook's anchors missing (sun visibility, occlusion, skin, reflection gate, light falloff), multisampled" },
+  { text = "the fog stays linear", label = "the atmospheric fog patch missing, multisampled" },
+  { text = "physical aerial perspective LUT disabled", label = "the aerial perspective LUT's hook missing, multisampled" },
+  { text = "the desert haze's fog call not as expected", label = "the aerial edit the aerial perspective LUT's hook builds on missing, multisampled" },
+  { text = "DeviceLost", label = "the GPU device lost with the fogged skin, multisampled" },
+]
+
+[[scenario]]
 name = "emote-wheel-hosted"
 source = "the emote wheel [design]: emotes from the game's idles played on the player's third-person body (engine/nvforever/src/emote_play.rs), the wheel and the loadout (engine/nvf-play/src/emotes.rs)"
 areas = ["coop", "animation"]
@@ -41200,6 +41399,32 @@ args = ["--explore", "--cell", "28,16", "--pos=116992,66816,2420", "--heading", 
 run_seconds = 14
 expect = [
   { re = 'sky: 06:0\d  climate NVDefaultClimate  weather NVWastelandClear .*grade: saturation 1\.0[0-5]', label = "at 06:00 the grade is well on to the sunrise's (1.01 here; the old keys gave 1.09-1.10 at 06:02)" },
+]
+forbid = ["Caught rendering error"]
+
+[[scenario]]
+name = "dawn-glow-waits-for-sunrise"
+source = "[documented + hypothesis] #5857 (player report R-R84VRK45: a bright band along the whole horizon at 05:53, NVWastelandClear, the volumetric medium on), docs/spec-notes/world.md §6 'Dawn glow and the climate's sunrise', engine/nvforever/src/sky.rs dawn_glow_share: NVDefaultClimate's TNAM begins the sunrise at 06:00, so under Physical lighting at 05:53 outside Goodsprings the twilight glow is held at 0 though its own gate is open (the sun about 3 degrees down), with the Volumetric light row on"
+areas = ["renderer", "sky"]
+paths = ["engine/nvforever/src/sky.rs", "engine/nvforever/src/atmo_luts.rs", "engine/nvforever/src/sky.wesl", "crates/fnv-world/src/sky.rs"]
+args = ["--explore", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "90", "--pitch", "2", "--hour", "5.88", "--weather", "NVWastelandClear", "--graphics-only", "physical-pbr,volumetric-light"]
+run_seconds = 16
+expect = [
+  { re = 'sky: 05:5\d  climate NVDefaultClimate  weather NVWastelandClear ', label = "05:5x, the Mojave's climate, clear weather" },
+  { re = 'sky: twilight glow x0\.00 \(gate 0\.[5-9]\d with the sun at -[2-4]\.\d°, dawn hold 0\.00, sunrise begins 06:00\)', label = "the glow's gate is open (the sun about 3 degrees down) but the dawn hold keeps it at 0 until the climate's sunrise (06:00)" },
+]
+forbid = ["Caught rendering error", { re = 'sky: twilight glow x(0\.0[1-9]|0\.[1-9]|1)', label = "any twilight glow before 06:00" }]
+
+[[scenario]]
+name = "dusk-glow-kept-after-sunset"
+source = "[observed + design] #5857's other side, docs/spec-notes/world.md §6 'Dawn glow and the climate's sunrise' (the original's dusk sky is still lit at 20:06, after sunset end): the dawn hold of engine/nvforever/src/sky.rs dawn_glow_share leaves the evening alone, so under Physical lighting at 20:10 outside Goodsprings the twilight glow is drawn (the sun about 3 degrees down, the hold 1)"
+areas = ["renderer", "sky"]
+paths = ["engine/nvforever/src/sky.rs", "engine/nvforever/src/atmo_luts.rs"]
+args = ["--explore", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "270", "--pitch", "2", "--hour", "20.17", "--weather", "NVWastelandClear", "--graphics-only", "physical-pbr"]
+run_seconds = 16
+expect = [
+  { re = 'sky: 20:1\d  climate NVDefaultClimate  weather NVWastelandClear ', label = "20:1x, the Mojave's climate, clear weather" },
+  { re = 'sky: twilight glow x0\.([1-9]\d) \(gate 0\.[3-9]\d with the sun at -[2-4]\.\d°, dawn hold 1\.00, sunrise begins 06:00\)', label = "the evening glow is drawn after sunset end, not held" },
 ]
 forbid = ["Caught rendering error"]
 
@@ -42675,6 +42900,47 @@ expect = [
   { re = 'VMS18WhiteGloveFloorManagerREF says \[GREETING\] 0x001602FB ', label = "the floor manager comes with the Small Fry comp at level 1" },
   { re = 'casino: UltraLuxeCasinoData at winnings level 2: its winnings quest VCasinoCompsUltraLuxe starts', label = "level 2 starts the winnings quest again after the Small Fry line stopped it" },
   { re = 'VMS18WhiteGloveFloorManagerREF says \[GREETING\] 0x001602FC ', label = "he comes again with the Big Winner comp at level 2" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "dlc-weather-mojave-ground"
+source = "issue #6054 (player report: a mod climate brought Dead Money's NVDLC01EastTownWeather to the Mojave, red sky and black ground at 09:15 by Ringo's gas station; docs/spec-notes/world.md §6 \"Dead Money's East Town weather in the Mojave\"): the weather forced at the report's place and hour with the masters' records. Its adapter NVDLC01EastTownIS (every time of day) gives the red grade; the ground under the dim purple light stays drawn, not black. The log names where the light and grade come from, with the plugins carrying each record, so a report shows which plugin changed them"
+note = "Two level views (north, then south under the gas station's canopy) with the sky's and the ground's mean colours (NVF_PLAY_TEST_SHOT_LEVELS). Ours on 2026-12-11 (owner's Data, masters only): sky about (100, 50, 52), ground (15, 1, 4) north and (12, 1, 3) south; how bright the original draws that ground is observer check 6054-dead-money-weather-in-the-mojave, so the ground's bound is only 'not black'"
+areas = ["sky"]
+paths = ["crates/fnv-world/src/imagespace.rs", "crates/fnv-world/src/sky.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/imagespace.rs", "engine/nvforever/src/eye_adapt.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_LOOK = "6:0:-8,12:180:-8", NVF_PLAY_TEST_SHOT_LEVELS = "1", NVF_PLAY_TEST_SHOTS = "10:dm_weather_mojave_north.png,16:dm_weather_mojave_south.png" }
+args = ["--play", "--world", "WastelandNV", "--pos=-74588,4647,8770", "--hour", "9.25", "--weather", "NVDLC01EastTownWeather", "--no-voice", "--no-messages", "--no-actors"]
+run_seconds = 20
+expect = [
+  { re = 'sky: sources: climate NVDefaultClimate [0-9A-F]{8} from FalloutNV\.esm  weather NVDLC01EastTownWeather [0-9A-F]{2}0124C5 from DeadMoney\.esm  adapters \(every time: NVDLC01EastTownIS [0-9A-F]{2}0126C6 from DeadMoney\.esm\)  image space NVDefaultExterior 0008809D from FalloutNV\.esm', label = "the log names the weather, its one adapter and the image space with the plugins that carry them" },
+  { re = 'sky: 09:1\d  climate NVDefaultClimate  weather NVDLC01EastTownWeather  fog 350\.\.15000 power 0\.34 .*grade: saturation 0\.71 contrast 1\.33 around 0\.34 brightness 0\.85 tint \(0\.96, 0\.44, 0\.29\) x0\.57', label = "the record's fog and the adapter's red grade (saturation x0.65, brightness x0.85, its tint at 0.57)" },
+  { re = 'test aid: dm_weather_mojave_\w+\.png: levels top \((?P<n>[\d.]+),', range = [50, 255], all = true, label = "a red sky in both views" },
+  { re = 'test aid: dm_weather_mojave_\w+\.png: levels top \((?P<n>[\d.]+),', above = 'test aid: dm_weather_mojave_\w+\.png: levels top \([\d.]+, (?P<n>[\d.]+),', label = "the sky's red above its green" },
+  { re = 'test aid: dm_weather_mojave_\w+\.png: levels .*ground \((?P<n>[\d.]+),', range = [6, 255], all = true, label = "the ground is drawn, not black (the report's picture); how bright waits on the observer check" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "hidden-valley-command-room-light"
+source = "issue #6108 (player report): McNamara's command room in the Hidden Valley bunker (room 000E3499) was lit seen from the corridor (room 000E3498) and went dark once the camera stepped in. With an authored set on the war room's metal, every authored surface reflected the camera's one cube, the analytic room of the room the eye was in: from the corridor its small lit box, from inside the large dim one. Each room near the eye now has a reflection probe of its own box and lamps (engine/nvforever/src/reflection_sky/room_probes.rs)"
+note = "HiddenValley02 0x000D7505 at 12:00, the command door 000AD632 opened by the console: the camera stands in the corridor 34 units short of the portal 000E34B0 (2336, -2144) looking south into the command room, 36 units past it with the same view, and back. NVF_PLAY_TEST_PBR_MOUNT_PACK mounts generated authored sets (no game shape uses them) so the reflection cube and the probes are made; the pictures change only with a pack on the war room's textures (2026-12-11, a local metallic set on EnclaveBase01-04Quad and EnclaveWalkways01 by --mod-layer: the lower middle of the frame, mean green 39.4 before the step and 45.4 after on main, 41.3 and 41.2 with the room probes). Frames in target/smoke"
+areas = ["renderer"]
+paths = ["engine/nvforever/src/rooms.rs", "engine/nvforever/src/reflection_sky.rs", "engine/nvforever/src/reflection_sky/**", "engine/nvf-assets/src/reflection_cube.rs", "engine/nvf-assets/src/reflection_room.rs"]
+env = { NVF_PLAY_TEST_PBR_MOUNT_PACK = "1", NVFOREVER_HOME = "hv-probes-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_CONSOLE = "5:000AD632.setopenstate 1;5.3:close", NVF_PLAY_TEST_LOOK = "7.1:180:-8,10.1:180:-8,14.1:180:-8", NVF_PLAY_TEST_GOTO = "7:2336:-2110:15600,10:2336:-2180:15600,14:2336:-2110:15600", NVF_PLAY_TEST_SHOTS = "9:hv_command_corridor.png,13:hv_command_inside.png,17:hv_command_back.png" }
+args = ["--cell", "HiddenValley02", "--pos=2336,-1950,15600", "--heading", "180", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 19
+expect = [
+  { re = 'rooms: 000D7505: camera in room 000E3498', label = "the camera starts in the corridor" },
+  { re = 'rooms: 000D7505: camera in room 000E3499', label = "and steps into the command room" },
+  { re = 'reflection sky: room probes in 000D7505: \d+ rooms \(000E3498, [^)]*000E3499', label = "from the corridor the command room has a probe of its own" },
+  { re = 'reflection sky: room probes in 000D7505: \d+ rooms \(000E3499, [^)]*000E3498', label = "from inside the corridor keeps its probe" },
+  { re = 'reflection sky: room probe 000E3499 in 000D7505: box 1552 x 1552 x 832 game units', label = "the command room's probe holds the command room's box" },
+  { re = 'reflection sky summary: .*room probes: [1-9]\d* fills, at most \d+ at once', label = "the summary counts the probes' fills" },
 ]
 forbid = [
   { text = "panicked", label = "a panic" },

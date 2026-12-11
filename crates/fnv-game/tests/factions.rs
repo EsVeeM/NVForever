@@ -1507,6 +1507,29 @@ fn a_cowardly_ally_stays_out_of_fights() {
 }
 
 #[test]
+fn a_frenzied_coward_still_flees_its_check() {
+    // #7033 [observed]: Frenzied (Aggression 3) and Cowardly (Confidence 0), hurt, the
+    // original's NPC ran; Frenzied with a higher confidence fought on. Frenzy stops the
+    // threat-ratio flight only.
+    const SET_AV: u16 = 0x100F;
+    let f = fixture();
+    let mut g = game(&f);
+    let (coward, helper) = (FormId(COWARD_REF), FormId(HELPER_REF));
+    for r in [COWARD_REF, HELPER_REF] {
+        call(&mut g, SET_AV, r, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(3.0))]);
+        assert!(g.is_frenzied(FormId(r)));
+    }
+    let check = g.flee_check(coward, 0.0);
+    assert!(check.rating <= 0 && check.flees, "a frenzied coward flees: {check:?}");
+    assert!(!g.flee_check(helper, 0.0).flees, "a frenzied Average fighter does not");
+    // Unhurt, it is not sent off from the fight's start: that is not measured.
+    assert!(!g.always_flees(coward));
+    // Its confidence raised at a flee spot, frenzy keeps it in the fight.
+    g.boost_confidence(coward);
+    assert!(!g.flee_check(coward, 0.0).flees);
+}
+
+#[test]
 fn allies_stay_out_of_a_scripted_fight_the_player_did_not_provoke() {
     // #2520 (`fnv_game::provocation`, "Assistance"): the Silver Rush customer's
     // `startcombat player` drew Jean-Baptiste on the player. A StartCombat on a player the
