@@ -369,6 +369,19 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Command-line switches: `--no-true-iron-sights`
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `aim-down-sights`: Aim down sights
+
+- On the page: Hold: aim while the Block control is held, as in the original. Toggle: with a
+  gun out, a press aims and the next stops; blocking stays held.
+- In full: Hold (the default): you aim down the sights while Block (right mouse button, left
+  trigger) is held, as in the original. Toggle: with a gun drawn, a press of Block aims and
+  the next press stops. The aim also stops by itself when the weapon is put away or swapped,
+  when you sprint, open the weapon wheel or V.A.T.S., a menu, a conversation or the Pip-Boy,
+  or a script takes your controls; a reload keeps it. Blocking with a melee weapon or your
+  fists stays held either way. A controller's own Toggle row on the mobile port toggles its
+  aim already, so this one leaves a controller's aim alone there.
+- Registered in `engine/nvf-play/src/control.rs`
+
 ### `first-person-body`: Body in first person
 
 - On the page: On: in first person you see your own body and legs when you look down. Off:
