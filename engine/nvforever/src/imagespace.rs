@@ -1070,6 +1070,7 @@ pub(crate) fn blur_pass(
     uniforms: Res<ComponentUniforms<ImageSpaceGrade>>,
     device: Res<RenderDevice>,
     mut depth_shown: Local<Option<bool>>,
+    mut expansion_shown: Local<bool>,
     mut ctx: RenderContext,
 ) {
     let (target, index, grade, ids, prepass, main_depth, upscaled) = view.into_inner();
@@ -1090,13 +1091,17 @@ pub(crate) fn blur_pass(
     // that depth is expanded to it first, as the prepass's already was (`upscaler::prep`
     // `expand_depth`). Read as it was, the blur's sharp test and depth of field saw the whole
     // picture's depth squeezed into the top-left render_size/output_size of the screen: with
-    // the Pip-Boy up, only that rectangle stayed sharp [observed 2026-12-12, MetalFX
-    // Balanced/Performance/Ultra Performance on macOS; the expansion is shared by every
-    // upscaler].
+    // the Pip-Boy up, only that rectangle stayed sharp [observed in NVForever: MetalFX
+    // Balanced and Performance and FSR 3.1.4 Performance on macOS; the expansion is shared
+    // by every upscaler].
     let expanded = match (main_depth, upscaled, upscale.0.as_ref()) {
         (Some(main), Some(prepared), Some(common)) => common.expand_main_depth(device.wgpu_device(), ctx.command_encoder(), prepared, main),
         _ => None,
     };
+    if expanded.is_some() && !*expansion_shown {
+        info!("image space blur depth: the main passes', expanded to the display size");
+        *expansion_shown = true;
+    }
     let main_depth = match (&expanded, upscaled) {
         (Some(view), _) => Some(view),
         // Upscaled but not expanded (no shared pipelines yet): the prepass's, which is.
